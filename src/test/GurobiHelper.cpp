@@ -286,7 +286,8 @@ class GurobiUserCutCallback : public GRBCallback {
               // model.addConstr(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
               addCut(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
               if (addAsLazy) {
-                addCut(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
+                // Also add as a lazy constraint (requires LazyConstraints = 1, set in doBranchAndBoundWithUserCutsGurobi)
+                addLazy(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
               }
             } /* add cuts to the model */
           } /* check that cuts is not null */
@@ -511,6 +512,11 @@ void doBranchAndBoundWithUserCutsGurobi(const VPCParameters& params,
         model.get(GRB_IntAttr_NumVars), model.get(GRB_DoubleAttr_ObjCon),
         model.getVars(), cuts, addAsLazy);
     model.setCallback(&cb);
+
+    // Gurobi requires LazyConstraints = 1 before optimize() if the callback calls addLazy
+    if (addAsLazy && cuts && cuts->sizeCuts() > 0) {
+      model.set(GRB_IntParam_LazyConstraints, 1);
+    }
 
     // Update the model
     model.update();
