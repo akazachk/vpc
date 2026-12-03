@@ -408,8 +408,10 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     DisjExitReason disjstatus = DisjExitReason::UNKNOWN;
     double integer_obj = solver->getInfinity();
 
-    // The partial tree has its own time limit (PARTIAL_BB_TIMELIMIT), and its LPs use TIMELIMIT;
-    // cap both by what is left of this generator's TIMELIMIT, so preparing the disjunction cannot exceed it
+    // The partial tree has its own time limit (PARTIAL_BB_TIMELIMIT, checked between nodes);
+    // cap it by what is left of this generator's TIMELIMIT, so that the tree counts toward TIMELIMIT.
+    // (The disjunction's TIMELIMIT, used for LPs inside the tree, is not capped: an LP stopped by a time limit
+    // there is treated as an error rather than as a reason to stop the tree.)
     {
       std::vector<Disjunction*> disjs_to_cap;
       if (this->disjunction) { disjs_to_cap.push_back(this->disjunction); }
@@ -421,8 +423,6 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
         if (!vpc_disj) { continue; }
         vpc_disj->params.set(doubleParam::PARTIAL_BB_TIMELIMIT,
             capTimeLimit(vpc_disj->params.get(doubleParam::PARTIAL_BB_TIMELIMIT)));
-        vpc_disj->params.set(doubleParam::TIMELIMIT,
-            capTimeLimit(vpc_disj->params.get(doubleParam::TIMELIMIT)));
       }
     }
 
