@@ -126,8 +126,8 @@ fi
 JOB_LIST="job_list_${MODE}.txt"
 
 # Set parameters
-# --bb_mode={0,1,10,11,100,...,111}
-#        Which branch-and-bound experiments to run (ones = no cuts, tens = vpcs, hundreds = gmics).
+# --bb_mode={0,1,10,11}
+#        Which branch-and-bound experiments to run (ones = no cuts, tens = vpcs; branching with gmics is not supported).
 PARAMS=" --optfile=${OPTFILE}"
 if [ $MODE == bb ]; then
   depthList=(2 4 8 16 32 64)
