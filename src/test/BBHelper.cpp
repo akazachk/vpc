@@ -189,7 +189,7 @@ void runBBTests(
       for (int col = 0; col < solver->getNumCols(); col++) {
         const int curr_col = this_col_permutation[col];
         if (solver->isInteger(curr_col)) {
-          runSolver->setInteger(curr_col);
+          runSolver->setInteger(col); // col is the index in the permuted problem
         }
       }
     } // test whether num_bb_runs >= 2 and permute row/col order
