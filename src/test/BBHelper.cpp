@@ -155,7 +155,9 @@ void runBBTests(
     params.set(intParam::RANDOM_SEED, random_seed);
 
     // For Cbc, for every run after the first, we will randomize the rows and columns of the input
-    if (should_permute_rows_and_cols) {
+    // (the first run uses the original order, so it matches a single run with the same seed)
+    const bool permute_this_run = should_permute_rows_and_cols && run_ind > 0;
+    if (permute_this_run) {
       //std::srand(run_ind + 2);  // sets the seed for pseudo-randomness in C++
       std::seed_seq curr_seed{ random_seed };
       rng.seed(curr_seed);
@@ -317,7 +319,7 @@ void runBBTests(
 #endif // USE_CPLEX
     } else if (use_bb_option(params.get(BB_STRATEGY), BB_Strategy_Options::cbc)) {
 #ifdef USE_CBC
-      if (runSolver == NULL) {
+      if (!permute_this_run) {
         runSolver = const_cast<OsiSolverInterface*>(solver);
       }
       if (branch_with_no_cuts) {
@@ -328,12 +330,12 @@ void runBBTests(
       }
       if (branch_with_vpcs) {
         doBranchAndBoundWithUserCutsCbc(params, params.get(BB_STRATEGY),
-            runSolver, should_permute_rows_and_cols ? &permutedVPCs : vpcs, info_mycuts->vec_bb_info[run_ind],
+            runSolver, permute_this_run ? &permutedVPCs : vpcs, info_mycuts->vec_bb_info[run_ind],
             best_bound);
       }
       if (branch_with_gmics) {
         doBranchAndBoundWithUserCutsCbc(params, params.get(BB_STRATEGY),
-            runSolver, should_permute_rows_and_cols ? &permutedGMICsAndVPCs : &GMICsAndVPCs,
+            runSolver, permute_this_run ? &permutedGMICsAndVPCs : &GMICsAndVPCs,
             info_allcuts->vec_bb_info[run_ind], best_bound);
       }
       /*if (branch_with_no_cuts) {
@@ -355,8 +357,9 @@ void runBBTests(
     if (branch_with_gmics) updateBestBBInfo(info_allcuts->best_bb_info, info_allcuts->vec_bb_info[run_ind], (run_ind == 0));
 
     // Free memory if necessary
-    if (should_permute_rows_and_cols && runSolver && (runSolver != solver)) {
+    if (permute_this_run && runSolver && (runSolver != solver)) {
       delete runSolver;
+      runSolver = NULL;
     }
   } /* end iterating over runs */
 
