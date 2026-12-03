@@ -181,9 +181,11 @@ void runBBTests(
         row_mat.appendRow(mat->getVector(curr_row));
         rowLB[row] = solver->getRowLower()[curr_row];
         rowUB[row] = solver->getRowUpper()[curr_row];
-        printf("New row: %d. Orig row: %d. Row upper: %s. Row lower: %s.\n",
-            row, curr_row, stringValue(rowLB[row]).c_str(),
-            stringValue(rowUB[row]).c_str());
+        if (params.get(intParam::VERBOSITY) >= 1) {
+          printf("New row: %d. Orig row: %d. Row lower: %s. Row upper: %s.\n",
+              row, curr_row, stringValue(rowLB[row]).c_str(),
+              stringValue(rowUB[row]).c_str());
+        }
       }
       row_mat.reverseOrdering(); // make it col-ordered for use in the next part
 

@@ -270,7 +270,7 @@ void doBranchAndBoundWithCbc(
   const int optimstatus = model.status();
   if ((optimstatus == 0 || optimstatus == 1 || optimstatus == 2) &&
       (model.isProvenInfeasible() || model.isContinuousUnbounded() || model.isProvenDualInfeasible())) {
-    error_msg(errorstring, "Gurobi: Failed to optimize MIP.\n");
+    error_msg(errorstring, "Cbc: Failed to optimize MIP.\n");
     writeErrorToLog(errorstring, params.logfile);
     exit(1);
   }
