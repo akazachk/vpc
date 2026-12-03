@@ -550,7 +550,10 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     OsiSolverInterface* curr_vpcsolver = (num_disj > 1) ? dynamic_cast<SolverInterface*>(vpcsolver->clone()) : vpcsolver;
 
       // Save the V-polyhedral relaxations of each optimal basis in the terms of the PRLP
+    // Building the point-ray collection is part of setting up the PRLP, so count it in PRLP_SETUP_TIME
+    timer.start_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SETUP_TIME)]);
     status = setupConstraints(curr_disj, disj_id, curr_vpcsolver, curr_prlp_data, cuts);
+    timer.end_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SETUP_TIME)]);
     if (status != CglVPC::ExitReason::SUCCESS_EXIT) {
       if (num_disj > 1 && curr_vpcsolver) { delete curr_vpcsolver; }
       break;
@@ -1103,6 +1106,12 @@ CglVPC::ExitReason CglVPC::setupConstraints(
   // Now we handle the normal terms
   const int num_normal_terms = disj->terms.size();
   for (int tmp_ind = 0; tmp_ind < num_normal_terms; tmp_ind++) {
+    // Building the point-ray collection can take long (it is quadratic in the number of columns per term),
+    // so check the time limit before each term. Stop rather than skip the term: a PRLP missing a term's
+    // points and rays could produce cuts that are not valid for that term.
+    if (reachedTimeLimit(VPCTimeStats::TOTAL_TIME, params.get(TIMELIMIT))) {
+      return CglVPC::ExitReason::TIME_LIMIT_EXIT;
+    }
     DisjunctiveTerm* term = &(disj->terms[tmp_ind]);
     terms_added++;
     if (!term->is_feasible) {
@@ -1224,7 +1233,7 @@ CglVPC::ExitReason CglVPC::setupConstraints(
       timer.register_name(CglVPC::time_T1 + std::to_string(terms_added));
       timer.register_name(CglVPC::time_T2 + std::to_string(terms_added));
 
-      if (!reachedTimeLimit(CglVPC::time_T1 + "TOTAL", params.get(TIMELIMIT))) {
+      { // compute the PR collection for every feasible term (the time limit is checked at the start of each term)
         timer.start_timer(CglVPC::time_T1 + "TOTAL");
         timer.start_timer(CglVPC::time_T1 + std::to_string(terms_added));
 
