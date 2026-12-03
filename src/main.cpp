@@ -652,6 +652,20 @@ int main(int argc, char** argv) {
 
     // Insert cuts generated in this round into set of all cuts
     vpcs.insert(vpcs_by_round[round_ind]);
+    // Optional: if env var VPC_CUT_FILE is set, dump all VPCs generated so far as text, one cut per line:
+    //   lb ub nnz idx_1 val_1 ... idx_nnz val_nnz   (column indices in the order the instance was read)
+    // Used by scripts/instance_analysis/run_exp.py to feed the cuts to Gurobi via gurobipy.
+    if (const char* cutfile = std::getenv("VPC_CUT_FILE")) {
+      FILE* cf = fopen(cutfile, "w");
+      for (int c = 0; c < vpcs.sizeCuts(); c++) {
+        const OsiRowCut* rc = vpcs.rowCutPtr(c);
+        const CoinPackedVector& row = rc->row();
+        fprintf(cf, "%.17g %.17g %d", rc->lb(), rc->ub(), row.getNumElements());
+        for (int e = 0; e < row.getNumElements(); e++) fprintf(cf, " %d %.17g", row.getIndices()[e], row.getElements()[e]);
+        fprintf(cf, "\n");
+      }
+      fclose(cf);
+    }
 
     timer.end_timer(OverallTimeStats::CUT_TOTAL_TIME);
     
