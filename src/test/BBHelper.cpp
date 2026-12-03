@@ -107,7 +107,7 @@ void runBBTests(
   std::vector<int> row_permutation, col_permutation;
   if (should_permute_rows_and_cols) {
     row_permutation.resize(solver->getNumRows());
-    col_permutation.resize(solver->getNumRows());
+    col_permutation.resize(solver->getNumCols());
     for (int row = 0; row < solver->getNumRows(); row++) {
       row_permutation[row] = row;
     }
