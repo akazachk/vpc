@@ -407,6 +407,25 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     // then we assume that the disjunction is already prepared)
     DisjExitReason disjstatus = DisjExitReason::UNKNOWN;
     double integer_obj = solver->getInfinity();
+
+    // The partial tree has its own time limit (PARTIAL_BB_TIMELIMIT), and its LPs use TIMELIMIT;
+    // cap both by what is left of this generator's TIMELIMIT, so preparing the disjunction cannot exceed it
+    {
+      std::vector<Disjunction*> disjs_to_cap;
+      if (this->disjunction) { disjs_to_cap.push_back(this->disjunction); }
+      if (this->disjunctionSet) {
+        for (Disjunction* curr_disj : this->disjunctionSet->disjunctions) { disjs_to_cap.push_back(curr_disj); }
+      }
+      for (Disjunction* curr_disj : disjs_to_cap) {
+        VPCDisjunction* vpc_disj = dynamic_cast<VPCDisjunction*>(curr_disj);
+        if (!vpc_disj) { continue; }
+        vpc_disj->params.set(doubleParam::PARTIAL_BB_TIMELIMIT,
+            capTimeLimit(vpc_disj->params.get(doubleParam::PARTIAL_BB_TIMELIMIT)));
+        vpc_disj->params.set(doubleParam::TIMELIMIT,
+            capTimeLimit(vpc_disj->params.get(doubleParam::TIMELIMIT)));
+      }
+    }
+
     if (mode == VPCMode::PARTIAL_BB) {
       disjstatus = this->disjunction->prepareDisjunction(solver);
       integer_obj = this->disjunction->integer_obj;
@@ -1483,7 +1502,7 @@ CglVPC::ExitReason CglVPC::tryObjectives(
   // - the disjunctive lower and upper bounds do not coincide
   if (!LP_OPT_IS_NOT_CUT || !DLB_EQUALS_DUB) {
     prlp = new PRLP(this, disj, currDisjID, &currPRLPData);
-    setLPSolverParameters(prlp, params.get(intParam::VERBOSITY), params.get(doubleParam::PRLP_TIMELIMIT));
+    setLPSolverParameters(prlp, params.get(intParam::VERBOSITY), capTimeLimit(params.get(doubleParam::PRLP_TIMELIMIT)));
     status = prlp->setup(scale);
   //  printf("# rows: %d\t # cols: %d\n", prlp->getNumRows(), prlp->getNumCols());
   //  printf("# points: %d\t # rays: %d\n", prlp->numPoints, prlp->numRays);

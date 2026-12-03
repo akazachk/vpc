@@ -417,6 +417,23 @@ protected:
     return timer.reachedTimeLimit(timeName, max_time);
   } /* reachedTimeLimit */
 
+  /// @brief Seconds left in the cut-generation time limit (#TIMELIMIT minus the time since generateCuts started), never negative
+  inline double remainingTime() const {
+    const double time_limit = params.get(VPCParametersNamespace::doubleParam::TIMELIMIT);
+    const double elapsed = timer.get_total_time(VPCTimeStatsName[static_cast<int>(VPCTimeStats::TOTAL_TIME)]);
+    return (time_limit > elapsed) ? (time_limit - elapsed) : 0.;
+  } /* remainingTime */
+
+  /**
+   * @brief Cap a time limit for an LP solve or partial tree by remainingTime()
+   * @details Solvers only see the limit they are given, so without this cap each solve could run for its full limit
+   * regardless of how much of #TIMELIMIT is already used. A negative \p time_limit (no limit) becomes remainingTime().
+   */
+  inline double capTimeLimit(const double time_limit) const {
+    const double remaining = remainingTime();
+    return (time_limit < 0. || time_limit > remaining) ? remaining : time_limit;
+  } /* capTimeLimit */
+
   /// @brief Check whether too many unsuccessful objective attempts have been made
   bool reachedFailureLimit(const int num_cuts, const int num_fails,
       const double few_cuts_fail_threshold = 0.95,
