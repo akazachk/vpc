@@ -84,6 +84,18 @@ scripts/merge.sh /path/to/results type
 to merge (and sort) the results to `/path/to/results/vpc-{type}.csv`.
 The [`merge.sh`](scripts/merge.sh) script also takes a third optional argument for where to save the output.
 
+### Saving and reusing cuts
+
+To generate cuts once and reuse them across experiments (for example, to compare different ways of passing the same cuts to the branch-and-bound solver), use
+```
+${VPC_DIR}/Release/vpc -f filename -d 8 --save_cuts=cuts_d8.txt.gz --bb_runs=0
+${VPC_DIR}/Release/vpc -f filename --load_cuts=cuts_d8.txt.gz --bb_runs=7
+```
+The first call writes the VPCs from every round to the file after cut generation and before any branch-and-bound runs (the file is gzip-compressed if its name ends in `.gz`).
+The second call reads the cuts instead of generating them; the number of disjunctive terms is taken from the file, and `VPC_GEN_TIME` is then only the time to load the cuts (the original generation time is stored in the file).
+Statistics about the PRLP (e.g., `AVG DENSITY PRLP`) and the number of objectives tried are not stored, so they are blank or zero for runs with loaded cuts.
+The file format is described in [`include/CutIO.hpp`](include/CutIO.hpp), and `make unit_test_cutio` runs a unit test of reading and writing.
+
 ## Details
 
 There are many parameters that can be set from the command line. Run with `-h` or `--help` option to see these parameters. There are several more that are not currently able to be set from the command line, as they are assumed to generally be "constants"; a description of these can be found in [`VPCParameters.hpp`](include/VPCParameters.hpp).

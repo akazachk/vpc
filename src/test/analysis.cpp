@@ -1346,6 +1346,67 @@ void updateCutInfo(
 } /* updateCutInfo (within one round) */
 
 /**
+ * @details Same bookkeeping as #updateCutInfo, for cuts read from a file instead of produced by a generator.
+ * Counts of objectives tried and failures are not stored in cut files, so they are left at zero.
+ * A cut type or objective name that is not recognized is counted as CutType::VPC or ObjectiveType::USER.
+ */
+void updateCutInfoFromLoadedCuts(
+    /// [in,out] The SummaryCutInfo object to update
+    SummaryCutInfo& cutInfo,
+    /// [in] Cuts loaded for this round
+    const OsiCuts* cuts,
+    /// [in] One cut type name per cut (CglVPC::CutTypeName)
+    const std::vector<std::string>& cutTypeNames,
+    /// [in] One objective type name per cut (CglVPC::ObjectiveTypeName)
+    const std::vector<std::string>& objTypeNames,
+    /// [in] Value of epsilon to use for checking cut density
+    const double EPS) {
+  const int numCutTypes = static_cast<int>(CglVPC::CutType::NUM_CUT_TYPES);
+  const int numObjTypes = static_cast<int>(CglVPC::ObjectiveType::NUM_OBJECTIVE_TYPES);
+  const int numFailTypes = static_cast<int>(CglVPC::FailureType::NUM_FAILURE_TYPES);
+  if (cutInfo.numCutsOfType.size() == 0) cutInfo.numCutsOfType.resize(numCutTypes, 0);
+  if (cutInfo.numCutsFromHeur.size() == 0) cutInfo.numCutsFromHeur.resize(numObjTypes, 0);
+  if (cutInfo.numObjFromHeur.size() == 0) cutInfo.numObjFromHeur.resize(numObjTypes, 0);
+  if (cutInfo.numFailsFromHeur.size() == 0) cutInfo.numFailsFromHeur.resize(numObjTypes, 0);
+  if (cutInfo.numFails.size() == 0) cutInfo.numFails.resize(numFailTypes, 0);
+  if (!cuts) return;
+
+  const int old_num_cuts = cutInfo.num_cuts;
+  const int num_cuts = cuts->sizeRowCuts();
+  cutInfo.num_cuts += num_cuts;
+
+  int total_support = 0;
+  for (int cut_ind = 0; cut_ind < num_cuts; cut_ind++) {
+    CglVPC::CutType type = CglVPC::CutType::VPC;
+    if (cut_ind < (int) cutTypeNames.size()) {
+      for (int i = 0; i < numCutTypes; i++) {
+        if (CglVPC::CutTypeName[i] == cutTypeNames[cut_ind]) {
+          type = static_cast<CglVPC::CutType>(i);
+          break;
+        }
+      }
+    }
+    CglVPC::ObjectiveType obj = CglVPC::ObjectiveType::USER;
+    if (cut_ind < (int) objTypeNames.size()) {
+      for (int i = 0; i < numObjTypes; i++) {
+        if (CglVPC::ObjectiveTypeName[i] == objTypeNames[cut_ind]) {
+          obj = static_cast<CglVPC::ObjectiveType>(i);
+          break;
+        }
+      }
+    }
+    cutInfo.cutType.push_back(type);
+    cutInfo.objType.push_back(obj);
+    cutInfo.numCutsOfType[static_cast<int>(type)]++;
+    cutInfo.numCutsFromHeur[static_cast<int>(obj)]++;
+    total_support += checkCutDensity(cutInfo, cuts->rowCutPtr(cut_ind), EPS);
+  }
+  if (cutInfo.num_cuts > 0) {
+    cutInfo.avg_support = (cutInfo.avg_support * old_num_cuts + 1. * total_support) / cutInfo.num_cuts;
+  }
+} /* updateCutInfoFromLoadedCuts (within one round) */
+
+/**
  * @details Compute total number of cuts / objectives / failures of various types, as well as total activity
  */
 void setCutInfo(SummaryCutInfo& cutInfo, const int num_rounds,

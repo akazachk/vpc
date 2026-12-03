@@ -119,6 +119,8 @@ enum stringParam {
   LOGFILE,
   OPTFILE,
   SOLFILE,
+  SAVE_CUTS, ///< file to which generated VPCs are written (see CutIO.hpp)
+  LOAD_CUTS, ///< file from which to read VPCs instead of generating them (see CutIO.hpp)
   NUM_STRING_PARAMS
 }; /* stringParam */
 
@@ -632,6 +634,10 @@ struct VPCParameters {
         StringParameter(stringParam::LOGFILE, "LOGFILE", "")},
     {stringParam::FILENAME,
         StringParameter(stringParam::FILENAME, "FILENAME", "")},
+    {stringParam::SAVE_CUTS,
+        StringParameter(stringParam::SAVE_CUTS, "SAVE_CUTS", "")},
+    {stringParam::LOAD_CUTS,
+        StringParameter(stringParam::LOAD_CUTS, "LOAD_CUTS", "")},
   }; /* stringParamValues */
 
   /// @brief Integer constants

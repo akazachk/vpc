@@ -144,6 +144,10 @@ void updateDisjInfo(SummaryDisjunctionInfo& disjInfo, const int num_disj, const 
 void updateGMICInfo(SummaryCutInfo& cutInfo, const OsiCuts* cuts, const double EPS = 1e-14);
 /// @brief Add to cut information after a round, such as number of cuts, objectives, failures, etc.
 void updateCutInfo(SummaryCutInfo& cutInfo, const CglVPC& gen, const OsiCuts* cuts = NULL, const double EPS = 1e-14);
+/// @brief Same as #updateCutInfo, for cuts loaded from a file (see CutIO.hpp)
+void updateCutInfoFromLoadedCuts(SummaryCutInfo& cutInfo, const OsiCuts* cuts,
+    const std::vector<std::string>& cutTypeNames, const std::vector<std::string>& objTypeNames,
+    const double EPS = 1e-14);
 /// @brief Use this to merge cut info from multiple rounds
 void setCutInfo(SummaryCutInfo& cutInfo, const int num_rounds, const SummaryCutInfo* const oldCutInfos);
 
