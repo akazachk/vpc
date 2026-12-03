@@ -33,6 +33,26 @@ using namespace VPCParametersNamespace;
 #include "CplexHelper.hpp"
 #endif // USE_CPLEX
 
+namespace {
+/**
+ * @brief Copy cuts, mapping each column index j to new_index[j]
+ * @details Used when the problem is solved with its columns permuted, so that cuts refer to the same variables
+ */
+void permuteCutColumns(const OsiCuts& cuts, const std::vector<int>& new_index, OsiCuts& permuted_cuts) {
+  permuted_cuts = OsiCuts();
+  for (int cut_ind = 0; cut_ind < cuts.sizeRowCuts(); cut_ind++) {
+    OsiRowCut cut = cuts.rowCut(cut_ind);
+    const int num_el = cut.row().getNumElements();
+    std::vector<int> ind(cut.row().getIndices(), cut.row().getIndices() + num_el);
+    for (int& col : ind) {
+      col = new_index[col];
+    }
+    cut.setRow(num_el, ind.data(), cut.row().getElements(), false);
+    permuted_cuts.insert(cut);
+  }
+} /* permuteCutColumns */
+} // namespace
+
 /**
  * @details Solver is unchanged unless we are doing row/col permutations
  */
@@ -124,6 +144,7 @@ void runBBTests(
   }
 
   OsiSolverInterface* runSolver = NULL;
+  OsiCuts permutedVPCs, permutedGMICsAndVPCs; // cuts with column indices of the permuted problem (Cbc only)
   const int given_seed = params.get(intParam::RANDOM_SEED);
   const auto initial_random_seed = given_seed > 0 ? given_seed : std::chrono::system_clock::now().time_since_epoch().count();
   int random_seed;
@@ -191,6 +212,18 @@ void runBBTests(
         if (solver->isInteger(curr_col)) {
           runSolver->setInteger(col); // col is the index in the permuted problem
         }
+      }
+
+      // The cuts use original column indices; original column this_col_permutation[col] is column col of the permuted problem
+      std::vector<int> new_index(solver->getNumCols());
+      for (int col = 0; col < solver->getNumCols(); col++) {
+        new_index[this_col_permutation[col]] = col;
+      }
+      if (branch_with_vpcs) {
+        permuteCutColumns(*vpcs, new_index, permutedVPCs);
+      }
+      if (branch_with_gmics) {
+        permuteCutColumns(GMICsAndVPCs, new_index, permutedGMICsAndVPCs);
       }
     } // test whether num_bb_runs >= 2 and permute row/col order
 
@@ -295,12 +328,12 @@ void runBBTests(
       }
       if (branch_with_vpcs) {
         doBranchAndBoundWithUserCutsCbc(params, params.get(BB_STRATEGY),
-            runSolver, vpcs, info_mycuts->vec_bb_info[run_ind],
+            runSolver, should_permute_rows_and_cols ? &permutedVPCs : vpcs, info_mycuts->vec_bb_info[run_ind],
             best_bound);
       }
       if (branch_with_gmics) {
         doBranchAndBoundWithUserCutsCbc(params, params.get(BB_STRATEGY),
-            runSolver, &GMICsAndVPCs,
+            runSolver, should_permute_rows_and_cols ? &permutedGMICsAndVPCs : &GMICsAndVPCs,
             info_allcuts->vec_bb_info[run_ind], best_bound);
       }
       /*if (branch_with_no_cuts) {
