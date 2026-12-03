@@ -6,7 +6,6 @@
  * or directly, e.g.:
  *   g++ -std=c++17 -Iinclude -isystem /usr/include/coin test/test_cut_io.cpp src/cut/CutIO.cpp -lOsi -lCoinUtils -lz -o test_cut_io
  */
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -101,6 +100,7 @@ void makeCuts(CutFileInfo& info, std::vector<OsiCuts>& cuts) {
   info.rounds[0].num_root_bounds_changed = 3;
   info.rounds[0].exit_reason = "CUT_LIMIT";
   info.rounds[0].gen_time = 1.25;
+  info.rounds[0].stats = {{"NUM_OBJ_TRIED", 7.}, {"DISJ_AVG_NUM_TERMS", 7.5}, {"with space", 1. / 7.}};
 
   info.rounds[1].exit_reason = "NO_CUTS_LIKELY"; // empty round
 
@@ -144,6 +144,9 @@ void testRoundTrip(const std::string& filename, bool expect_gzip) {
       && sameBits(a.root_obj, b.root_obj) && a.num_root_bounds_changed == b.num_root_bounds_changed
       && a.exit_reason == b.exit_reason && sameBits(a.gen_time, b.gen_time)
       && a.cut_type == b.cut_type && a.obj_type == b.obj_type, "round 0 metadata");
+  check(b.stats.size() == 3 && b.stats[0].first == "NUM_OBJ_TRIED" && sameBits(b.stats[0].second, 7.)
+      && b.stats[2].first == "with_space" && sameBits(b.stats[2].second, 1. / 7.), "round 0 stats");
+  check(info2.rounds[1].stats.empty(), "round 1 has no stats");
   check(info2.rounds[1].exit_reason == "NO_CUTS_LIKELY" && cuts2[1].sizeRowCuts() == 0, "empty round");
   check(info2.rounds[2].cut_type == std::vector<std::string>({"OPTIMALITY_CUT", "ONE_SIDED_CUT"}), "round 2 cut types");
   check(info2.rounds[2].obj_type == std::vector<std::string>({"UNKNOWN", "UNKNOWN"}), "round 2 missing obj types");
@@ -165,7 +168,7 @@ void expectReadFailure(const std::string& name, const std::string& text, const s
 void testErrors() {
   const std::string header = "VPC_CUT_FILE 1\nINSTANCE x\nNUM_COLS 3\nLP_OBJ 0\nNUM_ROUNDS 1\n";
   const std::string round = "ROUND 0 NUM_CUTS 1 DISJ_TERMS 2 NUM_DISJ 1 BEST_DISJ_OBJ 0 WORST_DISJ_OBJ 0 ROOT_OBJ 0 "
-    "NUM_ROOT_BOUNDS_CHANGED 0 EXIT_REASON SUCCESS GEN_TIME 0\n";
+    "NUM_ROOT_BOUNDS_CHANGED 0 EXIT_REASON SUCCESS GEN_TIME 0 NUM_STATS 1 NUM_OBJ_TRIED 3\n";
   expectReadFailure("not a cut file", "hello\n", "not a VPC cut file");
   expectReadFailure("wrong version", "VPC_CUT_FILE 2\n", "unsupported cut file version 2");
   expectReadFailure("index out of range", header + round + "CUT VPC USER 1 inf 1 3 1.0\nEND\n", "column index 3 outside [0, 3)");
@@ -173,6 +176,8 @@ void testErrors() {
   expectReadFailure("truncated", header + round + "CUT VPC USER 1 inf 2 0 1.0\n", "unexpected end of file");
   expectReadFailure("missing END", header + round + "CUT VPC USER 1 inf 1 0 1.0\n", "expected \"END\"");
   expectReadFailure("too few cuts", header + round + "END\n", "expected \"CUT\"");
+  expectReadFailure("missing stat value", header + "ROUND 0 NUM_CUTS 0 DISJ_TERMS 2 NUM_DISJ 1 BEST_DISJ_OBJ 0 WORST_DISJ_OBJ 0 ROOT_OBJ 0 "
+      "NUM_ROOT_BOUNDS_CHANGED 0 EXIT_REASON SUCCESS GEN_TIME 0 NUM_STATS 1 A x\nEND\n", "could not parse number for statistic value");
 
   // A valid hand-written file parses
   const std::string filename = "test_cut_io_good.txt";
@@ -181,7 +186,8 @@ void testErrors() {
   std::vector<OsiCuts> cuts;
   std::string err;
   check(readCutsFromFile(filename, info, cuts, err), "hand-written file: " + err);
-  check(cuts.size() == 1 && cuts[0].sizeRowCuts() == 1 && std::isinf(cuts[0].rowCutPtr(0)->ub())
+  // Compare bits rather than use std::isinf, which -ffast-math (used in release builds) may fold to false
+  check(cuts.size() == 1 && cuts[0].sizeRowCuts() == 1 && sameBits(cuts[0].rowCutPtr(0)->ub(), std::numeric_limits<double>::infinity())
       && cuts[0].rowCutPtr(0)->row().getNumElements() == 2, "hand-written file contents");
   std::remove(filename.c_str());
 

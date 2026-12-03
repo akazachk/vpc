@@ -1406,6 +1406,90 @@ void updateCutInfoFromLoadedCuts(
   }
 } /* updateCutInfoFromLoadedCuts (within one round) */
 
+namespace {
+/// Fields of SummaryDisjunctionInfo, by name, for saving/restoring with cut files
+struct DisjStatField { const char* name; double SummaryDisjunctionInfo::* dbl; int SummaryDisjunctionInfo::* integer; };
+const std::vector<DisjStatField> DISJ_STAT_FIELDS = {
+  {"DISJ_NUM_DISJ",               nullptr, &SummaryDisjunctionInfo::num_disj},
+  {"DISJ_NUM_INTEGER_SOL",        nullptr, &SummaryDisjunctionInfo::num_integer_sol},
+  {"DISJ_AVG_NUM_TERMS",          &SummaryDisjunctionInfo::avg_num_terms, nullptr},
+  {"DISJ_AVG_DENSITY_PRLP",       &SummaryDisjunctionInfo::avg_density_prlp, nullptr},
+  {"DISJ_AVG_NUM_ROWS_PRLP",      &SummaryDisjunctionInfo::avg_num_rows_prlp, nullptr},
+  {"DISJ_AVG_NUM_COLS_PRLP",      &SummaryDisjunctionInfo::avg_num_cols_prlp, nullptr},
+  {"DISJ_AVG_NUM_POINTS_PRLP",    &SummaryDisjunctionInfo::avg_num_points_prlp, nullptr},
+  {"DISJ_AVG_NUM_RAYS_PRLP",      &SummaryDisjunctionInfo::avg_num_rays_prlp, nullptr},
+  {"DISJ_AVG_EXPLORED_NODES",     &SummaryDisjunctionInfo::avg_explored_nodes, nullptr},
+  {"DISJ_AVG_PRUNED_NODES",       &SummaryDisjunctionInfo::avg_pruned_nodes, nullptr},
+  {"DISJ_AVG_MIN_DEPTH",          &SummaryDisjunctionInfo::avg_min_depth, nullptr},
+  {"DISJ_AVG_MAX_DEPTH",          &SummaryDisjunctionInfo::avg_max_depth, nullptr},
+};
+} // namespace
+
+/**
+ * @details Statistics saved: the state of \p disjInfo after this round (it accumulates across rounds),
+ * and from \p gen the number of objectives tried and failures, by objective type and by failure type.
+ */
+std::vector<std::pair<std::string, double>> collectRoundStats(
+    const SummaryDisjunctionInfo& disjInfo, const CglVPC& gen) {
+  std::vector<std::pair<std::string, double>> stats;
+  for (const DisjStatField& field : DISJ_STAT_FIELDS) {
+    stats.emplace_back(field.name, field.dbl ? disjInfo.*(field.dbl) : 1. * (disjInfo.*(field.integer)));
+  }
+  stats.emplace_back("NUM_OBJ_TRIED", gen.num_obj_tried);
+  stats.emplace_back("NUM_FAILURES", gen.num_failures);
+  for (int i = 0; i < (int) gen.numObjFromHeur.size(); i++) {
+    stats.emplace_back("NUM_OBJ_" + CglVPC::ObjectiveTypeName[i], gen.numObjFromHeur[i]);
+  }
+  for (int i = 0; i < (int) gen.numFailsFromHeur.size(); i++) {
+    stats.emplace_back("NUM_FAILS_FROM_" + CglVPC::ObjectiveTypeName[i], gen.numFailsFromHeur[i]);
+  }
+  for (int i = 0; i < (int) gen.numFails.size(); i++) {
+    stats.emplace_back("NUM_FAILS_" + CglVPC::FailureTypeName[i], gen.numFails[i]);
+  }
+  return stats;
+} /* collectRoundStats */
+
+/**
+ * @details Inverse of #collectRoundStats: sets \p disjInfo to the saved state and adds the objective/failure counts to \p cutInfo.
+ * Call after #updateCutInfoFromLoadedCuts (which sizes the vectors in \p cutInfo). Unknown names are ignored.
+ */
+void restoreRoundStats(const std::vector<std::pair<std::string, double>>& stats,
+    SummaryDisjunctionInfo& disjInfo, SummaryCutInfo& cutInfo) {
+  const int numObjTypes = static_cast<int>(CglVPC::ObjectiveType::NUM_OBJECTIVE_TYPES);
+  const int numFailTypes = static_cast<int>(CglVPC::FailureType::NUM_FAILURE_TYPES);
+  for (const auto& stat : stats) {
+    const std::string& name = stat.first;
+    const double value = stat.second;
+    bool found = false;
+    for (const DisjStatField& field : DISJ_STAT_FIELDS) {
+      if (name == field.name) {
+        if (field.dbl) disjInfo.*(field.dbl) = value;
+        else disjInfo.*(field.integer) = static_cast<int>(value);
+        found = true;
+        break;
+      }
+    }
+    if (found) continue;
+    if (name == "NUM_OBJ_TRIED") { cutInfo.num_obj_tried += static_cast<int>(value); continue; }
+    if (name == "NUM_FAILURES") { cutInfo.num_failures += static_cast<int>(value); continue; }
+    for (int i = 0; i < numObjTypes && !found; i++) {
+      if (name == "NUM_OBJ_" + CglVPC::ObjectiveTypeName[i] && i < (int) cutInfo.numObjFromHeur.size()) {
+        cutInfo.numObjFromHeur[i] += static_cast<int>(value);
+        found = true;
+      } else if (name == "NUM_FAILS_FROM_" + CglVPC::ObjectiveTypeName[i] && i < (int) cutInfo.numFailsFromHeur.size()) {
+        cutInfo.numFailsFromHeur[i] += static_cast<int>(value);
+        found = true;
+      }
+    }
+    for (int i = 0; i < numFailTypes && !found; i++) {
+      if (name == "NUM_FAILS_" + CglVPC::FailureTypeName[i] && i < (int) cutInfo.numFails.size()) {
+        cutInfo.numFails[i] += static_cast<int>(value);
+        found = true;
+      }
+    }
+  }
+} /* restoreRoundStats */
+
 /**
  * @details Compute total number of cuts / objectives / failures of various types, as well as total activity
  */

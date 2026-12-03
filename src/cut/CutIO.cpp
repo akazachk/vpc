@@ -168,6 +168,12 @@ bool writeCutsToFile(const std::string& filename, const CutFileInfo& info,
     line += " NUM_ROOT_BOUNDS_CHANGED"; appendInt(line, round.num_root_bounds_changed);
     line += " EXIT_REASON " + toToken(round.exit_reason);
     line += " GEN_TIME"; appendDouble(line, round.gen_time);
+    line += " NUM_STATS"; appendInt(line, static_cast<long>(round.stats.size()));
+    for (const auto& stat : round.stats) {
+      line += ' ';
+      line += toToken(stat.first);
+      appendDouble(line, stat.second);
+    }
     writeLine(line);
 
     for (int cut_ind = 0; ok && cut_ind < num_cuts; cut_ind++) {
@@ -268,6 +274,20 @@ bool readCutsFromFile(const std::string& filename, CutFileInfo& info,
         || !tk.readKeyDouble("GEN_TIME", round.gen_time, err)) {
       error_msg = "bad record for round " + std::to_string(round_ind) + " in \"" + filename + "\": " + err;
       return false;
+    }
+    long num_stats = 0;
+    if (!tk.readKeyInt("NUM_STATS", num_stats, err) || num_stats < 0) {
+      if (num_stats < 0) err = "negative NUM_STATS";
+      error_msg = "bad record for round " + std::to_string(round_ind) + " in \"" + filename + "\": " + err;
+      return false;
+    }
+    round.stats.resize(num_stats);
+    for (long stat_ind = 0; stat_ind < num_stats; stat_ind++) {
+      if (!tk.readString(round.stats[stat_ind].first, "statistic name", err)
+          || !tk.readDouble(round.stats[stat_ind].second, "statistic value", err)) {
+        error_msg = "bad record for round " + std::to_string(round_ind) + " in \"" + filename + "\": " + err;
+        return false;
+      }
     }
     if (file_round_ind != round_ind || num_cuts < 0) {
       error_msg = "bad record for round " + std::to_string(round_ind) + " in \"" + filename

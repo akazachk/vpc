@@ -98,6 +98,8 @@ OsiSolverInterface* VPCSolver = NULL;     ///< if GMICs count, this is only VPCs
 OsiSolverInterface* allCutsSolver = NULL; ///< all generated cuts (same as solver if no GMICs, in which case not generated)
 
 OsiCuts gmics, vpcs;
+CutFileInfo loadedCutFileInfo;    ///< header and per-round information read with --load_cuts (see CutIO.hpp)
+std::vector<OsiCuts> loadedCuts;   ///< cuts read with --load_cuts, one entry per round
 
 std::string dir = "", filename_stub = "", instname = "", in_file_ext = "";
 
@@ -373,21 +375,14 @@ int main(int argc, char** argv) {
   // Cuts can be read from a file instead of generated (--load_cuts), and generated cuts can be saved (--save_cuts)
   const bool LOAD_CUTS = !params.get(stringParam::LOAD_CUTS).empty();
   const bool SAVE_CUTS = !params.get(stringParam::SAVE_CUTS).empty();
-  CutFileInfo loadedCutFileInfo;
-  std::vector<OsiCuts> loadedCuts;
   CutFileInfo savedCutFileInfo;
   savedCutFileInfo.instance = instname;
   savedCutFileInfo.num_cols = solver->getNumCols();
   savedCutFileInfo.lp_obj = solver->getObjValue();
   savedCutFileInfo.rounds.resize(num_rounds);
   if (LOAD_CUTS) {
+    // The file was read in startUp (so that DISJ_TERMS from the file is printed with the parameters); check it matches this problem
     const std::string cutfile = params.get(stringParam::LOAD_CUTS);
-    std::string cut_io_error;
-    if (!readCutsFromFile(cutfile, loadedCutFileInfo, loadedCuts, cut_io_error)) {
-      error_msg(errorstring, "Unable to load cuts from %s: %s.\n", cutfile.c_str(), cut_io_error.c_str());
-      writeErrorToLog(errorstring, params.logfile);
-      exit(1);
-    }
     if (loadedCutFileInfo.num_cols != solver->getNumCols()) {
       error_msg(errorstring, "Cut file %s was written for a problem with %d columns, but this problem has %d columns.\n",
           cutfile.c_str(), loadedCutFileInfo.num_cols, solver->getNumCols());
@@ -402,10 +397,6 @@ int main(int argc, char** argv) {
     if ((int) loadedCutFileInfo.rounds.size() < num_rounds) {
       warning_msg(warnstring, "Cut file %s has %d round(s) of cuts but %d were requested; later rounds will have no VPCs.\n",
           cutfile.c_str(), (int) loadedCutFileInfo.rounds.size(), num_rounds);
-    }
-    // Take the number of disjunctive terms from the file (used, e.g., in output file names), overriding -d
-    if (!loadedCutFileInfo.rounds.empty()) {
-      params.set(intParam::DISJ_TERMS, loadedCutFileInfo.rounds[0].num_disj_terms);
     }
     printf("\n## Loaded %d round(s) of cuts from %s; VPCs will not be generated. ##\n",
         (int) loadedCutFileInfo.rounds.size(), cutfile.c_str());
@@ -635,6 +626,7 @@ int main(int argc, char** argv) {
         }
         updateCutInfoFromLoadedCuts(cutInfoVec[round_ind], &vpcs_by_round[round_ind],
             loadedRoundInfo.cut_type, loadedRoundInfo.obj_type, params.get(EPS) / 2.);
+        restoreRoundStats(loadedRoundInfo.stats, disjInfo, cutInfoVec[round_ind]);
         savedRoundInfo = loadedRoundInfo; // so that --save_cuts with --load_cuts copies the file
       } else {
         setCutInfo(cutInfoVec[round_ind], 0, NULL);
@@ -746,6 +738,7 @@ int main(int argc, char** argv) {
         savedRoundInfo.num_root_bounds_changed = boundInfoVec[round_ind].num_root_bounds_changed;
         savedRoundInfo.exit_reason = CglVPC::ExitReasonName[static_cast<int>(exitReason)];
         savedRoundInfo.gen_time = vpc_gen_time_by_round[round_ind];
+        savedRoundInfo.stats = collectRoundStats(disjInfo, gen);
         savedRoundInfo.cut_type.clear();
         savedRoundInfo.obj_type.clear();
         // gen is constructed for this round only, so its cutType/objType have one entry per cut in vpcs_by_round[round_ind]
@@ -1168,6 +1161,21 @@ int startUp(int argc, char** argv) {
       }
     }
   }
+  // Read cuts now (if --load_cuts), so that the number of disjunctive terms from the file
+  // is used for output file names and is what gets printed with the parameters (overriding -d)
+  if (!params.get(stringParam::LOAD_CUTS).empty()) {
+    const std::string cutfile = params.get(stringParam::LOAD_CUTS);
+    std::string cut_io_error;
+    if (!readCutsFromFile(cutfile, loadedCutFileInfo, loadedCuts, cut_io_error)) {
+      error_msg(errorstring, "Unable to load cuts from %s: %s.\n", cutfile.c_str(), cut_io_error.c_str());
+      writeErrorToLog(errorstring, params.logfile);
+      return EXIT_FAILURE;
+    }
+    if (!loadedCutFileInfo.rounds.empty()) {
+      params.set(intParam::DISJ_TERMS, loadedCutFileInfo.rounds[0].num_disj_terms);
+    }
+  }
+
   if (params.logfile != NULL) {
     if (!logexists) {
       if (params.get(PREPROCESS) == 0) {

@@ -93,7 +93,7 @@ ${VPC_DIR}/Release/vpc -f filename --load_cuts=cuts_d8.txt.gz --bb_runs=7
 ```
 The first call writes the VPCs from every round to the file after cut generation and before any branch-and-bound runs (the file is gzip-compressed if its name ends in `.gz`).
 The second call reads the cuts instead of generating them; the number of disjunctive terms is taken from the file, and `VPC_GEN_TIME` is then only the time to load the cuts (the original generation time is stored in the file).
-Statistics about the PRLP (e.g., `AVG DENSITY PRLP`) and the number of objectives tried are not stored, so they are blank or zero for runs with loaded cuts.
+The file also stores the disjunction and PRLP statistics and the number of objectives tried and failures, so the output of a run with loaded cuts matches the run that generated them, except for the timing columns.
 The file format is described in [`include/CutIO.hpp`](include/CutIO.hpp), and `make unit_test_cutio` runs a unit test of reading and writing.
 
 ## Details

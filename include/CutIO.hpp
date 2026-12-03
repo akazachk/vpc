@@ -14,16 +14,20 @@
  * NUM_ROUNDS <r>
  * ROUND <round_ind> NUM_CUTS <m> DISJ_TERMS <k> NUM_DISJ <d> BEST_DISJ_OBJ <v> WORST_DISJ_OBJ <v>
  *   ROOT_OBJ <v> NUM_ROOT_BOUNDS_CHANGED <c> EXIT_REASON <name> GEN_TIME <seconds>
+ *   NUM_STATS <s> <stat_name_1> <stat_value_1> ... <stat_name_s> <stat_value_s>
  * CUT <cut_type> <obj_type> <lb> <ub> <nnz> <index_1> <value_1> ... <index_nnz> <value_nnz>
  * ... (m CUT lines per round, r ROUND blocks)
  * END
  * \endcode
  * Each ROUND record is written on one line, followed by its CUT lines, one per cut.
  * A cut represents lb <= sum_j value_j x_{index_j} <= ub (VPCs have ub = +infinity).
+ * The named statistics hold any other per-round information (e.g., number of objectives tried, partial tree size);
+ * this module does not interpret them.
  */
 #pragma once
 
 #include <string>
+#include <utility> // pair
 #include <vector>
 
 class OsiCuts;
@@ -38,6 +42,7 @@ struct CutFileRoundInfo {
   int num_root_bounds_changed = 0;      ///< number of bounds changed at the root of the disjunction
   std::string exit_reason = "UNKNOWN";  ///< exit reason of the cut generator for this round
   double gen_time = 0.;                 ///< time that was spent generating the cuts in this round
+  std::vector<std::pair<std::string, double>> stats; ///< other named per-round statistics (names must not contain whitespace)
   std::vector<std::string> cut_type;    ///< one entry per cut (e.g., "VPC")
   std::vector<std::string> obj_type;    ///< one entry per cut: objective used to generate the cut (e.g., "TIGHT_POINTS")
 }; /* CutFileRoundInfo */
