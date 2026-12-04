@@ -18,12 +18,13 @@
 #   --bb_timelimit taken from pairs.csv (7200 for neos-911970 and neos-911880, 3600 otherwise)
 # The commands do not pin cores; run_rerun.sh does that (see README).
 #
-# For scripts/rerun28/run_test.sh only, these environment variables change the plan's settings:
-#   RERUN_PAIRS (pairs file), RERUN_MODE (results subdirectory), RERUN_NUM_RUNS, RERUN_CUT_TIMELIMIT.
+# For run_test.sh and baseline_check.sh only, these environment variables change the plan's settings:
+#   RERUN_PAIRS (pairs file), RERUN_MODE (results subdirectory), RERUN_NUM_RUNS, RERUN_CUT_TIMELIMIT,
+#   RERUN_BASELINE=1 (no-cut arm only, no cut generation: --rounds=0 --bb_mode=1).
 # Do not set them for the real run.
 
 usage() {
-  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 if [ ! -z "$VPC_DIR" ]; then
@@ -75,10 +76,15 @@ NUM_RUNS=${RERUN_NUM_RUNS:-20}
 CUT_TIMELIMIT=${RERUN_CUT_TIMELIMIT:-3600}
 PARAMS=" --optfile=${OPTFILE}"
 PARAMS="$PARAMS -t ${CUT_TIMELIMIT}"
-PARAMS="$PARAMS --rounds=1"
+if [ "${RERUN_BASELINE:-0}" == "1" ]; then
+  ROUNDS=0; BB_MODE=1 # no-cut arm only, skipping cut generation
+else
+  ROUNDS=1; BB_MODE=11
+fi
+PARAMS="$PARAMS --rounds=${ROUNDS}"
 PARAMS="$PARAMS --bb_runs=${NUM_RUNS}"
 PARAMS="$PARAMS --random_seed=${SEED}"
-PARAMS="$PARAMS --bb_mode=11"
+PARAMS="$PARAMS --bb_mode=${BB_MODE}"
 PARAMS="$PARAMS --bb_strategy=536"
 PARAMS="$PARAMS --use_all_ones=1"
 PARAMS="$PARAMS --use_iter_bilinear=1"

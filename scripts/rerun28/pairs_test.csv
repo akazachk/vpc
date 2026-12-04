@@ -1,6 +1,6 @@
-set,group,instance,path,disj_terms,bb_timelimit,screen_speedup,screen_speedup_incl_gen,screen_p,screen_p_bonf,screen_num_sizes,screen_gen_time,screen_num_vpc,screen_ref_timeouts,screen_vpc_timeouts,est_hours
-faster,survives_gen,prod1,presolved_gurobi/miplib2017/prod1_presolved,32,600,1.2758,1.167,0.00781,0.04688,6,0.99,40,0,0,0.14
-faster,survives_gen,seymour1,presolved_gurobi/miplib2017/seymour1_presolved,4,600,1.1653,1.0641,0.00781,0.04688,6,1.79,7,0,0,0.23
-slower,slower,mik-250-1-100-1,presolved_gurobi/miplib2010/mik-250-1-100-1_presolved,32,600,0.5484,0.5424,0.00781,0.04688,6,0.26,70,0,0,0.22
-slower,slower,lrn,presolved_gurobi/miplib2017/lrn_presolved,2,600,0.7412,0.675,0.01562,0.03125,2,2.22,6,0,0,0.23
-faster,timelimit_test,prod1,presolved_gurobi/miplib2017/prod1_presolved,2,5,1.2758,1.167,0.00781,0.04688,6,0.99,40,0,0,0.01
+set,group,instance,path,disj_terms,bb_timelimit,screen_speedup,screen_speedup_incl_gen,screen_p,screen_p_bonf,screen_num_sizes,screen_gen_time,screen_num_vpc,screen_ref_timeouts,screen_vpc_timeouts,screen_ref_mean,screen_vpc_mean,est_hours
+faster,survives_gen,prod1,presolved_gurobi/miplib2017/prod1_presolved,32,600,1.2758,1.167,0.00781,0.04688,6,0.99,40,0,0,14.26,10.89,0.14
+faster,survives_gen,seymour1,presolved_gurobi/miplib2017/seymour1_presolved,4,600,1.1653,1.0641,0.00781,0.04688,6,1.79,7,0,0,22.29,19.25,0.23
+slower,slower,mik-250-1-100-1,presolved_gurobi/miplib2010/mik-250-1-100-1_presolved,32,600,0.5484,0.5424,0.00781,0.04688,6,0.26,70,0,0,13.53,25.32,0.22
+slower,slower,lrn,presolved_gurobi/miplib2017/lrn_presolved,2,600,0.7412,0.675,0.01562,0.03125,2,2.22,6,0,0,17.48,23.96,0.23
+faster,timelimit_test,prod1,presolved_gurobi/miplib2017/prod1_presolved,2,5,1.2758,1.167,0.00781,0.04688,6,0.99,40,0,0,14.26,10.89,0.01

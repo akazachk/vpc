@@ -15,7 +15,7 @@
 #   prod1 d32, seymour1 d4 (faster set), mik-250-1-100-1 d32, lrn d2 (slower set): 2 seeds, 600 s limit
 #   prod1 d2 with a 5 s B&B limit, to exercise the time-limit path
 # It checks that each job wrote a results row and B&B times for both arms, that Gurobi ran,
-# that VPCs were generated, and it lists any errors or warnings from the logs.
+# that VPCs were generated, that the build uses Gurobi 14, and it lists any errors or warnings from the logs.
 
 usage() {
   sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
@@ -86,6 +86,10 @@ for d in ${RES_DIR}/*/; do
   fi
   if ! grep -q "Running B&B with Gurobi" $log 2>/dev/null; then
     msg="$msg Gurobi B&B did not run (is the build using USE_GUROBI=1?);"
+    FAIL=1
+  fi
+  if [ -f "$log" ] && ! grep -q "^# Gurobi Version 14\." $log; then
+    msg="$msg not built with Gurobi 14 ($(grep -m1 '^# Gurobi Version' $log || echo 'no version line'));"
     FAIL=1
   fi
   if grep -q "\*\*\* ERROR" $log 2>/dev/null; then

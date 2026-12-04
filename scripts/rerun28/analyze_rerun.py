@@ -34,6 +34,7 @@ SEED = 7919
 NUM_RUNS = 20
 BB_MODE = 11
 BB_STRATEGY = 536
+GUROBI_MAJOR = '14'  # the rerun uses Gurobi 14 (the screen used 10.0.3); see README, "Gurobi version"
 TIMEOUT_TOL = 1e-3  # relative: a time >= (1 - tol) * limit counts as reaching the limit
 
 
@@ -145,6 +146,8 @@ def main():
     else:
       rec['notes'] += 'no log.out; '
     rec['gurobi_version'] = r.get('gurobi_version', '')
+    if not str(rec['gurobi_version']).startswith(GUROBI_MAJOR + '.'):
+      rec['notes'] += f"Gurobi {rec['gurobi_version']} (expected {GUROBI_MAJOR}.x); "
     rec['vpc_version'] = r.get('vpc_version', '')
 
     num_vpc = float(r.get('NUM VPC', 0) or 0)
