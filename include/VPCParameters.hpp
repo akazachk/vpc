@@ -596,7 +596,7 @@ struct VPCParameters {
           60, 0., std::numeric_limits<double>::max())},
     {doubleParam::PRLP_TIMELIMIT,
         DoubleParameter(doubleParam::PRLP_TIMELIMIT, "PRLP_TIMELIMIT",
-            20, -1., std::numeric_limits<double>::max())},
+            60, -1., std::numeric_limits<double>::max())},
     {doubleParam::PRLP_ITERLIMIT_MULT,
         DoubleParameter(doubleParam::PRLP_ITERLIMIT_MULT, "PRLP_ITERLIMIT_MULT",
             10, 0., std::numeric_limits<double>::max())},

@@ -1702,7 +1702,9 @@ bool CglVPC::reachedFailureLimit(
   }
   // Stop if resolves are too slow: on average, each used at least the per-resolve iteration limit
   // (iterations rather than time, so that the decision does not depend on machine speed)
-  if (!reached_limit && num_obj_tried >= MANY_OBJ && prlp
+  // These two checks start after NO_CUTS_OBJ_LIMIT objectives rather than MANY_OBJ,
+  // because MANY_OBJ grows with the cut limit (it is in the hundreds for air04/air05)
+  if (!reached_limit && num_obj_tried >= NO_CUTS_OBJ_LIMIT && prlp
       && prlp->iter_limit < std::numeric_limits<int>::max()
       && prlp->total_resolve_iters >= static_cast<long>(prlp->iter_limit) * num_obj_tried) {
     printf("CglVPC: Resolves average at least the iteration limit (%d).\n", prlp->iter_limit);
@@ -1713,7 +1715,7 @@ bool CglVPC::reachedFailureLimit(
   // machine speed for instances whose average is close to it)
   const double time = timer.get_total_time(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SOLVE_TIME)]);
   const double slow_time = params.get(VPCParametersNamespace::doubleConst::MIN_PRLP_TIMELIMIT);
-  if (!reached_limit && num_obj_tried >= MANY_OBJ && time > 10. && time / num_obj_tried >= slow_time) {
+  if (!reached_limit && num_obj_tried >= NO_CUTS_OBJ_LIMIT && time > 10. && time / num_obj_tried >= slow_time) {
     printf("CglVPC: Average PRLP solve time %f s is at least %f s.\n", time / num_obj_tried, slow_time);
     reached_limit = true;
   }
