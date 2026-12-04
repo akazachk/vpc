@@ -6,8 +6,21 @@ slower (15 pairs). The plan below is fixed before any run; `analyze_rerun.py` im
 
 Files:
 - `pairs.csv`: the 28 pairs, with the screen's numbers for reference.
-- `prepare_rerun.sh`: writes `job_list_rerun28.txt`, one command per pair (both arms, 20 seeds).
+- `prepare_rerun.sh`: writes the job list, one command per pair (both arms, 20 seeds).
+- `run_rerun.sh`: runs a job list with GNU parallel, each job pinned to its own core (`pin_run.sh` is its helper).
+- `run_test.sh` and `pairs_test.csv`: a short end-to-end test (5 small jobs, 2 seeds) to run first.
 - `analyze_rerun.py`: reads the new results and applies the tests below.
+
+Quick start (details in [Setup and running](#setup-and-running)):
+```
+export VPC_DIR=/path/to/vpc                    # this repository, on branch claude/vpc-rerun-28
+cd $VPC_DIR && make release                    # with Gurobi 10.0.3; see "Build" below
+$VPC_DIR/scripts/rerun28/run_test.sh           # about 5 minutes; must end with "Test passed"
+cd /where/the/job/list/should/go
+$VPC_DIR/scripts/rerun28/prepare_rerun.sh      # writes job_list_rerun28.txt
+nohup $VPC_DIR/scripts/rerun28/run_rerun.sh -c 0,2,4,6,8,10 job_list_rerun28.txt > run_rerun.out 2>&1 &
+python3 $VPC_DIR/scripts/rerun28/analyze_rerun.py $VPC_DIR/results/<date>/rerun28
+```
 
 ## Where the pairs come from
 
@@ -42,8 +55,9 @@ their own. The rerun is the test.
 - B&B time limit: 3600 s, except 7200 s for neos-911970 and neos-911880 (the same limit for both arms).
   Their no-cut arm hit 3600 s in 5 of 7 and 2 of 7 screen runs; at 3600 s most of their seeds would be
   censored.
-- Same Gurobi version (10.0.3) and machine type as the screen. `analyze_rerun.py` reports the Gurobi and
-  vpc versions it finds and flags any setting that differs from this plan.
+- Same Gurobi version as the screen (10.0.3), single-threaded (the code sets `Threads=1`). Each job runs on
+  one P-core of its own (see [Cores](#cores)). `analyze_rerun.py` reports the Gurobi and vpc versions it
+  finds and flags any setting that differs from this plan.
 
 ## Code version
 
@@ -65,6 +79,15 @@ Two more fixes to `src/test/GurobiHelper.cpp` were made on this branch for the r
 
 `analyze_rerun.py` counts both warnings in each job's `log.out` and reports them in `notes`. They do not
 change the test: a VPC run without its cuts still counts as a VPC run, as the plan tests the pair.
+
+Issue #54 (cut generation is not reproducible, because PRLP time limits use measured CPU time) is not fixed
+here, on purpose. The screen ran with the same default PRLP limits, and changing them (a large
+`--prlp_timelimit`, or an iteration-based limit) changes which cuts the generator produces, so the rerun
+would test a different cut generator from the one that was screened. The paired test stays valid with #54
+open: each job generates its cuts once and uses them for all 20 seeds of the VPC arm, and both arms run on
+the same seeds. What #54 limits is the scope of the conclusion: each pair is tested with one draw of its
+cuts, so a confirmed pair says these cuts helped (or hurt) on fresh seeds, not that every regeneration
+would.
 
 ## Measures and tests
 
@@ -88,7 +111,8 @@ change the test: a VPC run without its cuts still counts as a VPC run, as the pl
 
 ## Compute estimate
 
-From the screen's mean times per arm, plus generation time once per pair:
+From the screen's mean times per arm, plus generation time once per pair (times on the screen's machine;
+expect them to scale with your machine's single-core speed):
 
 | | Core-hours |
 |---|---|
@@ -98,19 +122,110 @@ From the screen's mean times per arm, plus generation time once per pair:
 
 The range comes from neos-911970 and neos-911880: their timed-out no-cut runs count as 3600 s at the low
 end and 7200 s at the high end. Largest single jobs: neos-911970 about 35 h, newdano about 31 h (its VPC
-arm hit 3600 s on all 7 screen seeds), cov1075 about 24 h, neos-911880 about 20 h. With 8 jobs at a time
-(the 8 cores `prepare_batch.sh` pins to), the job list finishes in about 35 h, set by neos-911970;
-`prepare_rerun.sh` orders the jobs longest first for that reason.
+arm hit 3600 s on all 7 screen seeds), cov1075 about 24 h, neos-911880 about 20 h.
 
-Generation time is paid once per pair, not per seed: neos-1330346 spends about 3640 s and mcsched about
-3580 s generating cuts, then 20 seeds of B&B (about 12 h and 2 h).
+Wall time is set by the longest job, because a pair cannot be split across jobs (the cuts are generated
+once per job, and the seeds are fixed by `--random_seed` and `--bb_runs`). Packing the jobs longest-first:
 
-## Usage
+| Jobs at a time | Wall time |
+|---|---|
+| 4 | 41 to 48 h |
+| 6 | 31 to 35 h |
+| 8 | 31 to 35 h |
+| more than 8 | 31 to 35 h |
+
+So 6 jobs finish as soon as 8 or more do. Generation time is paid once per pair, not per seed:
+neos-1330346 spends about 3640 s (now capped at 3600 s) and mcsched about 3580 s generating cuts, then 20
+seeds of B&B (about 12 h and 2 h).
+
+## Setup and running
+
+### Build
+
+The rerun needs the `Release` build of this branch with Gurobi (10.0.3, as in the screen) and Cbc built
+with `SAVE_NODE_INFO`, as in the main [README](../../README.md#installation).
+
+1. Check out this branch: `git fetch origin && git checkout claude/vpc-rerun-28`, and set
+   `export VPC_DIR=/path/to/vpc`.
+2. If Cbc is not built yet, run `setup/install_coin.sh` (it builds Cbc with `SAVE_NODE_INFO` under
+   `$VPC_DIR/lib/Cbc-trunk`).
+3. Build with `make release`. The `Makefile` picks the Gurobi and Cbc paths by user name and host name; for
+   user `akazachkov` on Linux, any host other than `ISE-D41L3Q3` and the `rupert*` machines gets the
+   HiPerGator settings (`gurobi95`, `$GUROBI_LOCAL`). If this machine is not in that list, set the paths
+   on the command line, which overrides the `Makefile`:
+   ```
+   make release GUROBI_DIR=$GUROBI_HOME GUROBI_LINK=gurobi100 COIN_OR=/path/to/Cbc-trunk
+   ```
+   `make release` prints `GUROBI_DIR` and `GUROBI_LINK`; check that they point to Gurobi 10.0.3.
+4. Check: `$VPC_DIR/Release/vpc -f $VPC_DIR/test/bm23.mps -d 2 --bb_runs=1 --bb_mode=11 --bb_strategy=536`
+   should print `# Gurobi Version 10.03` near the top and `Running B&B with Gurobi` for both arms.
+
+### Instances
+
+`prepare_rerun.sh` looks for each instance at `<instance_dir>/<path>.mps` (or `.mps.gz`, `.mps.bz2`), where
+`<path>` is the `path` column of `pairs.csv` (the Gurobi-presolved instances, for example
+`presolved_gurobi/miplib2017/prod1_presolved`), and `<instance_dir>` is `~/instances` unless you give `-i`.
+It lists any instance it cannot find and exits with status 2, so run it once and fix the paths before
+launching. Solution files (`<solution_dir>/<subdir>/<instance>_gurobi.mst.gz`, `-s`, default `~/solutions`)
+are optional; with strategy 536 Gurobi does not use them.
+
+### Test first
 
 ```
-export VPC_DIR=/path/to/vpc
+$VPC_DIR/scripts/rerun28/run_test.sh [-i instance_dir] [-c 0,2,4,6,8]
+```
+runs 5 short jobs from `pairs_test.csv` with the rerun's settings, except 2 seeds, a 600 s B&B limit and a
+600 s cut-generation limit: prod1 d32, seymour1 d4, mik-250-1-100-1 d32, lrn d2, and prod1 d2 with a 5 s B&B
+limit to exercise the time-limit path. It takes a few minutes on 5 cores. It checks that each job wrote its
+results row, that Gurobi ran both arms, and that VPCs were generated; lists any errors and warnings from
+the logs; and runs `analyze_rerun.py` on the output. It should end with `Test passed`. The p-values from
+2 seeds mean nothing; the point is that times, cut counts and generation times are filled in. Results go
+to `$VPC_DIR/results/rerun28-test` (`-o` to change).
+
+### Cores
+
+Timing comparisons need every job on the same kind of core, alone on it. The i9-13900K has 8 P-cores (with
+hyperthreading, 16 logical CPUs) and 16 E-cores (one logical CPU each). E-cores are much slower per
+thread, and two jobs on the two hyperthreads of one P-core slow each other down.
+
+- Check the numbering with `lscpu -e=CPU,CORE,MAXMHZ`. On Linux the P-core threads are usually CPUs 0-15,
+  in sibling pairs (0 and 1 share core 0, 2 and 3 share core 1, ...), with the higher `MAXMHZ`; the
+  E-cores are CPUs 16-31.
+- Recommended: **6 jobs on 6 P-cores, one thread each**: `-c 0,2,4,6,8,10`. That finishes in the same
+  31-35 h as 8 jobs (the longest job sets the wall time), keeps two P-cores free for anything else you
+  run, and runs the busy P-cores a little cooler, so they hold higher clocks.
+- `-c 0,2,4,6,8,10,12,14` (the default, one thread on each of the 8 P-cores, as `prepare_batch.sh`
+  pinned the screen) gives the same wall time with less headroom.
+- Do not use the E-cores (16-31) or both threads of a P-core for these jobs. A pair's two arms always
+  run on the same core, so a slow core would not bias a pair's comparison by itself, but it would
+  stretch that job's wall time and make its times hard to compare with the screen's.
+- Avoid other heavy work on the machine while it runs, including on the E-cores: it shares the cache,
+  memory bandwidth and power budget and slows the P-cores.
+
+`run_rerun.sh` uses GNU parallel (`sudo apt install parallel`) and pins the job in slot *k* to the *k*-th
+CPU of `-c` with `taskset`, so no two jobs share a CPU. `-j` sets fewer jobs than CPUs; `-c none -j N`
+turns pinning off.
+
+### Run
+
+```
 cd /where/the/job/list/should/go
-$VPC_DIR/scripts/rerun28/prepare_rerun.sh [results_dir]   # writes job_list_rerun28.txt
-# run job_list_rerun28.txt the way the bb0bb job list was run
-python3 $VPC_DIR/scripts/rerun28/analyze_rerun.py [results_dir]/<date>/rerun28
+$VPC_DIR/scripts/rerun28/prepare_rerun.sh [-o results_dir] [-i instance_dir] [-s solution_dir]
+$VPC_DIR/scripts/rerun28/run_rerun.sh -n -c 0,2,4,6,8,10 job_list_rerun28.txt      # dry run
+nohup $VPC_DIR/scripts/rerun28/run_rerun.sh -c 0,2,4,6,8,10 job_list_rerun28.txt > run_rerun.out 2>&1 &
 ```
+Each job writes `vpc-rerun28.csv` and `log.out` under `<results_dir>/<date>/rerun28/NN_<instance>_d<d>/`
+(default `<results_dir>` is `$VPC_DIR/results`). GNU parallel keeps a job log in
+`job_list_rerun28.txt.joblog`. If the machine stops partway, rerun the same command with `-r`: it skips the
+jobs that finished successfully and reruns the others from the start. A rerun job first renames its old
+`vpc-rerun28.csv` (which holds a partial row, since the code writes the row's parameters when it starts and
+the results when it ends) to `vpc-rerun28.csv.prev.<time>`, and the analysis reads only `vpc-rerun28.csv`. `prepare_rerun.sh` uses the date it was run
+in the results path, so keep the job list you started with, instead of regenerating it on a later day.
+
+### Analyze
+
+```
+python3 $VPC_DIR/scripts/rerun28/analyze_rerun.py <results_dir>/<date>/rerun28 [--out rerun28_results.csv]
+```
+It prints one row per pair, writes the full table to `rerun28_results.csv`, and ends with how many pairs
+each set confirms. It needs `numpy`, `pandas` and `scipy`.
