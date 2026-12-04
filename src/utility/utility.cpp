@@ -10,6 +10,8 @@
 #include <fstream>
 #include <sstream>
 #include <sys/stat.h> // for fexists
+#include <unistd.h> // close
+#include <cstdlib> // mkstemps
 //#include <cstdio> // for tmpnam
 
 #include <CoinPackedVectorBase.hpp>
@@ -161,30 +163,32 @@ void unfinalizeStats(StatVector& stats, const int prev_size) {
 } /* finalizeStats */
 
 /**
- * @details Creates temporary file (in /tmp) so that it can be accessed later.
- * It does not delete the file.
+ * @details Creates a temporary file (in /tmp) named /tmp/tmpvpcXXXXXX followed by \p add_ext,
+ * and sets \p f_name to its name. The file is created empty (to reserve the name) and is not deleted:
+ * a caller that writes to \p f_name overwrites it, and should remove it when done.
  */
 void createTmpFilename(std::string& f_name,
     const std::string add_ext) {
-//  if (f_name.empty()) {
-    // Generate temporary file name
-    char template_name[] = "/tmp/tmpvpcXXXXXX";
+    // Generate temporary file name; the extension is part of the template,
+    // so that the reserved file is the one that will be written to (no empty file is left behind)
+    std::string template_str = "/tmp/tmpvpcXXXXXX" + add_ext;
+    std::vector<char> template_name(template_str.begin(), template_str.end());
+    template_name.push_back('\0');
 
     int fd;
-    if ((fd = mkstemp(template_name)) == -1) {
+    if ((fd = mkstemps(template_name.data(), static_cast<int>(add_ext.size()))) == -1) {
       error_msg(errorstring,
           "Could not generate temp file with error %s.\n",
           strerror(errno));
       throw std::logic_error(errorstring);
     }
+    close(fd); // the name is reserved; the file is written to (by name) later
 
-    f_name = template_name;
+    f_name = template_name.data();
     if (f_name.empty()) {
       error_msg(errorstring, "Could not generate temp file.\n");
       throw std::logic_error(errorstring);
     }
-    f_name += add_ext;
-//  }
 } /* createTmpFilename */
 
 /// \return 0 if successful, 1 if error
