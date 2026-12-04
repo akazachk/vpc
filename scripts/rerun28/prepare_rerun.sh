@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Prepare the job list for the pre-registered rerun of 28 (instance, disj_terms) pairs.
+# See scripts/rerun28/README.md for the plan.
+#
+# Usage:
+#   prepare_rerun.sh [/path/to/results/dir]
+#
+# Writes job_list_rerun28.txt in the current directory, one command per pair.
+# Each command runs both arms (no cuts and VPCs, --bb_mode=11) on the same 20 seeds,
+# with the bb0bb settings from scripts/prepare_batch.sh, except for:
+#   --random_seed=7919 --bb_runs=20 (fresh seeds 7919*1, ..., 7919*20; bb0bb used 628*1, ..., 628*7)
+#   --bb_timelimit taken from pairs.csv (7200 for neos-911970 and neos-911880, 3600 otherwise)
+# Paths follow prepare_batch.sh with DEFAULT_DIRS=1 and SAVE_TO_HOME_DIR=1.
+
+if [ ! -z "$VPC_DIR" ]; then
+  export PROJ_DIR=${VPC_DIR}
+fi
+if [ -z "$PROJ_DIR" ]; then
+  echo "Please define PROJ_DIR or VPC_DIR (the root vpc dir). Exiting."
+  exit 1
+fi
+if [ "$(uname)" == "Darwin" ]; then
+  export PROJ_DIR=`realpath ${PROJ_DIR}`
+else
+  export PROJ_DIR=`realpath -s ${PROJ_DIR}`
+fi
+export VPC_DIR=${PROJ_DIR}
+
+MODE=rerun28
+PAIRS_FILE="${PROJ_DIR}/scripts/rerun28/pairs.csv"
+LOCAL_DIR=${HOME}
+INSTANCE_DIR=${LOCAL_DIR}/instances
+SOL_DIR=${LOCAL_DIR}/solutions
+OPTFILE="${PROJ_DIR}/data/ip_obj.csv"
+RESULTS_DIR=${PROJ_DIR}/results
+if [ ! -z "$1" ]; then
+  RESULTS_DIR=$1
+fi
+
+EXECUTABLE="${PROJ_DIR}/Release/vpc"
+# Same core pinning as prepare_batch.sh (bb0bb was run this way)
+if [ $(uname) != "Darwin" ]; then
+  EXECUTABLE="taskset -c 0,2,4,6,8,10,12,14 $EXECUTABLE"
+fi
+
+# Pre-registered settings: bb0bb (prepare_batch.sh) plus fresh seeds and 20 runs
+SEED=7919
+NUM_RUNS=20
+PARAMS=" --optfile=${OPTFILE}"
+PARAMS="$PARAMS -t 3600"
+PARAMS="$PARAMS --rounds=1"
+PARAMS="$PARAMS --bb_runs=${NUM_RUNS}"
+PARAMS="$PARAMS --random_seed=${SEED}"
+PARAMS="$PARAMS --bb_mode=11"
+PARAMS="$PARAMS --bb_strategy=536"
+PARAMS="$PARAMS --use_all_ones=1"
+PARAMS="$PARAMS --use_iter_bilinear=1"
+PARAMS="$PARAMS --use_disj_lb=1"
+PARAMS="$PARAMS --use_tight_points=0"
+PARAMS="$PARAMS --use_tight_rays=0"
+PARAMS="$PARAMS --use_unit_vectors=0"
+PARAMS="$PARAMS --gomory=-1"
+
+JOB_LIST="job_list_${MODE}.txt"
+STUB=`date +%F`
+TOTAL_ERRORS=0
+> $JOB_LIST
+TMP_LIST=$(mktemp)
+
+# pairs.csv columns: set,group,instance,path,disj_terms,bb_timelimit,...,est_hours (last)
+TASK_ID=0
+while IFS=, read -r SET GROUP INST RELPATH D BBTIME REST; do
+  if [ "$SET" == "set" ] || [ -z "$SET" ]; then
+    continue
+  fi
+  EST_HOURS=${REST##*,}
+  TASK_ID=$((TASK_ID+1))
+  CASE_NUM=`printf %02d $TASK_ID`
+  OUT_DIR=${RESULTS_DIR}/$STUB/${MODE}/${CASE_NUM}_${INST}_d${D}
+
+  # Solution file, as in prepare_batch.sh (only read by Gurobi when use_best_bound is on, which 536 is not)
+  arrIN=(${RELPATH//\// })
+  arrIN[0]=""
+  SOLFILE="$SOL_DIR"
+  for entry in ${arrIN[@]}; do
+    SOLFILE="${SOLFILE}/${entry}"
+  done
+  SOLFILE="${SOLFILE}_gurobi.mst.gz"
+  if test -f "$SOLFILE"; then
+    SOLPARAM="--solfile=${SOLFILE}"
+  else
+    SOLPARAM=""
+  fi
+
+  FILE=${INSTANCE_DIR}/${RELPATH}.mps
+  if [ ! -f "$FILE" ] && [ ! -f "$FILE.gz" ] && [ ! -f "$FILE.bz2" ]; then
+    echo "*** ERROR: $FILE does not exist; skipping ${INST}."
+    TOTAL_ERRORS=$((TOTAL_ERRORS+1))
+    continue
+  fi
+
+  if [ $(uname) == "Darwin" ]; then
+    TIMECMD="nohup /usr/bin/time"
+  else
+    TIMECMD="nohup /usr/bin/time -v"
+  fi
+  CMD="mkdir -p ${OUT_DIR}; ${TIMECMD} $EXECUTABLE -f ${FILE} --logfile=${OUT_DIR}/vpc-${MODE}.csv $SOLPARAM $PARAMS --bb_timelimit=${BBTIME} -d${D} >> ${OUT_DIR}/log.out 2>&1"
+  echo -e "${EST_HOURS}\t${CMD}" >> ${TMP_LIST}
+done < ${PAIRS_FILE}
+
+# Longest jobs first (estimated hours from the screen), so that the 7200 s pairs do not finish last.
+# Within each job, both arms run on every seed, so the order of jobs does not affect the paired comparison.
+sort -t$'\t' -k1,1gr ${TMP_LIST} | cut -f2- > ${JOB_LIST}
+rm -f ${TMP_LIST}
+
+echo "Done preparing ${JOB_LIST} with `wc -l < ${JOB_LIST}` jobs. Total errors: ${TOTAL_ERRORS}."
+echo "Results will go to ${RESULTS_DIR}/${STUB}/${MODE}/. Analyze with:"
+echo "  python3 ${PROJ_DIR}/scripts/rerun28/analyze_rerun.py ${RESULTS_DIR}/${STUB}/${MODE}"
