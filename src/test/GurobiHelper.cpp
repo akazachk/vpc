@@ -130,6 +130,8 @@ class GurobiUserCutCallback : public GRBCallback {
     const OsiCuts* cuts;
     bool addAsLazy;
     bool setFirstCutPass;
+    bool cutsAdded; // whether the cuts were added at the root
+    long num_opt_root_passes; // number of root MIPNODE callbacks in which the node relaxation was solved to optimality
     double first_lp_opt;
     BBInfo info;
 
@@ -140,6 +142,8 @@ class GurobiUserCutCallback : public GRBCallback {
       this->info.obj = params.get(doubleParam::INF);
       this->first_lp_opt = -1 * params.get(doubleParam::INF);
       this->setFirstCutPass = false;
+      this->cutsAdded = false;
+      this->num_opt_root_passes = 0;
       this->info.root_passes = 0;
       this->info.first_cut_pass = -1 * params.get(doubleParam::INF);
       this->info.last_cut_pass = -1 * params.get(doubleParam::INF);
@@ -186,7 +190,9 @@ class GurobiUserCutCallback : public GRBCallback {
             return;
           }
           this->info.root_iters = GRBCallback::getDoubleInfo(GRB_CB_MIP_ITRCNT);
-          if (this->info.root_passes == 0) {
+          // Count only root passes in which the relaxation was optimal (see MIPNODE below),
+          // since cuts are added at the first such pass
+          if (this->num_opt_root_passes == 0) {
             // In case we never enter the root node, keep the first lp opt here
             // This should be updated at the end of presolve?
             // Example in which this is needed: neos-796608_presolved
@@ -195,7 +201,7 @@ class GurobiUserCutCallback : public GRBCallback {
             this->info.first_cut_pass = objValue;
             this->info.last_cut_pass = objValue;
           }
-          else if (this->info.root_passes == 1 && !this->setFirstCutPass) {
+          else if (this->num_opt_root_passes == 1 && !this->setFirstCutPass) {
             // If we have exactly one round of cuts, the very next MIP cb after the MIPNODE cb
             // should contain the value after that first round of cuts was added
             // However, the MIP cb may be reached several times after the MIPNODE cb
@@ -228,16 +234,20 @@ class GurobiUserCutCallback : public GRBCallback {
           //printf("### DEBUG: MIPNODE: Obj value = %f.\n", getObjValue());
           this->info.root_time = GRBCallback::getDoubleInfo(GRB_CB_RUNTIME);
 
+          // We cannot query the node relaxation (or add cuts based on it) unless it is optimal.
+          // A root MIPNODE callback with a non-optimal status (e.g., the first one) must not
+          // count as the pass in which cuts are added; otherwise the cuts would never be added.
           if (GRBCallback::getIntInfo(GRB_CB_MIPNODE_STATUS) != GRB_OPTIMAL) {
             return;
           }
+          this->num_opt_root_passes++;
 
           const double objValue = getObjValue();
           this->info.last_cut_pass = objValue;
 
 #ifdef SAVE_CUT_ROUNDS
           {
-            printf("*** INFO: Root pass %03ld: Obj value = %.6f\n", this->info.root_passes, objValue);
+            printf("*** INFO: Root pass %03ld: Obj value = %.6f\n", this->num_opt_root_passes, objValue);
             const std::string logname = params.get(stringParam::LOGFILE);
             std::string fileWithCuts = "cutrounds.csv";
             std::string dir, instname, in_file_ext;
@@ -246,7 +256,7 @@ class GurobiUserCutCallback : public GRBCallback {
               fileWithCuts = dir + "/" + instname + "_" + fileWithCuts;
             }
             FILE* cutrounds = fopen(fileWithCuts.c_str(), "a");
-            if (this->info.root_passes == 1) {
+            if (this->num_opt_root_passes == 1) {
               parseFilename(dir, instname, in_file_ext, params.get(stringParam::FILENAME), params.logfile);
               fprintf(cutrounds, "\n%s,", instname.c_str());
             }
@@ -255,9 +265,9 @@ class GurobiUserCutCallback : public GRBCallback {
           }
 #endif
 
-          // Make sure this is our first entry into the root
-          if (this->info.root_passes > 1) {
-            if (this->info.root_passes == 2) {
+          // Make sure this is our first entry into the root with an optimal relaxation
+          if (this->num_opt_root_passes > 1) {
+            if (this->num_opt_root_passes == 2) {
               this->info.first_cut_pass = objValue;
               this->setFirstCutPass = true;
             }
@@ -265,7 +275,7 @@ class GurobiUserCutCallback : public GRBCallback {
           }
 
           this->first_lp_opt = objValue; // root LP relaxation
-          this->info.first_cut_pass = objValue; // stores LP relaxation value because we only get here when root_passes == 1
+          this->info.first_cut_pass = objValue; // stores LP relaxation value because we only get here when num_opt_root_passes == 1
 
           // Add cuts to the model, one at a time
           if (cuts) {
@@ -290,6 +300,7 @@ class GurobiUserCutCallback : public GRBCallback {
                 addLazy(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
               }
             } /* add cuts to the model */
+            this->cutsAdded = true;
           } /* check that cuts is not null */
         } /* where == MIPNODE (make sure we are in the right "where") */
 //        else if (where == GRB_CB_MIP) {
@@ -415,17 +426,26 @@ void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
       exit(1);
     }
 
+    // ObjVal is only available when Gurobi has a feasible solution;
+    // reading it otherwise (e.g., time limit reached before any incumbent) throws.
+    // In that case, record the objective as infinity (no IP-feasible solution found).
+    const bool has_sol = model.get(GRB_IntAttr_SolCount) > 0;
     switch (optimstatus) {
       case GRB_CUTOFF:
       case GRB_ITERATION_LIMIT:
       case GRB_NODE_LIMIT:
       case GRB_TIME_LIMIT: {
-        info.obj = model.get(GRB_DoubleAttr_ObjVal);
+        info.obj = has_sol ? model.get(GRB_DoubleAttr_ObjVal) : GRB_INFINITY;
         info.bound = model.get(GRB_DoubleAttr_ObjBound);
+        if (!has_sol) {
+          warning_msg(warnstring,
+              "Gurobi: No feasible solution found before stopping (status %d); recording objective as infinity.\n",
+              optimstatus);
+        }
         break;
       }
       case GRB_USER_OBJ_LIMIT: {
-        info.obj = model.get(GRB_DoubleAttr_ObjVal);
+        info.obj = has_sol ? model.get(GRB_DoubleAttr_ObjVal) : GRB_INFINITY;
         info.bound = model.get(GRB_DoubleAttr_ObjBound);
         break;
       }
@@ -531,6 +551,15 @@ void doBranchAndBoundWithUserCutsGurobi(const VPCParameters& params,
 
     // Finally, run B&B
     doBranchAndBoundWithGurobi(params, strategy, model, info, best_bound, solution);
+
+    // Warn if there were cuts to add but the callback never reached a root node with an optimal relaxation
+    // (e.g., the instance was solved in presolve or by heuristics before the root LP).
+    // In that case this run did not use the cuts.
+    if (cuts && cuts->sizeCuts() > 0 && !cb.cutsAdded) {
+      warning_msg(warnstring,
+          "Gurobi: %d user cuts were not added, because no root node relaxation was solved to optimality in the callback (root passes: %ld).\n",
+          cuts->sizeCuts(), cb.info.root_passes);
+    }
 
     // Save information
     info.root_passes = cb.info.root_passes;

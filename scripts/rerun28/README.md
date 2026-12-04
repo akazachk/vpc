@@ -55,6 +55,17 @@ need not match the screen's. Of the merged fixes, only the cut-generation time l
 neos-1330346 d8 spent 3641 s generating cuts in the screen and will now stop at 3600 s, possibly with fewer
 than its 5 cuts. The Cbc and `--bb_mode` fixes do not touch the Gurobi path used here.
 
+Two more fixes to `src/test/GurobiHelper.cpp` were made on this branch for the rerun (not yet on `main`):
+- Cuts are added at the first root callback whose node relaxation is optimal. Before, they were added only
+  if the very first root callback was optimal; otherwise the VPC arm ran without its cuts. If no root
+  callback is ever optimal (e.g., solved in presolve), the run prints a warning that the cuts were not
+  added.
+- When Gurobi stops (for example, at the time limit) with no feasible solution, the objective is recorded
+  as infinity with a warning, instead of throwing, which ended the job and lost all of its seeds.
+
+`analyze_rerun.py` counts both warnings in each job's `log.out` and reports them in `notes`. They do not
+change the test: a VPC run without its cuts still counts as a VPC run, as the plan tests the pair.
+
 ## Measures and tests
 
 - Primary measure: B&B time (Gurobi `Runtime`) per seed, as `ALL REF TIME` (no cuts) and `ALL REF+V TIME`

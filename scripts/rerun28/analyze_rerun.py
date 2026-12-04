@@ -131,6 +131,19 @@ def main():
     for col, want in checks.items():
       if col in r.index and float(r[col]) != float(want):
         rec['notes'] += f'{col}={r[col]} (expected {want}); '
+    # Warnings that the Gurobi code writes to the job's log.out (see README, "Code version")
+    log_out = os.path.join(os.path.dirname(r['_file']), 'log.out')
+    if os.path.isfile(log_out):
+      with open(log_out, errors='replace') as fh:
+        log_text = fh.read()
+      k = log_text.count('user cuts were not added')
+      if k > 0:
+        rec['notes'] += f'cuts not added in {k} VPC runs; '
+      k = log_text.count('No feasible solution found before stopping')
+      if k > 0:
+        rec['notes'] += f'{k} runs stopped with no solution; '
+    else:
+      rec['notes'] += 'no log.out; '
     rec['gurobi_version'] = r.get('gurobi_version', '')
     rec['vpc_version'] = r.get('vpc_version', '')
 
