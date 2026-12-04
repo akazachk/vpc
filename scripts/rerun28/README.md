@@ -45,6 +45,16 @@ their own. The rerun is the test.
 - Same Gurobi version (10.0.3) and machine type as the screen. `analyze_rerun.py` reports the Gurobi and
   vpc versions it finds and flags any setting that differs from this plan.
 
+## Code version
+
+The screen ran vpc `#b1d6e0d` (2024-01-20). This branch is `main` plus three bug-fix branches
+(`claude/fix-cbc-permutation`, `claude/reject-gmic-bb-mode`, `claude/enforce-cut-gen-timelimit`), which is
+64 commits newer and includes changes to the partial tree and cut generation (for example `8d55559`, which
+re-solves parent nodes with `initialSolve`). So the rerun tests each pair under the current code; its cuts
+need not match the screen's. Of the merged fixes, only the cut-generation time limit can change these runs:
+neos-1330346 d8 spent 3641 s generating cuts in the screen and will now stop at 3600 s, possibly with fewer
+than its 5 cuts. The Cbc and `--bb_mode` fixes do not touch the Gurobi path used here.
+
 ## Measures and tests
 
 - Primary measure: B&B time (Gurobi `Runtime`) per seed, as `ALL REF TIME` (no cuts) and `ALL REF+V TIME`
