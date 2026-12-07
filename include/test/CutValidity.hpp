@@ -10,8 +10,19 @@
  * and maximize a x (if ub is finite); the result must satisfy the cut up to a tolerance.
  *
  * Terms whose LP is proven infeasible are skipped. A term LP that stops without a proof
- * (optimal, primal infeasible, or unbounded), e.g., on an iteration or time limit or because of numerical trouble,
- * is an error, never a pass.
+ * (optimal, primal infeasible, or unbounded), e.g., on an iteration or time limit, on an objective limit,
+ * or because of numerical trouble (including a Clp solution that is optimal only before unscaling and
+ * cannot be cleaned), is an error, never a pass. Objective limits on the given solver are removed for the term LPs.
+ * A check in which no term is feasible (no terms, or every term infeasible) is vacuous, and is an error
+ * unless CutValidityOptions::allow_vacuous is set.
+ *
+ * What this check does not cover:
+ * - Cuts that are valid only for the integer points of the terms, e.g., cuts strengthened later
+ *   (the certificate / monoidal strengthening of P10): such cuts can be correct and still fail here,
+ *   since this check is against each term's LP relaxation.
+ * - Leaves of the branch-and-bound tree that are not in Disjunction::terms, such as nodes pruned by bound
+ *   (or by integrality, whose solution is kept in Disjunction::integer_sol, which is checked as a point):
+ *   cuts may remove parts of them, and this check does not look at them.
  *
  * Used by the unit tests (src/test/TestCutValidity.cpp); it is not part of the vpc binary.
  */
@@ -29,18 +40,30 @@ class Disjunction;
 /// @brief Options for #checkCutsOnDisjunction and #checkCutsOnSolution
 struct CutValidityOptions {
   /**
-   * @brief A cut lb <= a x passes on a term when min { a x : x in term } >= lb - tol, with tol = rel_tol * max(1, |lb|)
-   *        (and similarly for ub)
+   * @brief A cut lb <= a x passes on a term when min { a x : x in term } >= lb - tol,
+   *        with tol = rel_tol * max(1, |lb|, ||a||_inf) (and similarly for ub)
    * @details The cut generator works with tolerances around 1e-7 (LP feasibility, RAYEPS),
-   *          and VPCs are scaled so that |rhs| is often 1 but can be much larger,
-   *          so a tolerance relative to the right-hand side is used (with an absolute floor of rel_tol when |rhs| < 1).
+   *          and VPCs are scaled so that |rhs| is often 1 but can be much larger.
+   *          The LP solution of a term may violate its bounds and rows by about the LP's feasibility tolerance,
+   *          which moves a x by about that tolerance times the size of the coefficients,
+   *          so the tolerance is relative to the larger of |rhs| and the largest |coefficient|, with an absolute floor of rel_tol.
    */
   double rel_tol = 1e-6;
   /// @brief Time limit in seconds for each LP solve (Clp only; <= 0 means no limit); an LP stopped on it is an error
   double lp_time_limit = 60.;
   /// @brief Also check the cuts against the integer-feasible solution stored in the disjunction (Disjunction::integer_sol), if any
   bool check_disj_integer_sol = true;
+  /// @brief Accept a vacuous check (no term of the disjunction is feasible) instead of reporting it as an error
+  bool allow_vacuous = false;
 }; /* CutValidityOptions */
+
+/// @brief Status of an LP as the check classifies it (see #getCutValidityLPStatus)
+enum class CutValidityLPStatus {
+  OPTIMAL = 0, ///< proven optimal (for Clp: secondary status 0 and no infeasibilities left)
+  INFEASIBLE,  ///< proven primal infeasible (for Clp: status 1 with secondary status other than 1, a stop on the dual objective limit)
+  UNBOUNDED,   ///< proven dual infeasible
+  UNSOLVED     ///< anything else: abandoned, iteration or time limit, objective limit, unclean optimum
+}; /* CutValidityLPStatus */
 
 /// @brief Where a cut was found to be violated
 enum class CutViolationSource {
@@ -71,9 +94,12 @@ struct CutValidityResult {
   int num_terms_infeasible = 0; ///< number of terms whose LP is proven infeasible (skipped)
   std::vector<CutViolation> violations; ///< every violated (cut, term) pair
   std::vector<std::string> errors;      ///< LPs that stopped without a proof, or a malformed input; any error means the check did not pass
-  /// @brief Largest value of (rhs - min a x) / max(1, |rhs|) over checked (cut, term) pairs (and the analogue for upper sides);
+  /// @brief Largest value of (rhs - min a x) / max(1, |rhs|, ||a||_inf) over checked (cut, term) pairs (and the analogue for upper sides);
   ///        negative when every cut is strictly satisfied on every term; useful to judge the tolerance
   double max_scaled_violation = -std::numeric_limits<double>::infinity();
+  /// @brief True when no term was found feasible (no terms, or every term infeasible or unsolved), so no cut was checked on a term;
+  ///        then #errors has an entry unless CutValidityOptions::allow_vacuous is set
+  bool vacuous = false;
   /// @brief min_activity[cut][term] = min { a x : x in term } for cuts with a finite lb
   ///        (-1e30 if unbounded; NaN if the term was not checked or the cut has no finite lb)
   std::vector<std::vector<double> > min_activity;
@@ -113,5 +139,12 @@ std::vector<CutViolation> checkCutsOnSolution(
     std::vector<std::string>& errors,
     const CutValidityOptions& options = CutValidityOptions());
 
-/// @brief The tolerance used for a cut side with right-hand side \p rhs: rel_tol * max(1, |rhs|)
-double cutValidityTolerance(const double rhs, const CutValidityOptions& options);
+/// @brief The tolerance used for a cut side with right-hand side \p rhs and largest |coefficient| \p max_abs_coeff:
+///        rel_tol * max(1, |rhs|, max_abs_coeff)
+double cutValidityTolerance(const double rhs, const double max_abs_coeff, const CutValidityOptions& options);
+
+/// @brief Largest absolute value of a coefficient of \p cut (0 for an empty cut)
+double cutMaxAbsCoeff(const OsiRowCut& cut);
+
+/// @brief Classify the status of \p si after a solve (reads Clp's status and secondary status directly when \p si is an OsiClpSolverInterface)
+CutValidityLPStatus getCutValidityLPStatus(const OsiSolverInterface* const si);

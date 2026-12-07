@@ -19,6 +19,9 @@
 #ifdef USE_CBC
 #include <CbcModel.hpp>
 #endif
+#ifdef USE_CLP
+#include <OsiClpSolverInterface.hpp>
+#endif
 
 #include "CglVPC.hpp"
 #include "CutValidity.hpp"
@@ -139,7 +142,7 @@ TEST_CASE("The cut-validity check reports an invalid cut", "[cut_validity]") {
 
   SECTION("rhs raised within the tolerance: still valid") {
     OsiCuts cuts = gen.cuts;
-    cuts.rowCutPtr(cut_ind)->setLb(min_val + 0.5 * cutValidityTolerance(min_val, options));
+    cuts.rowCutPtr(cut_ind)->setLb(min_val + 0.5 * cutValidityTolerance(min_val, cutMaxAbsCoeff(cuts.rowCut(cut_ind)), options));
     const CutValidityResult result = checkCutsOnDisjunction(gen.solver.get(), gen.disj.get(), cuts, options);
     INFO(result.toString());
     CHECK(result.passed());
@@ -208,4 +211,138 @@ TEST_CASE("A term LP that stops without proof is an error, not a pass", "[cut_va
   CHECK_FALSE(result.passed());
   CHECK_FALSE(result.errors.empty());
   CHECK(result.violations.empty());
+  CHECK(result.num_terms_infeasible == 0); // a stopped LP is not counted as infeasible
+  CHECK(result.num_terms_checked == 0);
+  CHECK(result.vacuous);
+}
+
+TEST_CASE("An objective limit on the given solver does not make terms look infeasible", "[cut_validity]") {
+  GeneratedVPCs gen;
+  generateVPCs(gen, "bm23.mps.gz", 8);
+  // An invalid cut: the last cut's rhs raised far above its minimum over any term
+  OsiCuts bad = gen.cuts;
+  const int cut_ind = bad.sizeRowCuts() - 1;
+  bad.rowCutPtr(cut_ind)->setLb(gen.cuts.rowCut(cut_ind).lb() + 100.);
+  // A dual objective limit (e.g., a cutoff left by branch and bound) below every term's value:
+  // Clp then stops with status 1 and secondary status 1, which OsiClp reports as proven primal infeasible
+  std::unique_ptr<OsiSolverInterface> limited(gen.solver->clone());
+  limited->setDblParam(OsiDualObjectiveLimit, -1.);
+  limited->setDblParam(OsiPrimalObjectiveLimit, 1e10);
+  const CutValidityResult result = checkCutsOnDisjunction(limited.get(), gen.disj.get(), bad);
+  INFO(result.toString());
+  CHECK(result.num_terms_infeasible == 0);
+  CHECK(result.num_terms_checked == result.num_terms);
+  CHECK(result.errors.empty());
+  CHECK_FALSE(result.passed());
+  bool found = false;
+  for (const CutViolation& v : result.violations) {
+    found = found || (v.cut_index == cut_ind && v.source == CutViolationSource::TERM);
+  }
+  CHECK(found);
+}
+
+#ifdef USE_CLP
+TEST_CASE("Clp statuses: an unclean optimum or a stop on the objective limit is not a proof", "[cut_validity]") {
+  OsiSolverInterface* si = nullptr;
+  initializeSolver(si, requireInstance("bm23.mps.gz"), 0, 60., NULL);
+  std::unique_ptr<OsiSolverInterface> solver(si);
+  solver->initialSolve();
+  OsiClpSolverInterface* const clp = dynamic_cast<OsiClpSolverInterface*>(solver.get());
+  REQUIRE(clp != nullptr);
+  ClpSimplex* const model = clp->getModelPtr();
+  REQUIRE(model->status() == 0);
+  REQUIRE(model->secondaryStatus() == 0);
+  CHECK(getCutValidityLPStatus(solver.get()) == CutValidityLPStatus::OPTIMAL);
+
+  // Optimal only before unscaling (secondary status 2, 3, 4): OsiClp still says proven optimal, the check does not
+  for (const int sec : { 2, 3, 4 }) {
+    model->setSecondaryStatus(sec);
+    CHECK(solver->isProvenOptimal());
+    CHECK(getCutValidityLPStatus(solver.get()) == CutValidityLPStatus::UNSOLVED);
+  }
+
+  // Status 1 with secondary status 1 is a stop on the dual objective limit: OsiClp says proven infeasible, the check does not
+  model->setProblemStatus(1);
+  model->setSecondaryStatus(1);
+  CHECK(solver->isProvenPrimalInfeasible());
+  CHECK(getCutValidityLPStatus(solver.get()) == CutValidityLPStatus::UNSOLVED);
+  model->setSecondaryStatus(0);
+  CHECK(getCutValidityLPStatus(solver.get()) == CutValidityLPStatus::INFEASIBLE);
+
+  model->setProblemStatus(2);
+  CHECK(getCutValidityLPStatus(solver.get()) == CutValidityLPStatus::UNBOUNDED);
+  model->setProblemStatus(3); // iteration or time limit
+  CHECK(getCutValidityLPStatus(solver.get()) == CutValidityLPStatus::UNSOLVED);
+  model->setProblemStatus(4); // abandoned
+  CHECK(getCutValidityLPStatus(solver.get()) == CutValidityLPStatus::UNSOLVED);
+}
+#endif
+
+TEST_CASE("Infeasible terms are skipped, and a check with no feasible term is vacuous", "[cut_validity]") {
+  GeneratedVPCs gen;
+  generateVPCs(gen, "bm23.mps.gz", 8);
+  const OsiSolverInterface* const solver = gen.solver.get();
+  const int num_terms = gen.disj->terms.size();
+  int col = -1;
+  for (int j = 0; j < solver->getNumCols() && col < 0; j++) {
+    if (solver->isInteger(j) && solver->getColUpper()[j] < 1e10) { col = j; }
+  }
+  REQUIRE(col >= 0);
+  const double lb = solver->getColLower()[col];
+  const double ub = solver->getColUpper()[col];
+
+  // Three infeasible terms: a lower bound above the upper bound, an upper bound below the lower bound, and an inequality
+  std::vector<DisjunctiveTerm> infeasible_terms(3);
+  infeasible_terms[0].changed_var = { col }; infeasible_terms[0].changed_bound = { 0 }; infeasible_terms[0].changed_value = { ub + 1. };
+  infeasible_terms[1].changed_var = { col }; infeasible_terms[1].changed_bound = { 1 }; infeasible_terms[1].changed_value = { lb - 1. };
+  {
+    OsiRowCut ineq;
+    const double el = 1.;
+    ineq.setRow(1, &col, &el);
+    ineq.setLb(ub + 5.);
+    ineq.setUb(COIN_DBL_MAX);
+    infeasible_terms[2].ineqs.push_back(ineq);
+  }
+  for (DisjunctiveTerm& term : infeasible_terms) { term.is_feasible = true; } // the check must find out by itself
+
+  SECTION("infeasible terms next to the real ones are skipped") {
+    for (const DisjunctiveTerm& term : infeasible_terms) { gen.disj->terms.push_back(term); }
+    gen.disj->num_terms = gen.disj->terms.size();
+    const CutValidityResult result = checkCutsOnDisjunction(solver, gen.disj.get(), gen.cuts);
+    INFO(result.toString());
+    CHECK(result.num_terms_infeasible == 3);
+    CHECK(result.num_terms_checked == num_terms);
+    CHECK_FALSE(result.vacuous);
+    CHECK(result.passed());
+  }
+
+  SECTION("only infeasible terms: vacuous, an error unless allowed") {
+    gen.disj->terms = infeasible_terms;
+    gen.disj->num_terms = gen.disj->terms.size();
+    const CutValidityResult result = checkCutsOnDisjunction(solver, gen.disj.get(), gen.cuts);
+    INFO(result.toString());
+    CHECK(result.num_terms_infeasible == 3);
+    CHECK(result.num_terms_checked == 0);
+    CHECK(result.vacuous);
+    CHECK(result.violations.empty());
+    CHECK_FALSE(result.passed());
+    CutValidityOptions options;
+    options.allow_vacuous = true;
+    const CutValidityResult allowed = checkCutsOnDisjunction(solver, gen.disj.get(), gen.cuts, options);
+    CHECK(allowed.vacuous);
+    CHECK(allowed.passed());
+  }
+
+  SECTION("no terms: vacuous, an error unless allowed") {
+    gen.disj->terms.clear();
+    gen.disj->num_terms = 0;
+    const CutValidityResult result = checkCutsOnDisjunction(solver, gen.disj.get(), gen.cuts);
+    INFO(result.toString());
+    CHECK(result.num_terms == 0);
+    CHECK(result.vacuous);
+    CHECK_FALSE(result.passed());
+    CutValidityOptions options;
+    options.allow_vacuous = true;
+    CHECK(checkCutsOnDisjunction(solver, gen.disj.get(), gen.cuts, options).passed());
+  }
 }

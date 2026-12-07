@@ -34,20 +34,22 @@ std::string fmt(const double val) {
   return std::string(buf);
 }
 
-/// Status of a term LP after a solve
-enum class LPStatus { OPTIMAL, INFEASIBLE, UNBOUNDED, UNSOLVED };
+using LPStatus = CutValidityLPStatus;
 
-LPStatus getStatus(const OsiSolverInterface* const si) {
-  if (si->isProvenOptimal()) {
-    return LPStatus::OPTIMAL;
-  } else if (si->isProvenPrimalInfeasible()) {
-    return LPStatus::INFEASIBLE;
-  } else if (si->isProvenDualInfeasible()) {
-    return LPStatus::UNBOUNDED;
-  }
-  return LPStatus::UNSOLVED;
+#ifdef USE_CLP
+/// Tolerance for Clp's sums of primal and dual infeasibilities of a solution reported optimal (as isZero in checkSolverOptimality)
+constexpr double CLP_INFEAS_TOL = 1e-7;
+
+/// Whether a Clp solution reported optimal (status 0) still has infeasibilities after unscaling (secondary status != 0)
+/// or nonzero sums of infeasibilities, so that it must be cleaned before it can be trusted
+bool clpNeedsCleaning(const OsiClpSolverInterface* const clp) {
+  const ClpSimplex* const model = clp->getModelPtr();
+  return model->status() == 0
+      && (model->secondaryStatus() != 0
+          || std::abs(model->sumPrimalInfeasibilities()) > CLP_INFEAS_TOL
+          || std::abs(model->sumDualInfeasibilities()) > CLP_INFEAS_TOL);
 }
-
+#endif
 /// Describe why an LP stopped without a proof
 std::string describeUnsolved(const OsiSolverInterface* const si) {
   std::string str;
@@ -73,11 +75,31 @@ void setTimeLimit(OsiSolverInterface* const si, const double limit) {
 #endif
 }
 
-/// Re-solve; if that gives no proof, solve once more from scratch
+/// If a Clp solution reported optimal needs cleaning, clean it once (as checkSolverOptimality does)
+void cleanIfNeeded(OsiSolverInterface* const si, const double limit) {
+#ifdef USE_CLP
+  OsiClpSolverInterface* const clp = dynamic_cast<OsiClpSolverInterface*>(si);
+  if (clp && clpNeedsCleaning(clp)) {
+    ClpSimplex* const model = clp->getModelPtr();
+    const int sec = model->secondaryStatus();
+    setTimeLimit(si, limit);
+    if (sec == 3 || sec == 9 || (sec != 2 && sec != 4 && std::abs(model->sumPrimalInfeasibilities()) <= CLP_INFEAS_TOL)) {
+      model->cleanup(2); // dual infeasibilities: clean with primal simplex
+    } else {
+      model->cleanup(1); // primal infeasibilities: clean with dual simplex
+    }
+  }
+#else
+  (void) si; (void) limit;
+#endif
+}
+
+/// Re-solve (cleaning a solution that needs it); if that gives no proof, solve once more from scratch
 LPStatus solveWithRetry(OsiSolverInterface* const si, const double limit) {
   setTimeLimit(si, limit);
   si->resolve();
-  LPStatus status = getStatus(si);
+  cleanIfNeeded(si, limit);
+  LPStatus status = getCutValidityLPStatus(si);
   if (status == LPStatus::OPTIMAL) {
     return status;
   }
@@ -85,7 +107,8 @@ LPStatus solveWithRetry(OsiSolverInterface* const si, const double limit) {
   // (see checkSolverOptimality in SolverHelper.cpp), so every non-optimal status is confirmed with a fresh solve
   setTimeLimit(si, limit);
   si->initialSolve();
-  return getStatus(si);
+  cleanIfNeeded(si, limit);
+  return getCutValidityLPStatus(si);
 }
 
 /// Activity a x of \p cut at \p x
@@ -127,7 +150,7 @@ void checkCutsOnPoint(
     for (const bool upper : { false, true }) {
       const double rhs = upper ? cut.ub() : cut.lb();
       if (isInf(rhs)) { continue; }
-      const double tol = cutValidityTolerance(rhs, options);
+      const double tol = cutValidityTolerance(rhs, cutMaxAbsCoeff(cut), options);
       const bool violated = upper ? (act > rhs + tol) : (act < rhs - tol);
       if (violated) {
         CutViolation v;
@@ -185,14 +208,61 @@ OsiSolverInterface* getTermSolver(const OsiSolverInterface* const solver, const 
   // Minimize, with no objective offset (values are computed as a x from the solution, so the offset would not matter anyway)
   termSolver->setObjSense(1.);
   termSolver->setDblParam(OsiDblParam::OsiObjOffset, 0.);
+  // Remove any objective limits (e.g., a cutoff left by branch and bound): with them, a solve can stop early
+  // on a status that looks like (or is reported as) infeasibility
+  termSolver->setDblParam(OsiDblParam::OsiDualObjectiveLimit, COIN_DBL_MAX);
+  termSolver->setDblParam(OsiDblParam::OsiPrimalObjectiveLimit, -COIN_DBL_MAX);
   return termSolver;
 } /* getTermSolver */
 
 } // namespace
 
-double cutValidityTolerance(const double rhs, const CutValidityOptions& options) {
-  return options.rel_tol * std::max(1., std::abs(rhs));
+CutValidityLPStatus getCutValidityLPStatus(const OsiSolverInterface* const si) {
+  if (si->isAbandoned()) {
+    return LPStatus::UNSOLVED;
+  }
+#ifdef USE_CLP
+  const OsiClpSolverInterface* const clp = dynamic_cast<const OsiClpSolverInterface*>(si);
+  if (clp) {
+    // OsiClp's isProvenOptimal and isProvenPrimalInfeasible do not look at the secondary status, so read Clp's status directly:
+    // status 0 counts as optimal only with secondary status 0 and no infeasibilities left (otherwise it needed cleaning),
+    // status 1 counts as infeasible only if it is not a stop on the dual objective limit (secondary status 1)
+    const ClpSimplex* const model = clp->getModelPtr();
+    const int status = model->status();
+    const int sec = model->secondaryStatus();
+    if (status == 0) {
+      return clpNeedsCleaning(clp) ? LPStatus::UNSOLVED : LPStatus::OPTIMAL;
+    } else if (status == 1) {
+      return (sec == 1) ? LPStatus::UNSOLVED : LPStatus::INFEASIBLE;
+    } else if (status == 2) {
+      return LPStatus::UNBOUNDED;
+    }
+    return LPStatus::UNSOLVED;
+  }
+#endif
+  if (si->isProvenOptimal()) {
+    return LPStatus::OPTIMAL;
+  } else if (si->isPrimalObjectiveLimitReached() || si->isDualObjectiveLimitReached()) {
+    return LPStatus::UNSOLVED;
+  } else if (si->isProvenPrimalInfeasible()) {
+    return LPStatus::INFEASIBLE;
+  } else if (si->isProvenDualInfeasible()) {
+    return LPStatus::UNBOUNDED;
+  }
+  return LPStatus::UNSOLVED;
+} /* getCutValidityLPStatus */
+
+double cutValidityTolerance(const double rhs, const double max_abs_coeff, const CutValidityOptions& options) {
+  return options.rel_tol * std::max({1., std::abs(rhs), std::abs(max_abs_coeff)});
 } /* cutValidityTolerance */
+
+double cutMaxAbsCoeff(const OsiRowCut& cut) {
+  double val = 0.;
+  for (int k = 0; k < cut.row().getNumElements(); k++) {
+    val = std::max(val, std::abs(cut.row().getElements()[k]));
+  }
+  return val;
+} /* cutMaxAbsCoeff */
 
 std::string CutViolation::toString() const {
   std::string str = "cut " + std::to_string(cut_index) + " ";
@@ -215,7 +285,7 @@ std::string CutValidityResult::toString() const {
   std::string str = std::to_string(num_cuts) + " cuts, " + std::to_string(num_terms) + " terms ("
       + std::to_string(num_terms_checked) + " checked, " + std::to_string(num_terms_infeasible) + " infeasible): "
       + std::to_string(violations.size()) + " violations, " + std::to_string(errors.size()) + " errors; "
-      + "max scaled violation " + fmt(max_scaled_violation) + "\n";
+      + "max scaled violation " + fmt(max_scaled_violation) + (vacuous ? "; vacuous (no feasible term)" : "") + "\n";
   for (const CutViolation& v : violations) {
     str += "  violation: " + v.toString() + "\n";
   }
@@ -320,8 +390,8 @@ CutValidityResult checkCutsOnDisjunction(
         if (!upper) {
           result.min_activity[cut_ind][term_ind] = value;
         }
-        const double tol = cutValidityTolerance(rhs, options);
-        const double scaled_viol = (upper ? (value - rhs) : (rhs - value)) / std::max(1., std::abs(rhs));
+        const double tol = cutValidityTolerance(rhs, cutMaxAbsCoeff(cut), options);
+        const double scaled_viol = (upper ? (value - rhs) : (rhs - value)) * options.rel_tol / tol; // divided by max(1, |rhs|, ||a||_inf)
         result.max_scaled_violation = std::max(result.max_scaled_violation, scaled_viol);
         const bool violated = upper ? (value > rhs + tol) : (value < rhs - tol);
         if (violated) {
@@ -338,6 +408,14 @@ CutValidityResult checkCutsOnDisjunction(
       } // loop over the two sides of the cut
     } // loop over cuts
   } // loop over terms
+
+  if (result.num_terms_checked == 0) {
+    result.vacuous = true;
+    if (!options.allow_vacuous) {
+      result.errors.push_back("vacuous check: no term of the disjunction is feasible ("
+          + std::to_string(result.num_terms) + " terms, " + std::to_string(result.num_terms_infeasible) + " proven infeasible)");
+    }
+  }
 
   if (options.check_disj_integer_sol && !disj->integer_sol.empty()) {
     checkCutsOnPoint(result.violations, result.errors, cuts, disj->integer_sol.data(), disj->integer_sol.size(),
