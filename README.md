@@ -96,6 +96,26 @@ The second call reads the cuts instead of generating them; the number of disjunc
 The file also stores the disjunction and PRLP statistics and the number of objectives tried and failures, so the output of a run with loaded cuts matches the run that generated them, except for the timing columns.
 The file format is described in [`include/CutIO.hpp`](include/CutIO.hpp), and `make unit_test_cutio` runs a unit test of reading and writing.
 
+### Tests
+
+Unit tests use [Catch2](https://github.com/catchorg/Catch2) v2 (the single header [`include/test/catch.hpp`](include/test/catch.hpp)).
+Every file `src/test/Test*.cpp` is built, together with the project's objects (not `main.cpp`), into one binary, `<Debug|Release>/vpc_unit_test`, which
+```
+make unit_test_release COIN_OR_HOME=/path/to/coin-or USE_GUROBI=0
+```
+builds and runs (`make unit_test` uses the default debug configuration, which links against `${COIN_OR}/buildg`; add `CBC=/path/to/coin-or/build` to use a release COIN-OR build instead).
+Pass Catch options with `UNIT_TEST_ARGS`, e.g., `UNIT_TEST_ARGS="[smoke]"`.
+The tests read instances from `data/instances/original/miplib2` (under the repository root, or under `${VPC_DIR}` if that is set) and fail when an instance is missing.
+
+[`test/identity_smoke.sh`](test/identity_smoke.sh) checks that a build gives the same cuts and branch-and-bound results with default settings on a fixed set of (instance, depth) pairs:
+```
+test/identity_smoke.sh baseline   # on the base build: run every pair 10 times and classify it as stable or unstable
+test/identity_smoke.sh compare    # on the new build: run every pair and compare with the baseline
+```
+A pair is stable when all baseline runs save the same cuts (`--save_cuts`, ignoring `GEN_TIME`).
+For stable pairs, `compare` requires the same cut file and the same exit reason, bounds, and branch-and-bound objective, bound, and node columns of the log (read by header name; time columns are ignored); unstable pairs are only reported.
+The baseline is saved in [`test/identity_baseline`](test/identity_baseline); it depends on the machine and the COIN-OR build (recorded in `summary.txt`), so on another machine first run `baseline` with a build of the base commit and `-B` pointing to a new directory. Run `test/identity_smoke.sh -h` for the options (binary, number of runs, parallel jobs, a subset of pairs).
+
 ## Details
 
 There are many parameters that can be set from the command line. Run with `-h` or `--help` option to see these parameters. There are several more that are not currently able to be set from the command line, as they are assumed to generally be "constants"; a description of these can be found in [`VPCParameters.hpp`](include/VPCParameters.hpp).
