@@ -263,7 +263,9 @@ MAIN_OBJ = $(addprefix $(OBJ_DIR)/,$(MAIN_SRC:.cpp=.o))
 # Catch2 unit tests (`make unit_test`): every src/test/Test*.cpp, plus the one Catch main in src/test/unit_test_main.cpp,
 # linked with the project objects (not main.o) into $(OUT_DIR)/vpc_unit_test.
 # These are not part of $(EXECUTABLE), so the default build does not change.
-UNIT_TEST_SOURCES = test/unit_test_main.cpp $(patsubst $(SRC_DIR)/%,%,$(sort $(wildcard $(SRC_DIR)/test/Test*.cpp)))
+# Helpers used only by the tests (e.g., the cut-validity check in src/test/CutValidity.cpp) are listed in UNIT_TEST_HELPER_SOURCES.
+UNIT_TEST_HELPER_SOURCES = test/CutValidity.cpp
+UNIT_TEST_SOURCES = test/unit_test_main.cpp $(UNIT_TEST_HELPER_SOURCES) $(patsubst $(SRC_DIR)/%,%,$(sort $(wildcard $(SRC_DIR)/test/Test*.cpp)))
 UNIT_TEST_OBJECTS = $(addprefix $(OBJ_DIR)/,$(UNIT_TEST_SOURCES:.cpp=.o))
 UNIT_TEST_EXECUTABLE = $(OUT_DIR)/$(EXECUTABLE_STUB)_unit_test
 # Arguments passed to the Catch2 binary, e.g., make unit_test UNIT_TEST_ARGS="[smoke]"
