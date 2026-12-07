@@ -173,7 +173,7 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
     isDuplicatePoint.resize(numPointsToProcess, false);
     for (int p1 = 1; p1 < numPointsToProcess; p1++) {
       // This loop is quadratic when many rows share the same orthogonality, so check the time limit as we go
-      if ((p1 % 64 == 0) && owner->reachedTimeLimit(CglVPC::VPCTimeStats::TOTAL_TIME, owner->params.get(doubleParam::TIMELIMIT))) {
+      if (owner->reachedTimeLimit(CglVPC::VPCTimeStats::TOTAL_TIME, owner->params.get(doubleParam::TIMELIMIT))) {
         owner->timer.end_timer(static_cast<int>(CglVPC::VPCTimeStats::PRLP_SETUP_TIME));
         return CglVPC::ExitReason::TIME_LIMIT_EXIT;
       }
@@ -222,7 +222,7 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
     isDuplicateRay.resize(numRaysToProcess, false);
     for (int p1 = 1; p1 < numRaysToProcess; p1++) {
       // This loop is quadratic when many rows share the same orthogonality, so check the time limit as we go
-      if ((p1 % 64 == 0) && owner->reachedTimeLimit(CglVPC::VPCTimeStats::TOTAL_TIME, owner->params.get(doubleParam::TIMELIMIT))) {
+      if (owner->reachedTimeLimit(CglVPC::VPCTimeStats::TOTAL_TIME, owner->params.get(doubleParam::TIMELIMIT))) {
         owner->timer.end_timer(static_cast<int>(CglVPC::VPCTimeStats::PRLP_SETUP_TIME));
         return CglVPC::ExitReason::TIME_LIMIT_EXIT;
       }
@@ -365,7 +365,8 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
       / (this->getNumRows() * this->getNumCols());
   }
 
-  const double max_time = owner->capTimeLimit(CoinMax(60., 10 * owner->params.get(doubleParam::PRLP_TIMELIMIT)));
+  const double uncapped_max_time = CoinMax(60., 10 * owner->params.get(doubleParam::PRLP_TIMELIMIT));
+  const double max_time = owner->capTimeLimit(uncapped_max_time);
   setLPSolverParameters(this, owner->params.get(intParam::VERBOSITY), max_time);
 #ifdef USE_CLP
   this->getModelPtr()->setMaximumIterations(static_cast<int>(std::numeric_limits<int>::max()));
@@ -408,6 +409,9 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
         "PRLP is primal infeasible; giving up on this point-ray collection.\n");
     owner->numFails[static_cast<int>(CglVPC::FailureType::PRIMAL_INFEASIBLE_NO_OBJ)]++;
     retval = CglVPC::ExitReason::PRLP_INFEASIBLE_EXIT;
+  } else if (max_time < uncapped_max_time && hitTimeLimit(this)) {
+    // The solve was stopped because the cut-generation time limit ran out (max_time is capped by the time left)
+    retval = CglVPC::ExitReason::TIME_LIMIT_EXIT;
   } else if (!lessThanVal(end - start,max_time)) {
     warning_msg(errorstring,
         "PRLP took too long to solve (%f sec, with limit of %f sec); giving up on this point-ray collection.\n",

@@ -540,10 +540,11 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     OsiSolverInterface* curr_vpcsolver = (num_disj > 1) ? dynamic_cast<SolverInterface*>(vpcsolver->clone()) : vpcsolver;
 
       // Save the V-polyhedral relaxations of each optimal basis in the terms of the PRLP
-    // Building the point-ray collection is part of setting up the PRLP, so count it in PRLP_SETUP_TIME
-    timer.start_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SETUP_TIME)]);
+    // Count building the point-ray collection in DISJ_SETUP_TIME (otherwise unused), so that it is visible in the output
+    // while PRLP_SETUP_TIME stays comparable with earlier results
+    timer.start_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::DISJ_SETUP_TIME)]);
     status = setupConstraints(curr_disj, disj_id, curr_vpcsolver, curr_prlp_data, cuts);
-    timer.end_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SETUP_TIME)]);
+    timer.end_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::DISJ_SETUP_TIME)]);
     if (status != CglVPC::ExitReason::SUCCESS_EXIT) {
       if (num_disj > 1 && curr_vpcsolver) { delete curr_vpcsolver; }
       break;
