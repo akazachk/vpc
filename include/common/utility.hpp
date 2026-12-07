@@ -136,13 +136,15 @@ template<class T> struct index_cmp_asc {
 #endif
 
 /**
- * @brief Writes error and closes file myfile.
+ * @brief Writes error to file myfile and flushes it.
+ * @details Does not close \p myfile: it is usually params.logfile, which callers may still write to
+ * (and main closes at the end of a run). Most callers exit right after, and exit() closes the file.
  */
 inline void writeErrorToLog(std::string text, FILE *myfile) {
   if (myfile == NULL || myfile == stdout || myfile == stderr)
     return;
   fprintf(myfile, "||%c%s", ',', text.c_str());
-  fclose(myfile);
+  fflush(myfile);
 }
 
 /// @brief Container for types of statistics we want to keep
