@@ -1314,6 +1314,38 @@ void VPCEventHandler::clearInformation() {
 } /* clearInformation */
 
 /**
+ * @details Called when the re-solve of a parent node's LP in #saveInformation is not proven optimal.
+ * The re-solve runs on a clone of #originalSolver_ with the run's Clp time limit (TIMELIMIT),
+ * so with a tight time limit it can stop on time (Clp status 3, secondary status 9) or on an iteration limit.
+ * The parent LP is feasible (it is a node of the tree), so such a stop is not an error:
+ * as for a child LP that stops without a proof (see #setupDisjunctiveTerm), set #unsolvedChildLP_,
+ * so that the tree stops and PartialBBDisjunction::prepareDisjunction discards its terms
+ * (CglVPC then reports TIME_LIMIT_EXIT if the time is up).
+ * A dual objective limit stop (status 1, secondary status 1) or any other status is not treated as a limit stop.
+ *
+ * @return true if the solve stopped on a time or iteration limit (and #unsolvedChildLP_ is now set), false otherwise
+ */
+bool VPCEventHandler::stopOnParentLPLimit(const SolverInterface* const solver, const int tmp_ind, const int node_id) {
+  bool stoppedOnLimit = solver->isIterationLimitReached();
+#ifdef USE_CLP
+  // For Clp, isIterationLimitReached() is false for a stop on time (status 3, secondary status 9), so check the status itself
+  const OsiClpSolverInterface* const clpsolver = dynamic_cast<const OsiClpSolverInterface*>(solver);
+  if (clpsolver && clpsolver->getModelPtr()->status() == 3) {
+    stoppedOnLimit = true;
+  }
+#endif
+  if (!stoppedOnLimit) {
+    return false;
+  }
+  warning_msg(warnstring,
+      "LP of parent node %d/%d (node id %d) stopped on a time or iteration limit when re-solved. "
+      "No cuts will be generated from this partial branch-and-bound tree.\n",
+      tmp_ind + 1, this->numNodesOnTree_, node_id);
+  this->unsolvedChildLP_ = true;
+  return true;
+} /* stopOnParentLPLimit */
+
+/**
  * Save all relevant information before it gets deleted by BB finishing
  *
  * @return status: 0 if everything is okay, otherwise 1 (e.g., if all but one of the terms is infeasible)
@@ -1426,6 +1458,11 @@ int VPCEventHandler::saveInformation() {
 #endif
     tmpSolverBase->initialSolve();
     if (!checkSolverOptimality(tmpSolverBase, false)) {
+      if (stopOnParentLPLimit(tmpSolverBase, tmp_ind, node_id)) {
+        delete tmpSolverBase;
+        delete parent_basis;
+        break;
+      }
       error_msg(errorstring, "Solver tmpSolverBase not proven optimal for node %d.\n",
           node_id);
       writeErrorToLog(errorstring, owner->params.logfile);
@@ -1433,20 +1470,30 @@ int VPCEventHandler::saveInformation() {
     }
 #ifdef USE_CLP
     { // Try to check if secondary solver status is != 0
+      bool stopped = false;
       try {
         OsiClpSolverInterface* clpsolver = dynamic_cast<OsiClpSolverInterface*>(tmpSolverBase);
         const int secondaryStatus = clpsolver->getModelPtr()->secondaryStatus();
         if (secondaryStatus != 0) {
           tmpSolverBase->initialSolve();
           if (!checkSolverOptimality(tmpSolverBase, false)) {
-            error_msg(errorstring, "After initialSolve, solver tmpSolverBase not proven optimal for node %d.\n",
-                node_id);
-            writeErrorToLog(errorstring, owner->params.logfile);
-            exit(1);
+            if (stopOnParentLPLimit(tmpSolverBase, tmp_ind, node_id)) {
+              stopped = true;
+            } else {
+              error_msg(errorstring, "After initialSolve, solver tmpSolverBase not proven optimal for node %d.\n",
+                  node_id);
+              writeErrorToLog(errorstring, owner->params.logfile);
+              exit(1);
+            }
           }
         }
       } catch (std::exception& e) {
        // Disregard
+      }
+      if (stopped) {
+        delete tmpSolverBase;
+        delete parent_basis;
+        break;
       }
     }
 #endif

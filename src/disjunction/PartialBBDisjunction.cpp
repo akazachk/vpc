@@ -223,11 +223,12 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
   }
 
   // If the LP of a child ended neither optimal nor proven infeasible (e.g., numerical trouble),
+  // or the re-solve of a parent node's LP stopped on a time or iteration limit,
   // the terms saved so far are incomplete, and cuts from them might not be valid for the missing terms.
   // Discard them so that no cuts are generated from this disjunction.
   if (eventHandler->hasUnsolvedChildLP()) {
     warning_msg(warnstr,
-        "Giving up on getting cuts from the partial branch-and-bound tree (the LP of a child ended neither optimal nor primal infeasible).\n");
+        "Giving up on getting cuts from the partial branch-and-bound tree (an LP of the tree could not be solved while saving the terms).\n");
     // Keep the root information (common_changed_*, root_obj), which does not depend on the terms
     for (auto& term : this->terms) {
       term.clear();
