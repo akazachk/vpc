@@ -113,7 +113,11 @@ test/identity_smoke.sh baseline   # on the base build: run every pair 10 times a
 test/identity_smoke.sh compare    # on the new build: run every pair and compare with the baseline
 ```
 A pair is stable when all baseline runs save the same cuts (`--save_cuts`, ignoring `GEN_TIME`).
-For stable pairs, `compare` requires the same cut file and the same exit reason, bounds, and branch-and-bound objective, bound, and node columns of the log (read by header name; time columns are ignored); unstable pairs are only reported.
+For stable pairs, `compare` requires the same cut file and the same parameters (except paths), exit reason, bounds, and branch-and-bound objective, bound, node, and iteration columns of the log (read by header name; time columns are ignored).
+A column that already varied between the baseline runs of a pair is not compared for that pair (`compare` prints how many), and a column that is in only one of the two logs is reported, not failed.
+Unstable pairs are only reported, with a count of runs that give a cut file not seen in the baseline.
+`compare` fails when a stable pair differs, a run fails, or a pair is missing from the baseline.
+`baseline` needs at least 2 runs per pair and does not overwrite an existing baseline without `--force`.
 The baseline is saved in [`test/identity_baseline`](test/identity_baseline); it depends on the machine and the COIN-OR build (recorded in `summary.txt`), so on another machine first run `baseline` with a build of the base commit and `-B` pointing to a new directory. Run `test/identity_smoke.sh -h` for the options (binary, number of runs, parallel jobs, a subset of pairs).
 
 ## Details

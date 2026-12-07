@@ -1,5 +1,5 @@
 Identity smoke baseline (test/identity_smoke.sh baseline)
-Created: 2026-12-07 07:21:56
+Created: 2026-12-07 07:31:25
 cbc_version: #4ef9eb6
 clp_version: #aab2465
 cpu_model: Intel(R) Xeon(R) Processor @ 2.30GHz
@@ -15,8 +15,8 @@ egout_d8       stable    85ba5d48767a (10)
 egout_d32      stable    5503e6a36412 (10)
 misc03_d8      stable    318727bfb431 (10)
 misc03_d32     stable    ca8eba22da09 (10)
-p0201_d8       unstable  8a6bb7d3f2e5 (9), 42c5ed038db2 (1); 8 log columns vary
-p0201_d32      unstable  20acbf2087ab (8), 065162bf8e99 (2); 8 log columns vary
+p0201_d8       unstable  8a6bb7d3f2e5 (9), 42c5ed038db2 (1); 16 log columns vary (not compared)
+p0201_d32      unstable  20acbf2087ab (8), 065162bf8e99 (2); 16 log columns vary (not compared)
 stein27_d8     stable    7de1d1ab2968 (10)
 stein27_d32    stable    6aa26d56a917 (10)
 mod008_d8      stable    555506367fed (10)
@@ -28,6 +28,6 @@ p0282_d32      stable    3ff61ede063f (10)
 p0033_d2       stable    9bcf24caec81 (10)
 p0033_d8       stable    0a256f031a9a (10)
 p0033_d32      stable    53ea1fe4fd3b (10)
-dcmulti_d2     unstable  ca3073af0b21 (9), 746dfad8d629 (1); 7 log columns vary
-dcmulti_d8     unstable  03a78f08e8d7 (9), 6aacd2f0f6d2 (1); 9 log columns vary
-dcmulti_d32    unstable  22a56dcef8fb (8), bc8789598f51 (2); 14 log columns vary
+dcmulti_d2     unstable  ca3073af0b21 (9), 746dfad8d629 (1); 15 log columns vary (not compared)
+dcmulti_d8     unstable  03a78f08e8d7 (9), 6aacd2f0f6d2 (1); 17 log columns vary (not compared)
+dcmulti_d32    unstable  22a56dcef8fb (8), bc8789598f51 (2); 22 log columns vary (not compared)

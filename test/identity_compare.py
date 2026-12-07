@@ -10,6 +10,10 @@ PAIR is <instance>_d<depth>; run k of a pair is in <runs>/<pair>/run<k>/.
 Cut files are compared after masking the value of GEN_TIME (the only timing value in a cut file).
 Log columns are read by header name (the log has a row of section names and a row of column names);
 a column is identified by "<section>/<name>", because some names appear in more than one section.
+compared_column() lists the columns compared on stable pairs. A compared column whose value already varied
+between the baseline runs of a pair is not compared for that pair; compare prints how many such columns
+each pair has. A compared column that is in only one of the two logs (e.g., added by the new build) is
+reported, not failed. compare fails when a stable pair differs, a run fails, or a pair is not in the baseline.
 """
 
 import argparse
@@ -28,14 +32,23 @@ EXIT_FILE = "exit_code"
 GEN_TIME_RE = re.compile(rb"(GEN_TIME )\S+")
 
 
+# PARAM INFO columns that hold paths (they change with the output directory or the machine)
+PATH_PARAMS = {"filename", "logfile", "optfile", "solfile", "tmpfolder"}
+
+
 def compared_column(section, name):
     """True for the log columns that must match on a stable pair.
 
-    Exit reason, everything in BOUND INFO (LP, disjunctive, and post-cut bounds and cut counts), the node columns
-    of BB INFO, and the objective, bound, and node columns of FULL BB INFO; never a time column.
+    The parameters (PARAM INFO, except the paths), the exit reason, everything in BOUND INFO (LP, disjunctive,
+    and post-cut bounds and cut counts), the node columns of BB INFO, and the objective, bound, node,
+    iteration, root-pass, and root-iteration columns of FULL BB INFO; never a measured time.
     The log has no separate branch-and-bound status column.
+    A column that already varied between the baseline runs is not compared (compare says how many).
     """
     upper = name.upper()
+    if section == "PARAM INFO":  # includes the time limits, which are parameters, not measured times
+        lower = name.lower()
+        return not (lower in PATH_PARAMS or lower.endswith(("file", "folder", "dir", "path")))
     if "TIME" in upper:
         return False
     if section == "WRAP UP INFO":
@@ -45,7 +58,7 @@ def compared_column(section, name):
     if section == "BB INFO":
         return "NODES" in upper
     if section == "FULL BB INFO":
-        return any(k in upper for k in ("OBJ", "BOUND", "NODES"))
+        return any(k in upper for k in ("OBJ", "BOUND", "NODES", "ITERS", "ROOT_PASSES"))
     return False
 
 
@@ -202,7 +215,7 @@ def cmd_baseline(args):
         detail = ", ".join("%s (%d)" % (short(d), c) for d, c in sorted(dist.items(), key=lambda x: -x[1]))
         extra = ""
         if nvarying:
-            extra += "; %d log columns vary" % nvarying
+            extra += "; %d log columns vary (not compared)" % nvarying
         if errs:
             extra += "; " + errs
         summary.append("%-14s %-9s %s%s" % (pair, status, detail, extra))
@@ -220,17 +233,23 @@ def cmd_compare(args):
         reference = json.load(f)
     report = []
     failed = []
+    new_cut_files = 0
     for pair in args.pairs:
         ref = reference["pairs"].get(pair)
         runs = read_pair(args.runs, pair, args.repeats)
         if ref is None:
-            report.append("%-14s NOT IN BASELINE" % pair)
+            report.append("%-14s FAIL: not in the baseline" % pair)
+            failed.append(pair)
             continue
         for k, run in enumerate(runs, start=1):
             label = pair if args.repeats == 1 else "%s run%d" % (pair, k)
             problems = list(run["errors"])
             if ref["status"] != "stable":
-                known = "matches a baseline cut file" if run["cuts"] in ref["cut_digests"] else "new cut file"
+                if run["cuts"] in ref["cut_digests"]:
+                    known = "matches a baseline cut file"
+                else:
+                    known = "NEW cut file"
+                    new_cut_files += 1
                 report.append("%-14s %s (baseline: %s, not compared): cuts %s, %s%s" % (
                     label, "ERROR" if problems else "reported", ref["status"], short(run["cuts"]), known,
                     ("; " + "; ".join(problems)) if problems else ""))
@@ -240,20 +259,32 @@ def cmd_compare(args):
             (base_digest,) = ref["cut_digests"].keys()
             if run["cuts"] is not None and run["cuts"] != base_digest:
                 problems.append("cut file differs (%s, baseline %s)" % (short(run["cuts"]), short(base_digest)))
+            notes = []
+            # Columns that exist on only one side (e.g., a column added by the new build) are reported, not failed
+            only_base = sorted(k for k in ref["values"] if k not in run["values"])
+            only_new = sorted(k for k in run["values"]
+                              if k not in ref["values"] and k not in ref["varying_columns"])
             for key, base_val in sorted(ref["values"].items()):
                 new_val = run["values"].get(key)
-                if new_val is None:
-                    problems.append("log column %s is missing" % key)
-                elif new_val != base_val:
+                if new_val is not None and new_val != base_val:
                     problems.append("%s: %s (baseline %s)" % (key, new_val, base_val))
+            if ref["varying_columns"]:
+                notes.append("%d columns not compared (varied in baseline)" % len(ref["varying_columns"]))
+            if only_base:
+                notes.append("not in new log: %s" % ", ".join(only_base))
+            if only_new:
+                notes.append("not in baseline: %s" % ", ".join(only_new))
+            note = (" [" + "; ".join(notes) + "]") if notes else ""
             if problems:
                 failed.append(label)
-                report.append("%-14s DIFFERS: %s" % (label, "; ".join(problems)))
+                report.append("%-14s DIFFERS: %s%s" % (label, "; ".join(problems), note))
             else:
-                report.append("%-14s same" % label)
+                report.append("%-14s same%s" % (label, note))
     n_stable = sum(1 for p in args.pairs if reference["pairs"].get(p, {}).get("status") == "stable")
     report.append("")
-    report.append("%d of %d pairs are stable in the baseline; %d runs differ or failed." % (n_stable, len(args.pairs), len(failed)))
+    report.append("%d of %d pairs are stable in the baseline; %d runs differ or failed; "
+                  "%d runs of unstable pairs gave a cut file not seen in the baseline." % (
+                      n_stable, len(args.pairs), len(failed), new_cut_files))
     report.append("RESULT: %s" % ("FAIL" if failed else "PASS"))
     text = "\n".join(report) + "\n"
     with open(os.path.join(args.runs, "compare_report.txt"), "w") as f:

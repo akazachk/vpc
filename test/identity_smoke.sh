@@ -10,10 +10,11 @@
 #
 # Options:
 #   -b, --vpc PATH        vpc binary to run (default: Release/vpc)
-#   -n, --repeats N       runs per pair (default: 10 for baseline, 1 otherwise)
+#   -n, --repeats N       runs per pair (default: 10 for baseline, which needs at least 2; 1 otherwise)
 #   -j, --jobs J          runs in parallel (default: 4)
 #   -o, --out DIR         where the runs are written (default: results/identity_smoke/<mode>)
 #   -B, --baseline DIR    baseline directory (default: test/identity_baseline)
+#   -f, --force           baseline: overwrite an existing baseline (reference.json) in the baseline directory
 #   --only REGEX          only pairs whose name (e.g., bm23_d8) matches the extended regex
 #   --list                print the pairs and exit
 #   -h, --help            print this help
@@ -27,7 +28,11 @@
 # file (the cut generation time) is the only thing that is ignored. In compare mode, a stable pair must give
 # the same cut file and the same values in the log columns that test/identity_compare.py lists (exit reason,
 # bounds, branch-and-bound objective, bound and node columns; never time columns). Log columns are read by
-# their header name. Unstable pairs are only reported. compare exits with status 1 if a stable pair differs.
+# their header name; parameters (except paths) are compared too. A compared column that already varied between
+# the baseline runs of a stable pair is not compared for that pair (compare prints "k columns not compared"),
+# and a column that is in only one of the two logs is reported, not failed. Unstable pairs are only reported
+# (compare counts runs that give a cut file not seen in the baseline). compare exits with status 1 if a stable
+# pair differs, a run fails, or a pair is missing from the baseline.
 
 set -u
 
@@ -60,6 +65,7 @@ JOBS=4
 OUT=""
 BASELINE_DIR="test/identity_baseline"
 ONLY=""
+FORCE=0
 MODE=""
 LIST=0
 while [ $# -gt 0 ]; do
@@ -76,6 +82,7 @@ while [ $# -gt 0 ]; do
     --baseline=*) BASELINE_DIR="${1#*=}"; shift ;;
     --only) ONLY="$2"; shift 2 ;;
     --only=*) ONLY="${1#*=}"; shift ;;
+    -f|--force) FORCE=1; shift ;;
     --list) LIST=1; shift ;;
     -h|--help) usage; exit 0 ;;
     run|baseline|compare) MODE="$1"; shift ;;
@@ -105,6 +112,23 @@ if [ -z "${MODE}" ]; then
 fi
 if [ -z "${REPEATS}" ]; then
   if [ "${MODE}" = "baseline" ]; then REPEATS=10; else REPEATS=1; fi
+fi
+is_positive_int() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ]; }
+if ! is_positive_int "${REPEATS}"; then
+  echo "identity_smoke.sh: -n must be a positive integer (got: ${REPEATS})" >&2
+  exit 2
+fi
+if ! is_positive_int "${JOBS}"; then
+  echo "identity_smoke.sh: -j must be a positive integer (got: ${JOBS})" >&2
+  exit 2
+fi
+if [ "${MODE}" = "baseline" ] && [ "${REPEATS}" -lt 2 ]; then
+  echo "identity_smoke.sh: baseline needs at least 2 runs per pair (-n)" >&2
+  exit 2
+fi
+if [ "${MODE}" = "baseline" ] && [ -e "${BASELINE_DIR}/reference.json" ] && [ ${FORCE} -eq 0 ]; then
+  echo "identity_smoke.sh: ${BASELINE_DIR}/reference.json exists; pass --force to overwrite it, or use -B for another directory" >&2
+  exit 2
 fi
 if [ -z "${OUT}" ]; then OUT="results/identity_smoke/${MODE}"; fi
 
