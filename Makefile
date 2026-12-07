@@ -167,6 +167,7 @@ SOURCES = \
 		branch/VPCEventHandler.cpp \
 		cut/CglVPC.cpp \
 		cut/CutHelper.cpp \
+		cut/CutIO.cpp \
     cut/PRLP.cpp \
     disjunction/Disjunction.cpp \
     disjunction/PartialBBDisjunction.cpp \
@@ -448,6 +449,12 @@ test_%: FORCE
 	@$(MAKE) test "BUILD_CONFIG=$*"
 test: FORCE
 	@$(EXECUTABLE) -f test/bm23.mps -d 2
+
+# Unit test for saving/loading cuts (needs only Osi, CoinUtils, and zlib)
+unit_test_cutio: FORCE
+	$(CC) $(CXXFLAGS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_cut_io.cpp $(SRC_DIR)/cut/CutIO.cpp -o $(PROJ_DIR)/test/test_cut_io $(CXXLINKFLAGS) -L$(CBClib) -lOsi -lCoinUtils -lz
+	$(PROJ_DIR)/test/test_cut_io
+	@rm -f $(PROJ_DIR)/test/test_cut_io
 
 print: FORCE
 	$(info UNAME: ${UNAME})
