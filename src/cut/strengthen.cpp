@@ -18,7 +18,8 @@
  */
 #include "strengthen.hpp"
 
-#include <cmath> // abs
+#include <algorithm> // max
+#include <cmath> // abs, ceil, floor, round
 #include <limits>
 
 // COIN-OR files
@@ -39,6 +40,32 @@
 #ifdef USE_EIGEN
 #include "eigen.hpp"
 #endif
+
+namespace {
+/// Tolerance below which a bound multiplier u^t_k of the "wrong" sign for \p mult is treated as zero
+const double BOUND_MULT_EPS = 1e-7;
+
+/**
+ * Right-hand side -u^t_k (after complementing by \p mult) of the row of term t in the monoidal IP.
+ * A term whose multiplier is on the other bound (u^t_k < 0 when mult > 0, u^t_k > 0 when mult < 0)
+ * gets 0: the coefficient may not move in the direction that would need that bound, so that term allows no change.
+ * Multipliers of the right sign within #BOUND_MULT_EPS of zero are treated as zero too (as the sign test in the callers does).
+ */
+inline double monoidRowLB(const double utk, const double mult) {
+  const double u = mult * utk; // >= 0 when the multiplier is on the bound in effect
+  return (u <= BOUND_MULT_EPS) ? 0. : -u;
+} /* monoidRowLB */
+
+/// Bound of integer variable \p var used for translating (lower) or complementing (upper): rounded to an integer,
+/// so that x_k - bound is integer for integer x_k (the monoid argument needs that)
+inline double integerBound(const OsiSolverInterface* const solver, const int var, const bool upper) {
+  const double bd = upper ? solver->getColUpper()[var] : solver->getColLower()[var];
+  if (isInfinity(std::abs(bd), solver->getInfinity())) {
+    return bd;
+  }
+  return upper ? std::floor(bd + 1e-7) : std::ceil(bd - 1e-7);
+} /* integerBound */
+} // namespace
 
 std::string certificateStatusName(const CertificateStatus status) {
   switch (status) {
@@ -166,7 +193,9 @@ CertificateStatus getTermSolverForCertificate(
 /// Multipliers whose sign does not fit their row or column bound, and that are within the dual feasibility tolerance (1e-7), are set to zero.
 ///
 /// The objective and objective sense of \p term_solver are changed (to minimizing the cut).
-/// The certificate is checked with #checkCutHelper; on failure \p v is cleared.
+/// The certificate is checked with #checkCutHelper and must give every cut coefficient within 1e-6 * max(1, max |coeff|);
+/// if \p rhs is given, the right-hand side it implies (#getRhsFromCertificate) must be at least rhs - 1e-6 * max(1, |rhs|).
+/// On failure \p v is cleared.
 CertificateStatus getCertificate(
     /// [out] Farkas multipliers (vector of length m + n, where m and n are the numbers of rows and columns of \p term_solver)
     TermCutCertificate& v,
@@ -179,7 +208,9 @@ CertificateStatus getCertificate(
     /// [in] LP solver corresponding to disjunctive term
     OsiSolverInterface* const term_solver,
     /// [in] logfile for error printing
-    FILE* logfile) {
+    FILE* logfile,
+    /// [in] cut right-hand side (cut is alpha x >= rhs); if not minus infinity, the certificate must imply it
+    const double rhs) {
   v.clear();
   const int num_rows = term_solver->getNumRows();
   const int num_cols = term_solver->getNumCols();
@@ -253,12 +284,38 @@ CertificateStatus getCertificate(
     clean(v[num_rows + col], term_solver->getColLower()[col], term_solver->getColUpper()[col]);
   }
 
-  // Verify certificate results in same cut
+  // Verify certificate results in same cut:
+  // the report of #checkCutHelper (which tolerates small differences), then every coefficient within 1e-6 * max(1, max |coeff|)
   bool should_continue = true;
   checkCutHelper(cut_coeff, v, -1, NULL, term_solver, logfile, &should_continue);
+  if (should_continue) {
+    std::vector<double> alpha;
+    getCutFromCertificate(alpha, v, term_solver);
+    double max_abs = 1., max_diff = 0.;
+    for (int col = 0; col < num_cols; col++) {
+      max_abs = std::max(max_abs, std::abs(cut_coeff[col]));
+      max_diff = std::max(max_diff, std::abs(alpha[col] - cut_coeff[col]));
+    }
+    if (max_diff > 1e-6 * max_abs) {
+      warning_msg(warnstring,
+          "getCertificate: certificate gives coefficients that differ from the cut's by up to %g.\n", max_diff);
+      should_continue = false;
+    }
+  }
   if (!should_continue) {
     v.clear();
     return CertificateStatus::CERTIFICATE_MISMATCH;
+  }
+
+  // Verify the certificate implies the cut's right-hand side, if given
+  if (!isInfinity(-rhs)) {
+    const double cert_rhs = getRhsFromCertificate(v, term_solver);
+    if (cert_rhs < rhs - 1e-6 * std::max(1., std::abs(rhs))) {
+      warning_msg(warnstring,
+          "getCertificate: certificate implies right-hand side %.10g, below the cut's %.10g.\n", cert_rhs, rhs);
+      v.clear();
+      return CertificateStatus::CUT_NOT_VALID;
+    }
   }
   return CertificateStatus::SUCCESS;
 } /* getCertificate */
@@ -283,14 +340,16 @@ CertificateStatus getCertificateForTerm(
     /// [in] tolerance for reconstructing disjunctive term solution
     const double DIFFEPS,
     /// [in] logfile for error printing
-    FILE* logfile) {
+    FILE* logfile,
+    /// [in] cut right-hand side (cut is alpha x >= rhs); if not minus infinity, the certificate must imply it
+    const double rhs) {
   v.clear();
   OsiSolverInterface* termSolver = nullptr;
   const CertificateStatus status = getTermSolverForCertificate(termSolver, disj, term_ind, solver, DIFFEPS, logfile);
   if (status != CertificateStatus::SUCCESS) {
     return status;
   }
-  const CertificateStatus cert_status = getCertificate(v, num_elem, ind, coeff, termSolver, logfile);
+  const CertificateStatus cert_status = getCertificate(v, num_elem, ind, coeff, termSolver, logfile, rhs);
   delete termSolver;
   return cert_status;
 } /* getCertificateForTerm */
@@ -331,7 +390,7 @@ int getCertificatesForCuts(
     for (int cut_ind = 0; cut_ind < num_cuts; cut_ind++) {
       const CoinPackedVector& lhs = cuts.rowCutPtr(cut_ind)->row();
       status[cut_ind][term_ind] = getCertificate(v[cut_ind][term_ind],
-          lhs.getNumElements(), lhs.getIndices(), lhs.getElements(), termSolver, logfile);
+          lhs.getNumElements(), lhs.getIndices(), lhs.getElements(), termSolver, logfile, cuts.rowCutPtr(cut_ind)->lb());
       if (status[cut_ind][term_ind] == CertificateStatus::SUCCESS) {
         num_certificates++;
       } else {
@@ -478,6 +537,18 @@ int strengthenCut(
         }
       }
     } // loop over bounds
+
+    // The monoid argument needs d_t = u^t_0 (D^t_0 - ell^t) >= 0
+    if (lb_term[term_ind] < 0.) {
+      if (lb_term[term_ind] >= -1e-7) {
+        lb_term[term_ind] = 0.;
+      } else {
+        warning_msg(warnstring,
+            "strengthenCut: term %d has u^t_0 (D^t_0 - ell^t) = %g < 0; cut not strengthened.\n",
+            term_ind, lb_term[term_ind]);
+        return 0;
+      }
+    }
   } // loop over terms
 
   // Setup monoidal cut strengthening IP (needed for more than two terms)
@@ -596,20 +667,10 @@ bool strengthenCutCoefficient(
     }
     if (lt_zero_ind != -1 && gt_zero_ind != -1) break;
   } // loop over terms
+  // If some terms use the lower bound on var and others the upper bound (multipliers of both signs),
+  // the lower bound is used (mult = 1) and the terms using the upper bound get zero slack (see #monoidRowLB),
+  // so they allow no decrease of the coefficient; this is valid.
   const double mult = (gt_zero_ind == -1) ? -1 : 1.;
-  // Can it happen that one of the multipliers is on the lower bound, and one is on the upper bound?
-  if (lt_zero_ind != -1 && gt_zero_ind != -1) {
-    const double uk0 = v[lt_zero_ind][getBoundMultiplierIndex(disj, lt_zero_ind, num_rows, var)];
-    const double uk1 = v[gt_zero_ind][getBoundMultiplierIndex(disj, gt_zero_ind, num_rows, var)];
-#ifdef TRACE
-    warning_msg(warnstring,
-        "CHECK: The u^t_k multipliers on variable k = %d are of different signs: u^{%d}_k = %.6e, u^{%d}_k = %.6e."
-        " This is strange and may not be handled correctly in the code.\n",
-        var, lt_zero_ind, uk0, gt_zero_ind, uk1);
-#else
-    (void) uk0; (void) uk1;
-#endif
-  }
   str_coeff = mult * coeff;
 
   if (num_terms == 2 && !mono) {
@@ -620,8 +681,7 @@ bool strengthenCutCoefficient(
       for (int pos = 0; pos < num_terms; pos++) {
         const int term_ind = terms[pos];
         const double utk = v[term_ind][getBoundMultiplierIndex(disj, term_ind, num_rows, var)];
-        // TODO figure out safe floating point comparison
-        const double curr_val = ((mult > 0 && utk < 0) ? 0. : -utk * mult) + lb_term[term_ind] * m[pos];
+        const double curr_val = monoidRowLB(utk, mult) + lb_term[term_ind] * m[pos];
         if (curr_val > max_term_val) {
           max_term_val = curr_val;
         }
@@ -641,11 +701,28 @@ bool strengthenCutCoefficient(
     setIPSolverParameters(&model, mono->messageHandler()->logLevel());
     model.setMaximumSeconds(5);
     model.branchAndBound();
-    if (model.status() != 0 || !model.isProvenOptimal()) {
+    if (model.status() != 0 || !model.isProvenOptimal() || !model.bestSolution()) {
       // Might time out
       warning_msg(warnstring, "Failed to optimize monoidal strengthening solver for var %d. Model status: %d.\n", var, model.status());
     } else {
-      str_coeff += model.getObjValue();
+      // Round the m_t to integers and recompute gamma = max_t (rowLB_t + d_t m_t) from them,
+      // since Cbc's integrality tolerance times d_t could otherwise over-strengthen
+      const double* sol = model.bestSolution();
+      std::vector<double> m(num_terms);
+      double sum_m = 0.;
+      for (int pos = 0; pos < num_terms; pos++) {
+        m[pos] = std::round(sol[pos]);
+        sum_m += m[pos];
+      }
+      if (sum_m >= 0.) {
+        double gamma = std::numeric_limits<double>::lowest();
+        for (int pos = 0; pos < num_terms; pos++) {
+          gamma = std::max(gamma, mono->getRowLower()[pos] + lb_term[terms[pos]] * m[pos]);
+        }
+        if (!isZero(gamma) && !isInfinity(std::abs(gamma))) {
+          str_coeff += gamma;
+        }
+      }
     }
 #endif
   } // more than two terms
@@ -653,8 +730,9 @@ bool strengthenCutCoefficient(
   str_coeff *= mult; // 2024-06-06 fixed bug: previously was done after checking isVal, overcounting # str coeffs
   if (!isVal(str_coeff, coeff)) {
     // If complemented, adjust right-hand side
+    // (with the bound rounded to an integer: the monoid argument needs x_k - bound to be integer)
     if (mult < 0) {
-      const double ub = solver->getColUpper()[var];
+      const double ub = integerBound(solver, var, true);
       if (isInfinity(ub)) {
         str_coeff = coeff;
         return false;
@@ -666,7 +744,7 @@ bool strengthenCutCoefficient(
 
     // Translate if the lower bound on var is nonzero
     if (mult > 0) {
-      const double lb = solver->getColLower()[var];
+      const double lb = integerBound(solver, var, false);
       if (isInfinity(-lb)) {
         str_coeff = coeff;
         return false;
@@ -730,8 +808,7 @@ void setupMonoidalIP(
     mx.appendRow(2, column, element);
 
     const double utk = v[term_ind][getBoundMultiplierIndex(disj, term_ind, solver->getNumRows(), var)];
-    // TODO figure out safe floating point comparison
-    rowLB[pos] = ((mult > 0 && utk < 0) ? 0. : -utk * mult);
+    rowLB[pos] = monoidRowLB(utk, mult);
   } // loop over terms
 
   // \sum_t m_t \ge 0
@@ -789,16 +866,16 @@ void updateMonoidalIP(
   for (int pos = 0; pos < (int) terms.size(); pos++) {
     const int term_ind = terms[pos];
     const double utk = v[term_ind][getBoundMultiplierIndex(disj, term_ind, solver->getNumRows(), var)];
-    // TODO figure out safe floating point comparison
-    mono->setRowLower(pos, ((mult > 0 && utk < 0) ? 0. : -utk * mult));
+    mono->setRowLower(pos, monoidRowLB(utk, mult));
   } // loop over terms
 } /* updateMonoidalIP */
 
 /// @details As applyStrengtheningCertificateHelper in akazachk/strengthening:
 /// each cut is strengthened with #strengthenCut using its certificate \p v[cut],
 /// and replaced (left-hand side and right-hand side) if any coefficient changed.
-/// Nothing is strengthened if the disjunction recorded an integer-feasible solution found while it was built
-/// (the terms then need not cover that solution), as in akazachk/strengthening.
+/// Nothing is strengthened if the disjunction recorded an integer-feasible solution found while it was built, as in akazachk/strengthening.
+/// This skip is conservative, not required: the strengthened cut is valid over the union of the terms,
+/// the same set on which the original cut is valid (a solution outside every term may be removed by either).
 /// @return Number of cuts changed
 int strengthenCuts(
     /// [in/out] cuts (alpha x >= beta), strengthened in place

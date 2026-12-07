@@ -24,6 +24,7 @@
 #pragma once
 
 #include <cstdio> // FILE
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -40,7 +41,7 @@ enum class CertificateStatus {
   SUCCESS = 0,          ///< certificate computed and checked: it gives the cut's coefficients
   TERM_INFEASIBLE,      ///< the term is infeasible (flagged so in the disjunction, or its LP is proven infeasible); no certificate
   TERM_NOT_SOLVED,      ///< an LP for the term stopped without proof of optimality or infeasibility
-  CUT_NOT_VALID,        ///< the cut's left-hand side is unbounded below over the term, so the cut is not valid for it
+  CUT_NOT_VALID,        ///< the cut is not valid for the term: its left-hand side is unbounded below, or the certificate implies a lower right-hand side
   CERTIFICATE_MISMATCH, ///< the computed multipliers do not give the cut's coefficients
   NUM_CERTIFICATE_STATUSES
 }; /* CertificateStatus */
@@ -70,7 +71,8 @@ CertificateStatus getCertificate(
     const int* const ind,
     const double* const coeff,
     OsiSolverInterface* const term_solver,
-    FILE* logfile = NULL);
+    FILE* logfile = NULL,
+    const double rhs = std::numeric_limits<double>::lowest());
 
 /// @brief Farkas certificate of a cut for term \p term_ind of \p disj, including the changes common to all terms
 CertificateStatus getCertificateForTerm(
@@ -82,7 +84,8 @@ CertificateStatus getCertificateForTerm(
     const Disjunction* const disj,
     const int term_ind,
     const double DIFFEPS = 1e-3,
-    FILE* logfile = NULL);
+    FILE* logfile = NULL,
+    const double rhs = std::numeric_limits<double>::lowest());
 
 /// @brief Certificates of every cut in \p cuts for every term of \p disj (one term LP per term)
 int getCertificatesForCuts(
