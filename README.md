@@ -107,6 +107,14 @@ builds and runs (`make unit_test` uses the default debug configuration, which li
 Pass Catch options with `UNIT_TEST_ARGS`, e.g., `UNIT_TEST_ARGS="[smoke]"`.
 The tests read instances from `data/instances/original/miplib2` (under the repository root, or under `${VPC_DIR}` if that is set) and fail when an instance is missing.
 
+[`include/test/CutValidity.hpp`](include/test/CutValidity.hpp) has an LP-based check, used by the tests (it is not part of the `vpc` binary), that cuts are valid for every term of a disjunction:
+`checkCutsOnDisjunction(solver, disj, cuts)` builds each term's LP as the cut generator does (root bound changes, then the term's bound changes and inequalities), minimizes each cut's left-hand side over it, and reports every (cut, term) pair whose minimum is below the right-hand side minus `1e-6 * max(1, |rhs|, max |coefficient|)`.
+Terms whose LP is proven infeasible are skipped; an LP that stops without proof (iteration, time or objective limit, numerical trouble) is reported as an error, and so is a check in which no term is feasible (unless `allow_vacuous` is set).
+It checks cuts against each term's LP relaxation, so it does not apply to cuts strengthened using integrality, and it does not look at nodes pruned by bound.
+`checkCutsOnSolution(cuts, sol, errors)` checks that no cut removes a known solution.
+Cuts saved with `--save_cuts` can be checked after reading them with `readCutsFromFile` (the cut file does not store the disjunction).
+`UNIT_TEST_ARGS="[cut_validity]"` runs these tests (VPCs on bm23 and p0033 with 8 terms).
+
 [`test/identity_smoke.sh`](test/identity_smoke.sh) checks that a build gives the same cuts and branch-and-bound results with default settings on a fixed set of (instance, depth) pairs:
 ```
 test/identity_smoke.sh baseline   # on the base build: run every pair 10 times and classify it as stable or unstable
