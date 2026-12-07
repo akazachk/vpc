@@ -727,21 +727,23 @@ struct VPCParameters {
   void        set(stringParam param, std::string value) { stringParamValues.find(param)->second.set(value); }
 
   /// Set parameters by name
+  /// @return True if a parameter with name \p tmpname (case-insensitive, underscores ignored) exists and \p tmp was parsed for it; false otherwise
   bool        set(std::string tmpname, const std::string tmp) {
-    std::string name = upperCaseStringNoUnderscore(tmpname);
-//    for (unsigned i = 0; i < intParam::NUM_INT_PARAMS; i++) {
+    const std::string name = upperCaseStringNoUnderscore(tmpname);
     for (unsigned i = 0; i < intParam::NUM_INT_PARAMS; i++) {
       intParam param = static_cast<intParam>(i);
-      std::string name = intParamValues.find(param)->second.name();
-      std::string str1 = upperCaseStringNoUnderscore(name);
-      if (str1.compare(name) == 0) {
+      const std::string param_name = upperCaseStringNoUnderscore(intParamValues.find(param)->second.name());
+      if (param_name.compare(name) == 0) {
         int value;
         if (tmp.compare("+inf") == 0) {
           value = std::numeric_limits<int>::max();
         } else if (tmp.compare("-inf") == 0) {
           value = std::numeric_limits<int>::min();
-        } else {
-          value = parseInt(tmp.c_str(), value);
+        } else if (!parseInt(tmp.c_str(), value)) {
+          warning_msg(warnstring,
+              "Unable to parse value \"%s\" as an int for parameter %s. Value not set.\n",
+              tmp.c_str(), tmpname.c_str());
+          return false;
         }
         set(param, value);
         return true;
@@ -749,27 +751,28 @@ struct VPCParameters {
     }
     for (unsigned i = 0; i < doubleParam::NUM_DOUBLE_PARAMS; i++) {
       doubleParam param = static_cast<doubleParam>(i);
-      std::string name = doubleParamValues.find(param)->second.name();
-      std::string str1 = upperCaseStringNoUnderscore(name);
-      if (str1.compare(name) == 0) {
+      const std::string param_name = upperCaseStringNoUnderscore(doubleParamValues.find(param)->second.name());
+      if (param_name.compare(name) == 0) {
         double value;
         if (tmp.compare("+inf") == 0) {
           value = std::numeric_limits<double>::max();
         } else if (tmp.compare("-inf") == 0) {
           value = std::numeric_limits<double>::lowest();
-        } else {
-          value = parseDouble(tmp.c_str(), value);
+        } else if (!parseDouble(tmp.c_str(), value)) {
+          warning_msg(warnstring,
+              "Unable to parse value \"%s\" as a double for parameter %s. Value not set.\n",
+              tmp.c_str(), tmpname.c_str());
+          return false;
         }
-        set(static_cast<doubleParam>(i), value);
+        set(param, value);
         return true;
       }
     }
     for (unsigned i = 0; i < stringParam::NUM_STRING_PARAMS; i++) {
       stringParam param = static_cast<stringParam>(i);
-      std::string name = stringParamValues.find(param)->second.name();
-      std::string str1 = upperCaseStringNoUnderscore(name);
-      if (str1.compare(name) == 0) {
-        set(static_cast<stringParam>(i), tmp);
+      const std::string param_name = upperCaseStringNoUnderscore(stringParamValues.find(param)->second.name());
+      if (param_name.compare(name) == 0) {
+        set(param, tmp);
         return true;
       }
     }
