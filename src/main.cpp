@@ -628,6 +628,8 @@ int main(int argc, char** argv) {
             loadedRoundInfo.cut_type, loadedRoundInfo.obj_type, params.get(EPS) / 2.);
         restoreRoundStats(loadedRoundInfo.stats, disjInfo, cutInfoVec[round_ind]);
         savedRoundInfo = loadedRoundInfo; // so that --save_cuts with --load_cuts copies the file
+        printf("\n## Round %d: loaded %d VPCs (originally generated in %.2f s; VPC_GEN_TIME reports only the time to load). ##\n",
+            round_ind + 1, num_loaded, loadedRoundInfo.gen_time);
       } else {
         setCutInfo(cutInfoVec[round_ind], 0, NULL);
       }
@@ -975,7 +977,8 @@ int main(int argc, char** argv) {
       printf("\n## Saved %d VPCs from %d round(s) to %s. ##\n", boundInfo.num_vpc, num_rounds, cutfile.c_str());
     } else {
       error_msg(errorstring, "Unable to save cuts to %s: %s.\n", cutfile.c_str(), cut_io_error.c_str());
-      writeErrorToLog(errorstring, params.logfile);
+      writeErrorToLog(errorstring, params.logfile); // closes the logfile, so stop here
+      exit(1);
     }
   } // save cuts to file
 
