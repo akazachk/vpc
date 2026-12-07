@@ -50,6 +50,8 @@ void DisjunctiveTerm::initialize(const DisjunctiveTerm* const source) {
     changed_bound = source->changed_bound;
     changed_value = source->changed_value;
     is_feasible = source->is_feasible;
+    type = source->type;
+    name = source->name;
 #ifdef USE_COIN
     if (basis) {
       delete basis;
@@ -57,6 +59,13 @@ void DisjunctiveTerm::initialize(const DisjunctiveTerm* const source) {
     }
     if (source->basis) {
       basis = source->basis->clone();
+    }
+    if (basis_extended) {
+      delete basis_extended;
+      basis_extended = NULL;
+    }
+    if (source->basis_extended) {
+      basis_extended = source->basis_extended->clone();
     }
     ineqs = source->ineqs;
 #endif
@@ -67,6 +76,8 @@ void DisjunctiveTerm::initialize(const DisjunctiveTerm* const source) {
     changed_bound.resize(0);
     changed_value.resize(0);
     is_feasible = false;
+    type = "";
+    name = "";
 #ifdef USE_COIN
     ineqs.resize(0);
 #endif
@@ -81,6 +92,10 @@ void DisjunctiveTerm::clear() {
   if (basis) {
     delete basis;
     basis = NULL;
+  }
+  if (basis_extended) {
+    delete basis_extended;
+    basis_extended = NULL;
   }
 #endif
 } /* clear */
@@ -128,6 +143,9 @@ void Disjunction::setupAsNew() {
   this->common_ineqs.resize(0);
 #endif
   this->num_terms = 0;
+  this->num_pruned_terms = 0;
+  this->num_infeasible_terms = 0;
+  this->built_as_full_tree = false;
   for (auto& term : this->terms)
     term.clear();
   this->terms.resize(0);
@@ -142,12 +160,17 @@ void Disjunction::getSolverForTerm(
     const int term_ind,
     /// [in] original solver
     const OsiSolverInterface* const solver,
-    /// [in] whether bounds should be changed or explicit constraints should be added
+    /// [in] whether bounds should be changed or explicit constraints should be added (this also selects DisjunctiveTerm::basis or DisjunctiveTerm::basis_extended as the warm start)
     const bool shouldChangeBounds,
     /// [in] tolerance for reconstructing disjunctive term solution
     const double DIFFEPS,
     /// [in] logfile for error printing
-    FILE* logfile) const {
+    FILE* logfile,
+    /// [in] whether the term is a parameterization of the original term (e.g., on a problem with a changed right-hand side);
+    /// then \p termSolver is returned after the resolve whatever its status, and the caller checks the status and objective value
+    const bool parameterized,
+    /// [in] whether to delete \p termSolver (and set it to nullptr) when the term is not proven optimal; if false, \p termSolver is returned and the caller checks its status
+    const bool deleteInfeasibleBaseInstance) const {
   termSolver = solver->clone();
   const DisjunctiveTerm* const term = &(this->terms[term_ind]);
 
@@ -187,8 +210,9 @@ void Disjunction::getSolverForTerm(
     termSolver->applyRowCuts(1, currCut); // hopefully this works
   }
 
-  // Set the warm start
-  if (term->basis && !(termSolver->setWarmStart(term->basis))) {
+  // Set the warm start that matches how the term's constraints were applied
+  const CoinWarmStart* const termBasis = shouldChangeBounds ? term->basis : term->basis_extended;
+  if (termBasis && !(termSolver->setWarmStart(termBasis))) {
     error_msg(errorstring,
         "Disjunction %d: Warm start information not accepted for term %d/%d.\n", this->id, term_ind+1, this->num_terms);
     writeErrorToLog(errorstring, logfile);
@@ -202,10 +226,17 @@ void Disjunction::getSolverForTerm(
   termSolver->resolve();
   const bool calcAndFeasTerm = checkSolverOptimality(termSolver, true);
 
+  // A parameterized term need not have the stored objective value; the caller checks the status
+  if (parameterized) {
+    return;
+  }
+
   if (!calcAndFeasTerm) {
     printf("Disjunction %d: Term %d/%d is not proven optimal. Exiting from this term.\n", this->id, term_ind+1, this->num_terms);
-    delete termSolver;
-    termSolver = nullptr;
+    if (deleteInfeasibleBaseInstance) {
+      delete termSolver;
+      termSolver = nullptr;
+    }
     return;
   }
 
@@ -379,6 +410,9 @@ void Disjunction::initialize(const Disjunction* const source) {
     this->common_ineqs = source->common_ineqs;
 #endif
     this->num_terms = source->num_terms;
+    this->num_pruned_terms = source->num_pruned_terms;
+    this->num_infeasible_terms = source->num_infeasible_terms;
+    this->built_as_full_tree = source->built_as_full_tree;
     for (auto& term : this->terms)
       term.clear();
     this->terms = source->terms;

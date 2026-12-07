@@ -40,8 +40,11 @@ public:
   std::vector<int> changed_bound; ///< for each var in #changed_var, which bound was changed: <= 0: lower bound, 1: upper bound
   std::vector<double> changed_value; ///< new value of the variable
   bool is_feasible; ///< is this term LP-feasible?
+  std::string type; ///< optional: how the term arose in a full tree: "leaf", "pruned" (by branch-and-bound), or "complement" (of a tightened bound); empty if not set
+  std::string name; ///< optional: written-out form of the disjunctive constraints applied to this term
 #ifdef USE_COIN
-  CoinWarmStart* basis = NULL; ///< optional: saved basis for this term (to enable quick warm start)
+  CoinWarmStart* basis = NULL; ///< optional: saved basis for this term, with the term's constraints applied as changed bounds (to enable quick warm start)
+  CoinWarmStart* basis_extended = NULL; ///< optional: saved basis for this term, with the term's constraints added as rows (to enable quick warm start)
   std::vector<OsiRowCut> ineqs; ///< optional: inequalities to add aside from changed bounds
 #endif
 
@@ -74,6 +77,9 @@ public:
   /// @name Required members
   ///@{
   int num_terms; ///< number of terms in disjunction (some may be infeasible)
+  int num_pruned_terms; ///< number of terms that were pruned, explicitly ("pruned") or implicitly ("complement"); 0 unless the full tree is kept
+  int num_infeasible_terms; ///< number of terms that are infeasible; 0 unless the full tree is kept
+  bool built_as_full_tree; ///< true if #terms were built as all leaves of a full binary tree (including pruned and infeasible ones), so the disjunction can be reused on a modified problem
   std::vector<DisjunctiveTerm> terms; ///< information about disjunctive terms, including optimal bases of each feasible term when available
   ///@}
 
@@ -133,7 +139,9 @@ public:
     const OsiSolverInterface* const solver,
     const bool shouldChangeBounds,
     const double DIFFEPS,
-    FILE* logfile) const;
+    FILE* logfile,
+    const bool parameterized = false,
+    const bool deleteInfeasibleBaseInstance = true) const;
 #else
   void getSolverForTerm(const int term_ind) const;
 #endif
