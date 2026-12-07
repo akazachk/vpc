@@ -407,6 +407,25 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     // then we assume that the disjunction is already prepared)
     DisjExitReason disjstatus = DisjExitReason::UNKNOWN;
     double integer_obj = solver->getInfinity();
+
+    // The partial tree has its own time limit (PARTIAL_BB_TIMELIMIT, checked between nodes);
+    // cap it by what is left of this generator's TIMELIMIT, so that the tree counts toward TIMELIMIT.
+    // (The disjunction's TIMELIMIT, used for LPs inside the tree, is not capped: an LP stopped by a time limit
+    // there is treated as an error rather than as a reason to stop the tree.)
+    {
+      std::vector<Disjunction*> disjs_to_cap;
+      if (this->disjunction) { disjs_to_cap.push_back(this->disjunction); }
+      if (this->disjunctionSet) {
+        for (Disjunction* curr_disj : this->disjunctionSet->disjunctions) { disjs_to_cap.push_back(curr_disj); }
+      }
+      for (Disjunction* curr_disj : disjs_to_cap) {
+        VPCDisjunction* vpc_disj = dynamic_cast<VPCDisjunction*>(curr_disj);
+        if (!vpc_disj) { continue; }
+        vpc_disj->params.set(doubleParam::PARTIAL_BB_TIMELIMIT,
+            capTimeLimit(vpc_disj->params.get(doubleParam::PARTIAL_BB_TIMELIMIT)));
+      }
+    }
+
     if (mode == VPCMode::PARTIAL_BB) {
       disjstatus = this->disjunction->prepareDisjunction(solver);
       integer_obj = this->disjunction->integer_obj;
@@ -531,7 +550,10 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     OsiSolverInterface* curr_vpcsolver = (num_disj > 1) ? dynamic_cast<SolverInterface*>(vpcsolver->clone()) : vpcsolver;
 
       // Save the V-polyhedral relaxations of each optimal basis in the terms of the PRLP
+    // Building the point-ray collection is part of setting up the PRLP, so count it in PRLP_SETUP_TIME
+    timer.start_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SETUP_TIME)]);
     status = setupConstraints(curr_disj, disj_id, curr_vpcsolver, curr_prlp_data, cuts);
+    timer.end_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SETUP_TIME)]);
     if (status != CglVPC::ExitReason::SUCCESS_EXIT) {
       if (num_disj > 1 && curr_vpcsolver) { delete curr_vpcsolver; }
       break;
@@ -931,11 +953,12 @@ CglVPC::ExitReason CglVPC::initializeSolverWithRootChanges(
 
     // For debugging purposes, verify that the stored root objective matches
     if (num_added_ineqs == 0) {
-      const double newval = vpcsolver->getObjValue();
+      double newval = vpcsolver->getObjValue();
       const double savedval = !isInfinity(disj->root_obj) ? disj->root_obj : vpcsolver->getObjValue();
       const double epsilon = params.get(doubleConst::DIFFEPS);
       if (!isVal(newval, savedval, epsilon)) {
         vpcsolver->resolve();
+        newval = vpcsolver->getObjValue(); // compare the value after the retry
       }
       if (!isVal(newval, savedval, epsilon)) {
         double ratio = 1.;
@@ -1084,6 +1107,12 @@ CglVPC::ExitReason CglVPC::setupConstraints(
   // Now we handle the normal terms
   const int num_normal_terms = disj->terms.size();
   for (int tmp_ind = 0; tmp_ind < num_normal_terms; tmp_ind++) {
+    // Building the point-ray collection can take long (it is quadratic in the number of columns per term),
+    // so check the time limit before each term. Stop rather than skip the term: a PRLP missing a term's
+    // points and rays could produce cuts that are not valid for that term.
+    if (reachedTimeLimit(VPCTimeStats::TOTAL_TIME, params.get(TIMELIMIT))) {
+      return CglVPC::ExitReason::TIME_LIMIT_EXIT;
+    }
     DisjunctiveTerm* term = &(disj->terms[tmp_ind]);
     terms_added++;
     if (!term->is_feasible) {
@@ -1139,11 +1168,12 @@ CglVPC::ExitReason CglVPC::setupConstraints(
     // Check objective value against what is stored (if it is finite)
     if (term->is_feasible && !isInfinity(term->obj)) {
       // Sometimes we run into a few issues getting the ``right'' value
-      const double newval = termSolver->getObjValue();
+      double newval = termSolver->getObjValue();
       const double savedval = term->obj;
       const double epsilon = params.get(doubleConst::DIFFEPS);
       if (!isVal(newval, savedval, epsilon)) {
         termSolver->resolve();
+        newval = termSolver->getObjValue(); // compare the value after the retry
       }
       if (!isVal(newval, savedval, epsilon)) {
         double ratio = 1.;
@@ -1205,7 +1235,7 @@ CglVPC::ExitReason CglVPC::setupConstraints(
       timer.register_name(CglVPC::time_T1 + std::to_string(terms_added));
       timer.register_name(CglVPC::time_T2 + std::to_string(terms_added));
 
-      if (!reachedTimeLimit(CglVPC::time_T1 + "TOTAL", params.get(TIMELIMIT))) {
+      { // compute the PR collection for every feasible term (the time limit is checked at the start of each term)
         timer.start_timer(CglVPC::time_T1 + "TOTAL");
         timer.start_timer(CglVPC::time_T1 + std::to_string(terms_added));
 
@@ -1483,7 +1513,7 @@ CglVPC::ExitReason CglVPC::tryObjectives(
   // - the disjunctive lower and upper bounds do not coincide
   if (!LP_OPT_IS_NOT_CUT || !DLB_EQUALS_DUB) {
     prlp = new PRLP(this, disj, currDisjID, &currPRLPData);
-    setLPSolverParameters(prlp, params.get(intParam::VERBOSITY), params.get(doubleParam::PRLP_TIMELIMIT));
+    setLPSolverParameters(prlp, params.get(intParam::VERBOSITY), capTimeLimit(params.get(doubleParam::PRLP_TIMELIMIT)));
     status = prlp->setup(scale);
   //  printf("# rows: %d\t # cols: %d\n", prlp->getNumRows(), prlp->getNumCols());
   //  printf("# points: %d\t # rays: %d\n", prlp->numPoints, prlp->numRays);

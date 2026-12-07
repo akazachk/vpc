@@ -172,6 +172,11 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
     // Check points for duplicates
     isDuplicatePoint.resize(numPointsToProcess, false);
     for (int p1 = 1; p1 < numPointsToProcess; p1++) {
+      // This loop is quadratic when many rows share the same orthogonality, so check the time limit as we go
+      if ((p1 % 64 == 0) && owner->reachedTimeLimit(CglVPC::VPCTimeStats::TOTAL_TIME, owner->params.get(doubleParam::TIMELIMIT))) {
+        owner->timer.end_timer(static_cast<int>(CglVPC::VPCTimeStats::PRLP_SETUP_TIME));
+        return CglVPC::ExitReason::TIME_LIMIT_EXIT;
+      }
       const int ind1 = sortIndexPoints[p1];
       const int r1 = rowOfPoint[ind1];
       const double ortho1 = objDepthPoints[ind1];
@@ -216,6 +221,11 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
     // Check rays for duplicates
     isDuplicateRay.resize(numRaysToProcess, false);
     for (int p1 = 1; p1 < numRaysToProcess; p1++) {
+      // This loop is quadratic when many rows share the same orthogonality, so check the time limit as we go
+      if ((p1 % 64 == 0) && owner->reachedTimeLimit(CglVPC::VPCTimeStats::TOTAL_TIME, owner->params.get(doubleParam::TIMELIMIT))) {
+        owner->timer.end_timer(static_cast<int>(CglVPC::VPCTimeStats::PRLP_SETUP_TIME));
+        return CglVPC::ExitReason::TIME_LIMIT_EXIT;
+      }
       const int ind1 = sortIndexRays[p1];
       const int r1 = rowOfRay[ind1];
       const CoinShallowPackedVector vec1 = this->prlpData->constraints[r1];
@@ -355,7 +365,7 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
       / (this->getNumRows() * this->getNumCols());
   }
 
-  const double max_time = CoinMin(owner->params.get(doubleParam::TIMELIMIT), CoinMax(60., 10 * owner->params.get(doubleParam::PRLP_TIMELIMIT)));
+  const double max_time = owner->capTimeLimit(CoinMax(60., 10 * owner->params.get(doubleParam::PRLP_TIMELIMIT)));
   setLPSolverParameters(this, owner->params.get(intParam::VERBOSITY), max_time);
 #ifdef USE_CLP
   this->getModelPtr()->setMaximumIterations(static_cast<int>(std::numeric_limits<int>::max()));
@@ -367,15 +377,18 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
   // Check that the prlp is feasible for the zero objective function
   owner->timer.start_timer(CglVPC::ObjectiveTypeName[static_cast<int>(CglVPC::ObjectiveType::DUMMY_OBJ)] + "_TIME");
 
+  // Also count this solve in PRLP_SOLVE_TIME, so that a long first PRLP solve is visible in the output
+  owner->timer.start_timer(static_cast<int>(CglVPC::VPCTimeStats::PRLP_SOLVE_TIME));
   const double start = CoinCpuTime();
   this->initialSolve();
   const double end = CoinCpuTime();
+  owner->timer.end_timer(static_cast<int>(CglVPC::VPCTimeStats::PRLP_SOLVE_TIME));
 
   // Set PRLP time limit based on this initial solve, if the time is not yet set and it is not permanently set to infinity
   if (isVal(owner->params.get(doubleParam::PRLP_TIMELIMIT), -1.)) {
     owner->params.set(doubleParam::PRLP_TIMELIMIT,
         CoinMax(owner->params.get(doubleConst::MIN_PRLP_TIMELIMIT), (end - start)));
-    setTimeLimit(this, owner->params.get(doubleParam::PRLP_TIMELIMIT));
+    setTimeLimit(this, owner->capTimeLimit(owner->params.get(doubleParam::PRLP_TIMELIMIT)));
   }
 
   owner->timer.end_timer(CglVPC::ObjectiveTypeName[static_cast<int>(CglVPC::ObjectiveType::DUMMY_OBJ)] + "_TIME");
@@ -515,7 +528,7 @@ int PRLP::tryOneObjective(std::vector<int>& numTimesTightRow,
 
 int PRLP::resolvePRLP(const bool tryExtraHard) {
   this->getModelPtr()->setNumberIterations(0);
-  const double timeLimit = tryExtraHard ? owner->params.get(doubleParam::TIMELIMIT) : owner->params.get(doubleParam::PRLP_TIMELIMIT); // maybe go unlimited time this round
+  const double timeLimit = owner->capTimeLimit(tryExtraHard ? owner->params.get(doubleParam::TIMELIMIT) : owner->params.get(doubleParam::PRLP_TIMELIMIT)); // maybe go unlimited time this round (but within what is left of TIMELIMIT)
   setTimeLimit(this, timeLimit);
   this->resolve();
 
@@ -817,7 +830,7 @@ int PRLP::exitGenCut(const int num_cuts_generated, const CglVPC::ObjectiveType c
 
   // Reset timer and number iterations
   this->getModelPtr()->setNumberIterations(0);
-  setTimeLimit(this, owner->params.get(doubleParam::PRLP_TIMELIMIT));
+  setTimeLimit(this, owner->capTimeLimit(owner->params.get(doubleParam::PRLP_TIMELIMIT)));
   return return_status;
 } /* exitGenCutsFromCutSolver */
 
@@ -1429,7 +1442,7 @@ int PRLP::targetStrongAndDifferentCuts(const double beta, OsiCuts& cuts,
 #endif
   owner->timer.start_timer(PRLP_SOLVE_TIME);
   this->getModelPtr()->setNumberIterations(0);
-  setTimeLimit(this, owner->params.get(doubleParam::TIMELIMIT));
+  setTimeLimit(this, owner->capTimeLimit(owner->params.get(doubleParam::TIMELIMIT)));
   this->initialSolve();
   setSolverSolution(this, 0);
   owner->timer.end_timer(PRLP_SOLVE_TIME);
@@ -1728,10 +1741,10 @@ int PRLP::iterateDeepestCutPostGomory(OsiCuts & cuts,
   const double initSolveTime =
       owner->timer.get_time(
           CglVPC::VPCTimeStatsName[static_cast<int>(CglVPC::VPCTimeStats::INIT_SOLVE_TIME)]);
-  const double timeLimit = owner->params.get(doubleParam::PRLP_TIMELIMIT);
+  const double timeLimit = owner->capTimeLimit(owner->params.get(doubleParam::PRLP_TIMELIMIT));
 
   SolverInterface* PostGomorySolver = dynamic_cast<SolverInterface*>(origSolver->clone());
-  setLPSolverParameters(PostGomorySolver, owner->params.get(VERBOSITY), 2 * initSolveTime);
+  setLPSolverParameters(PostGomorySolver, owner->params.get(VERBOSITY), owner->capTimeLimit(2 * initSolveTime));
 
   // Add GMICs
   OsiCuts GMICs;
