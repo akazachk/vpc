@@ -728,6 +728,8 @@ struct VPCParameters {
 
   /// Set parameters by name
   /// @return True if a parameter with name \p tmpname (case-insensitive, underscores ignored) exists and \p tmp was parsed for it; false otherwise
+  /// @note A value that parses but is outside the parameter's allowed range does not return false:
+  /// Parameter::set calls check(), which prints an error and exits (e.g., set("ROUNDS", "-1"), or "nan" for TIMELIMIT).
   bool        set(std::string tmpname, const std::string tmp) {
     const std::string name = upperCaseStringNoUnderscore(tmpname);
     for (unsigned i = 0; i < intParam::NUM_INT_PARAMS; i++) {
@@ -834,12 +836,13 @@ inline void readParams(VPCParameters& params, std::string infilename) {
       try {
         std::string token;
         if (!(std::getline(iss, token, ','))) {
-          throw;
+          warning_msg(warnstring, "Could not read value for parameter %s. String is %s.\n", param_name.c_str(), line.c_str());
+          continue;
         }
         if (!params.set(param_name, token)) {
           warning_msg(warnstring,
-              "Unable to find parameter %s. Value not set.\n",
-              param_name.c_str());
+              "Unable to set parameter %s to %s. Value not set.\n",
+              param_name.c_str(), token.c_str());
           continue;
         }
       } catch (std::exception& e) {
