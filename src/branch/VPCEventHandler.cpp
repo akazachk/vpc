@@ -1432,16 +1432,11 @@ int VPCEventHandler::saveInformation() {
     }
 #endif
     // Sometimes we run into a few issues getting the "right" value
-    double ratio = tmpSolverBase->getObjValue() / stats_[node_id].obj;
-    if (ratio < 1.) {
-      ratio = 1. / ratio;
-    }
+    const double diffeps = owner->params.get(doubleConst::DIFFEPS);
+    double ratio = objectiveMismatchRatio(tmpSolverBase->getObjValue(), stats_[node_id].obj, diffeps);
     if (greaterThanVal(ratio, 1.03)) {
       tmpSolverBase->resolve();
-      ratio = tmpSolverBase->getObjValue() / stats_[node_id].obj;
-      if (ratio < 1.) {
-        ratio = 1. / ratio;
-      }
+      ratio = objectiveMismatchRatio(tmpSolverBase->getObjValue(), stats_[node_id].obj, diffeps);
     }
 
 #ifdef TRACE

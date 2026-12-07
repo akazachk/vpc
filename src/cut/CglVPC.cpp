@@ -966,8 +966,9 @@ CglVPC::ExitReason CglVPC::initializeSolverWithRootChanges(
           // nothing to do, keep ratio = 1.
           ratio = 1.;
         }
-        else if (isZero(newval, epsilon) || isZero(savedval, epsilon)) {
-          // ratio is 1 + abs(diff between values, since one of these values is zero)
+        else if (isZero(newval, epsilon) || isZero(savedval, epsilon) || ((newval < 0.) != (savedval < 0.))) {
+          // ratio is 1 + abs(diff between values), since one of these values is zero or they have opposite signs
+          // (same as objectiveMismatchRatio)
           ratio = 1. + std::abs(newval - savedval);
         }
         else {
@@ -1181,8 +1182,9 @@ CglVPC::ExitReason CglVPC::setupConstraints(
           // nothing to do, keep ratio = 1.
           ratio = 1.;
         }
-        else if (isZero(newval, epsilon) || isZero(savedval, epsilon)) {
-          // ratio is 1 + abs(diff between values, since one of these values is zero)
+        else if (isZero(newval, epsilon) || isZero(savedval, epsilon) || ((newval < 0.) != (savedval < 0.))) {
+          // ratio is 1 + abs(diff between values), since one of these values is zero or they have opposite signs
+          // (same as objectiveMismatchRatio)
           ratio = 1. + std::abs(newval - savedval);
         }
         else {
