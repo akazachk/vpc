@@ -408,24 +408,8 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     DisjExitReason disjstatus = DisjExitReason::UNKNOWN;
     double integer_obj = solver->getInfinity();
 
-    // The partial tree has its own time limit (PARTIAL_BB_TIMELIMIT, checked between nodes);
-    // cap it by what is left of this generator's TIMELIMIT, so that the tree counts toward TIMELIMIT.
-    // (The disjunction's TIMELIMIT, used for LPs inside the tree, is not capped: an LP stopped by a time limit
-    // there is treated as an error rather than as a reason to stop the tree.)
-    {
-      std::vector<Disjunction*> disjs_to_cap;
-      if (this->disjunction) { disjs_to_cap.push_back(this->disjunction); }
-      if (this->disjunctionSet) {
-        for (Disjunction* curr_disj : this->disjunctionSet->disjunctions) { disjs_to_cap.push_back(curr_disj); }
-      }
-      for (Disjunction* curr_disj : disjs_to_cap) {
-        VPCDisjunction* vpc_disj = dynamic_cast<VPCDisjunction*>(curr_disj);
-        if (!vpc_disj) { continue; }
-        vpc_disj->params.set(doubleParam::PARTIAL_BB_TIMELIMIT,
-            capTimeLimit(vpc_disj->params.get(doubleParam::PARTIAL_BB_TIMELIMIT)));
-      }
-    }
-
+    // Each partial tree caps its own time limit (PARTIAL_BB_TIMELIMIT) by what is left of TIMELIMIT
+    // when it is built (see PartialBBDisjunction::prepareDisjunction)
     if (mode == VPCMode::PARTIAL_BB) {
       disjstatus = this->disjunction->prepareDisjunction(solver);
       integer_obj = this->disjunction->integer_obj;
@@ -447,6 +431,12 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     }
 
     status = matchStatus(disjstatus);
+    if (status != CglVPC::ExitReason::SUCCESS_EXIT
+        && status != CglVPC::ExitReason::OPTIMAL_SOLUTION_FOUND_EXIT
+        && reachedTimeLimit(VPCTimeStats::TOTAL_TIME, params.get(TIMELIMIT))) {
+      // The disjunction could not be prepared (e.g., a tree stopped early, or trees in a set were not built) because the time ran out
+      status = CglVPC::ExitReason::TIME_LIMIT_EXIT;
+    }
     if (status == CglVPC::ExitReason::OPTIMAL_SOLUTION_FOUND_EXIT) {
       // TODO (ak): Currently we need to do this because the tree is thrown away in these cases; we should avoid this in the future
       if (params.get(intParam::VERBOSITY) > 0) { warning_msg(warnstr,
