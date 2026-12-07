@@ -77,6 +77,7 @@ public:
     int min_node_depth = std::numeric_limits<int>::max(); ///< depth of shallowest node in the tree
     int max_node_depth = 0; ///< depth of deepest node in the tree
     int num_fixed_vars = 0; ///< number of variables fixed at the root
+    bool unsolved_child_lp = false; ///< true if the LP of a child in the tree ended neither optimal nor proven infeasible; then the disjunction has no terms and must not be used for cuts
 
     /// @brief Constructor (calls initialize())
     PartialBBDisjunctionData() { initialize(); }
@@ -89,6 +90,7 @@ public:
       min_node_depth = std::numeric_limits<int>::max();
       max_node_depth = 0;
       num_fixed_vars = 0;
+      unsolved_child_lp = false;
     } /* initialize */
   } data; ///< Current tree data
 

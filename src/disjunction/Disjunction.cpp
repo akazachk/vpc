@@ -437,7 +437,12 @@ DisjExitReason DisjunctionSet::prepareDisjunction(const OsiSolverInterface* cons
   int disj_ind = 0;
   for (auto disj : disjunctions) {
     assert ( disj->id < 0 || disj->id == disj_ind );
-    exitReason = disj->prepareDisjunction(si);
+    const DisjExitReason currExitReason = disj->prepareDisjunction(si);
+    // A disjunction that failed for numerical reasons is skipped when generating cuts,
+    // so it sets the exit reason only if it is the first one (the reason stays if all such disjunctions fail)
+    if (currExitReason != DisjExitReason::NUMERICAL_ISSUES_EXIT || disj_ind == 0) {
+      exitReason = currExitReason;
+    }
     updateObjValue(disj, disj_ind);
     if (exitReason == DisjExitReason::OPTIMAL_SOLUTION_FOUND_EXIT) {
       break;

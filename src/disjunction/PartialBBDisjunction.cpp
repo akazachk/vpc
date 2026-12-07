@@ -84,6 +84,7 @@ void PartialBBDisjunction::setupAsNew() {
   this->data.min_node_depth = std::numeric_limits<int>::max();
   this->data.max_node_depth = 0;
   this->data.num_fixed_vars = 0;
+  this->data.unsolved_child_lp = false;
   //    this->data.stats.resize(0);
   //    this->data.pruned_stats.resize(0);
   //    this->data.node_id.resize(0);
@@ -110,8 +111,8 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
   // cap it by what is left of the cut-generation time limit (TIMELIMIT, measured from the start of generateCuts by the shared timer),
   // so that the tree counts toward TIMELIMIT. This is done for each tree as it is built, so that each tree in a set
   // only gets the time left after the previous trees, and no tree is built once the time is up.
-  // (TIMELIMIT itself, used for LPs inside the tree, is not capped: an LP stopped by a time limit
-  // there is treated as an error rather than as a reason to stop the tree.)
+  // (TIMELIMIT itself, used for LPs inside the tree, is not capped: an LP there that stops without proof,
+  // e.g., on a time limit, makes the tree unusable, so no cuts are generated from it.)
   const double partial_bb_timelimit = params.get(doubleParam::PARTIAL_BB_TIMELIMIT);
   if (timer) {
     const double elapsed = timer->get_total_time(CglVPC::VPCTimeStatsName[static_cast<int>(CglVPC::VPCTimeStats::TOTAL_TIME)]);
@@ -219,6 +220,29 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
     error_msg(errstr, "Could not get event handler.\n");
     writeErrorToLog(errstr, params.logfile);
     exit(1);
+  }
+
+  // If the LP of a child ended neither optimal nor proven infeasible (e.g., numerical trouble),
+  // the terms saved so far are incomplete, and cuts from them might not be valid for the missing terms.
+  // Discard them so that no cuts are generated from this disjunction.
+  if (eventHandler->hasUnsolvedChildLP()) {
+    warning_msg(warnstr,
+        "Giving up on getting cuts from the partial branch-and-bound tree (the LP of a child ended neither optimal nor primal infeasible).\n");
+    // Keep the root information (common_changed_*, root_obj), which does not depend on the terms
+    for (auto& term : this->terms) {
+      term.clear();
+    }
+    this->terms.resize(0);
+    this->num_terms = 0;
+    this->integer_sol.resize(0);
+    this->integer_obj = std::numeric_limits<double>::max();
+    // No disjunctive bound is known; the LP value is a valid (trivial) one
+    this->best_obj = si->getObjValue();
+    this->worst_obj = std::numeric_limits<double>::lowest();
+    this->data.unsolved_child_lp = true;
+    if (BBSolver && !cbc_model->modelOwnsSolver()) { delete BBSolver; }
+    if (cbc_model) { delete cbc_model; }
+    return DisjExitReason::NUMERICAL_ISSUES_EXIT;
   }
 
 #ifdef TRACE
