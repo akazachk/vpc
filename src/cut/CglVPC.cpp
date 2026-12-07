@@ -410,24 +410,8 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     DisjExitReason disjstatus = DisjExitReason::UNKNOWN;
     double integer_obj = solver->getInfinity();
 
-    // The partial tree has its own time limit (PARTIAL_BB_TIMELIMIT, checked between nodes);
-    // cap it by what is left of this generator's TIMELIMIT, so that the tree counts toward TIMELIMIT.
-    // (The disjunction's TIMELIMIT, used for LPs inside the tree, is not capped: an LP stopped by a time limit
-    // there is treated as an error rather than as a reason to stop the tree.)
-    {
-      std::vector<Disjunction*> disjs_to_cap;
-      if (this->disjunction) { disjs_to_cap.push_back(this->disjunction); }
-      if (this->disjunctionSet) {
-        for (Disjunction* curr_disj : this->disjunctionSet->disjunctions) { disjs_to_cap.push_back(curr_disj); }
-      }
-      for (Disjunction* curr_disj : disjs_to_cap) {
-        VPCDisjunction* vpc_disj = dynamic_cast<VPCDisjunction*>(curr_disj);
-        if (!vpc_disj) { continue; }
-        vpc_disj->params.set(doubleParam::PARTIAL_BB_TIMELIMIT,
-            capTimeLimit(vpc_disj->params.get(doubleParam::PARTIAL_BB_TIMELIMIT)));
-      }
-    }
-
+    // Each partial tree caps its own time limit (PARTIAL_BB_TIMELIMIT) by what is left of TIMELIMIT
+    // when it is built (see PartialBBDisjunction::prepareDisjunction)
     if (mode == VPCMode::PARTIAL_BB) {
       disjstatus = this->disjunction->prepareDisjunction(solver);
       integer_obj = this->disjunction->integer_obj;
@@ -439,6 +423,20 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     else if (mode == VPCMode::DISJ_SET_PBB) {
       disjstatus = this->disjunctionSet->prepareDisjunction(solver);
       integer_obj = this->disjunctionSet->integer_obj;
+
+      // Trees that were not built because the time ran out (see PartialBBDisjunction::prepareDisjunction) come last in the set;
+      // drop them, so that the trees that were built are still used and reported (as when all trees are built after the time is up)
+      if (disjstatus == DisjExitReason::NO_DISJUNCTION_EXIT
+          && reachedTimeLimit(VPCTimeStats::TOTAL_TIME, params.get(TIMELIMIT))) {
+        std::vector<Disjunction*>& disjs = this->disjunctionSet->disjunctions;
+        while (!disjs.empty() && disjs.back()->num_terms == 0) {
+          delete disjs.back();
+          disjs.pop_back();
+        }
+        if (!disjs.empty()) {
+          disjstatus = DisjExitReason::SUCCESS_EXIT;
+        }
+      }
     }
     else {
       error_msg(errorstring,
@@ -449,6 +447,12 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     }
 
     status = matchStatus(disjstatus);
+    if (status != CglVPC::ExitReason::SUCCESS_EXIT
+        && status != CglVPC::ExitReason::OPTIMAL_SOLUTION_FOUND_EXIT
+        && reachedTimeLimit(VPCTimeStats::TOTAL_TIME, params.get(TIMELIMIT))) {
+      // The disjunction could not be prepared (e.g., a tree stopped early, or trees in a set were not built) because the time ran out
+      status = CglVPC::ExitReason::TIME_LIMIT_EXIT;
+    }
     if (status == CglVPC::ExitReason::OPTIMAL_SOLUTION_FOUND_EXIT) {
       // TODO (ak): Currently we need to do this because the tree is thrown away in these cases; we should avoid this in the future
       if (params.get(intParam::VERBOSITY) > 0) { warning_msg(warnstr,
@@ -553,10 +557,11 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     OsiSolverInterface* curr_vpcsolver = (num_disj > 1) ? dynamic_cast<SolverInterface*>(vpcsolver->clone()) : vpcsolver;
 
       // Save the V-polyhedral relaxations of each optimal basis in the terms of the PRLP
-    // Building the point-ray collection is part of setting up the PRLP, so count it in PRLP_SETUP_TIME
-    timer.start_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SETUP_TIME)]);
+    // Count building the point-ray collection in DISJ_SETUP_TIME (otherwise unused), so that it is visible in the output
+    // while PRLP_SETUP_TIME stays comparable with earlier results
+    timer.start_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::DISJ_SETUP_TIME)]);
     const CglVPC::ExitReason setup_status = setupConstraints(curr_disj, disj_id, curr_vpcsolver, curr_prlp_data, cuts);
-    timer.end_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SETUP_TIME)]);
+    timer.end_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::DISJ_SETUP_TIME)]);
     if (setup_status == CglVPC::ExitReason::PRLP_NUMERICAL_ISSUES_EXIT && num_disj > 1) {
       // A term LP of this disjunction could not be solved: generate no cuts from it, but go on with the others.
       // The exit reason records this only if no earlier disjunction got to cut generation
@@ -1077,7 +1082,8 @@ static CglVPC::ExitReason stopOnUnsolvedTerm(const OsiSolverInterface* const ter
     const char* const when, const int term_ind, const int num_terms) {
   disj->best_obj = vpcsolver->getObjValue();
   disj->worst_obj = std::numeric_limits<double>::lowest();
-  if (termSolver->isIterationLimitReached() && hitTimeLimit(termSolver)) {
+  // isIterationLimitReached() is false for a stop on time (Clp secondary status 9), so check the time limit separately
+  if (termSolver->isIterationLimitReached() || hitTimeLimit(termSolver)) {
     warning_msg(warnstring,
         "CglVPC::setupConstraints: LP of term %d/%d stopped on a time or iteration limit%s. Stopping cut generation.\n",
         term_ind + 1, num_terms, when);
@@ -1775,7 +1781,10 @@ bool CglVPC::reachedFailureLimit(
   } else if (num_cuts < FEW_CUTS && num_obj_tried >= NO_CUTS_OBJ_LIMIT) {
     reached_limit = true;
   }
-  const double time = timer.get_total_time(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SOLVE_TIME)]);
+  // Average over the objectives tried, so leave out the first PRLP solve (with the dummy objective, in PRLP::setup),
+  // which is counted in PRLP_SOLVE_TIME for reporting only
+  const double time = timer.get_total_time(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SOLVE_TIME)])
+      - timer.get_total_time(ObjectiveTypeName[static_cast<int>(ObjectiveType::DUMMY_OBJ)] + "_TIME");
   if (!reached_limit && num_obj_tried >= MANY_OBJ && time > 10.
       && time / num_obj_tried >= params.get(PRLP_TIMELIMIT)) { // checks if average PRLP solve time is too high
     reached_limit = true;
