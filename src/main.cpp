@@ -977,7 +977,7 @@ int main(int argc, char** argv) {
       printf("\n## Saved %d VPCs from %d round(s) to %s. ##\n", boundInfo.num_vpc, num_rounds, cutfile.c_str());
     } else {
       error_msg(errorstring, "Unable to save cuts to %s: %s.\n", cutfile.c_str(), cut_io_error.c_str());
-      writeErrorToLog(errorstring, params.logfile); // closes the logfile, so stop here
+      writeErrorToLog(errorstring, params.logfile);
       exit(1);
     }
   } // save cuts to file
@@ -1166,15 +1166,15 @@ int startUp(int argc, char** argv) {
   }
   // Read cuts now (if --load_cuts), so that the number of disjunctive terms from the file
   // is used for output file names and is what gets printed with the parameters (overriding -d)
+  // A failure is reported below, after the log header and the instance/parameter values
+  std::string cut_load_error = ""; // nonempty if loading failed
   if (!params.load_cuts_file.empty()) {
     const std::string cutfile = params.load_cuts_file;
     std::string cut_io_error;
     if (!readCutsFromFile(cutfile, loadedCutFileInfo, loadedCuts, cut_io_error)) {
       error_msg(errorstring, "Unable to load cuts from %s: %s.\n", cutfile.c_str(), cut_io_error.c_str());
-      writeErrorToLog(errorstring, params.logfile);
-      return EXIT_FAILURE;
-    }
-    if (!loadedCutFileInfo.rounds.empty()) {
+      cut_load_error = errorstring;
+    } else if (!loadedCutFileInfo.rounds.empty()) {
       params.set(intParam::DISJ_TERMS, loadedCutFileInfo.rounds[0].num_disj_terms);
     }
   }
@@ -1192,6 +1192,11 @@ int startUp(int argc, char** argv) {
       printParams(params, params.logfile, 8); // only values
     }
     fflush(params.logfile);
+  }
+
+  if (!cut_load_error.empty()) {
+    writeErrorToLog(cut_load_error, params.logfile);
+    return EXIT_FAILURE;
   }
 
   return status;
