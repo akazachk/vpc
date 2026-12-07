@@ -95,7 +95,7 @@ enum intParam {
   /// \li  use_best_bound = 8192,
   /// \li  strong_branching_on = 16384
   BB_STRATEGY, 
-  BB_MODE, ///< 111: each bit represents whether to branch with gmics, vpcs, and no cuts (from largest to smallest bit)
+  BB_MODE, ///< 11: each digit says whether to branch with vpcs and with no cuts (tens and ones); branching with gmics (hundreds digit) is not supported
   NUM_INT_PARAMS ///< number of integer params
 }; /* intParam */
 /// Double-valued parameters
@@ -498,10 +498,10 @@ struct VPCParameters {
   /// @brief int parameter values
   /// unordered_map gets printed in reverse order; advantage over map is constant access time on average
   std::unordered_map<intParam, IntParameter, EnumClassHash> intParamValues {
-    /// BB_MODE: 010 = branch with vpcs only
+    /// BB_MODE: 010 = branch with vpcs only (hundreds digit, branching with gmics, is not supported)
     {intParam::BB_MODE,
         IntParameter(intParam::BB_MODE, "BB_MODE",
-            10, 0, 111)},
+            10, {0, 1, 10, 11})},
     /// BB_STRATEGY: see BBHelper.hpp; 536 = 000001000011000 => gurobi: 8, user_cuts: 16, presolve_off: 512
     ///previously default was 10776 = 010101000011000 => gurobi: 8, user_cuts: 16, presolve_off: 512, heuristics_off: 2048, use_best_bound: 8192
     {intParam::BB_STRATEGY,

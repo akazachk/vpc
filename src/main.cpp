@@ -1395,6 +1395,10 @@ int processArgs(int argc, char** argv) {
                     error_msg(errorstring, "Error reading %s. Given value: %s.\n", params.name(param).c_str(), optarg);
                     exit(1);
                   }
+                  if (val >= 100) {
+                    error_msg(errorstring, "Branch-and-bound with GMICs (hundreds digit of --bb_mode) is not supported. Given value: %s. Use 0, 1, 10, or 11.\n", optarg);
+                    exit(1);
+                  }
                   params.set(param, val);
                   break;
                 }
@@ -2003,7 +2007,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "--bb_heuristics=0/1\n";
                 helpstring += "--bb_presolve=0/1\n";
                 helpstring += "--bb_strong_branching=0/1\n";
-                helpstring += "--bb_mode={0,1,10,11,100,...,111}\n\tWhich branch-and-bound experiments to run (ones = no cuts, tens = vpcs, hundreds = gmics).\n";
+                helpstring += "--bb_mode={0,1,10,11}\n\tWhich branch-and-bound experiments to run (ones = no cuts, tens = vpcs). Branching with GMICs (hundreds digit) is not supported.\n";
                 helpstring += "--bb_timelimit=num seconds\n\tNumber of seconds allotted to the solver to run branch-and-bound tests.\n";
                 helpstring += "\n# Other options #\n";
                 helpstring += "--max_num_hot_start_viol=num viols\n\tMaximum number of violations to allow before hot start is disabled and use solver resolve instead.\n";
