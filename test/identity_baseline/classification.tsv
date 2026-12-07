@@ -1,0 +1,23 @@
+pair	instance	depth	status	runs	distinct_cut_files	cut_sha256	varying_log_columns	exit_reason	errors
+bm23_d8	bm23	8	stable	10	1	9bb23baedbc183df4e61689dfb52cd6630da64b6e2bf616147a807151332585b	0	CUT_LIMIT	
+bm23_d32	bm23	32	stable	10	1	91e138412d353dfcc3174463cf36111a3297efa0a1e9644d071f03a822885602	0	CUT_LIMIT	
+egout_d8	egout	8	stable	10	1	85ba5d48767aed24ab98d2baac00db2662672644cf67074f9bcdfee6c63ea4df	0	SUCCESS	
+egout_d32	egout	32	stable	10	1	5503e6a36412adf19fb30d1de6bb02b9ae286f86a058f0add84ec2b899c76889	0	SUCCESS	
+misc03_d8	misc03	8	stable	10	1	318727bfb431210ec20a5511ccacfc8a03e8ac5da555b7518e1c157e5c02c80a	0	CUT_LIMIT	
+misc03_d32	misc03	32	stable	10	1	ca8eba22da095085fd561ebad2c5d67df291daaf7caab74cd5dfa281ac4ab464	0	CUT_LIMIT	
+p0201_d8	p0201	8	unstable	10	2		8	CUT_LIMIT	
+p0201_d32	p0201	32	unstable	10	2		8	CUT_LIMIT	
+stein27_d8	stein27	8	stable	10	1	7de1d1ab2968c5574fce3322a1cee6e967c49122c4401857fd3841534011c6d0	0	SUCCESS	
+stein27_d32	stein27	32	stable	10	1	6aa26d56a917d6bbeb07af29a68ca42886c327ba8680bb57b0d870b3995bfb91	0	SUCCESS	
+mod008_d8	mod008	8	stable	10	1	555506367fedb912dac319ac3bc88f50ef0fc112cc2298bc28991d82224f35a9	0	SUCCESS	
+mod008_d32	mod008	32	stable	10	1	9773107907ddc70c123ce09bc3276641dcf0b53f1d81b1b6233d58ea67f7ad43	0	SUCCESS	
+lseu_d8	lseu	8	stable	10	1	92903228dcc0a33b3814faf17486117e83f153da92e801f5ed3c3a11b1dbe4d5	0	SUCCESS	
+lseu_d32	lseu	32	stable	10	1	ab7cfafc4b81b582021e82fd5dbc5401292059285d1b97b599c17a47c5862757	0	SUCCESS	
+p0282_d8	p0282	8	stable	10	1	67e4bcbae158a92f6e15b9090c7ae6629be0ed7751e0e17bee407de3c616e366	0	SUCCESS	
+p0282_d32	p0282	32	stable	10	1	3ff61ede063fff4adc1d89dee3b7bd1f6bd2a63a7b9fffd8233067f6c8e14324	0	CUT_LIMIT	
+p0033_d2	p0033	2	stable	10	1	9bcf24caec81f313ec72c913f0f15477af0e708ff90e0f01d2a9b50be768ad24	0	CUT_LIMIT	
+p0033_d8	p0033	8	stable	10	1	0a256f031a9a8fa9b1bcfcdbb1401262a407f1c7c80e397a04e9ff4e7861f597	0	SUCCESS	
+p0033_d32	p0033	32	stable	10	1	53ea1fe4fd3ba721aa1d2b5bfde540bb6fee512c74049268e671e7b50c8cb2b7	0	SUCCESS	
+dcmulti_d2	dcmulti	2	unstable	10	2		7	SUCCESS	
+dcmulti_d8	dcmulti	8	unstable	10	2		9	SUCCESS	
+dcmulti_d32	dcmulti	32	unstable	10	2		14	SUCCESS	
