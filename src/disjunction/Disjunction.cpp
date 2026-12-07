@@ -216,10 +216,7 @@ void Disjunction::getSolverForTerm(
       termSolver->resolve();
     }
     if (!isVal(termSolver->getObjValue(), term->obj, DIFFEPS)) {
-      double ratio = termSolver->getObjValue() / term->obj;
-      if (ratio < 1.) {
-        ratio = 1. / ratio;
-      }
+      const double ratio = objectiveMismatchRatio(termSolver->getObjValue(), term->obj, DIFFEPS);
       // Allow it to be up to 3% off without causing an error
       if (greaterThanVal(ratio, 1.03)) {
         error_msg(errorstring,
