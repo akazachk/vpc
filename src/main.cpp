@@ -582,11 +582,17 @@ int main(int argc, char** argv) {
     if (LOAD_THIS_ROUND) {
       params.set(intParam::DISJ_TERMS, loadedCutFileInfo.rounds[round_ind].num_disj_terms);
     }
-    const bool SHOULD_GENERATE_VPCS = LOAD_CUTS || (params.get(intParam::DISJ_TERMS) != 0 || disjOptions.size() > 0);
+    // When loading, DISJ_TERMS was just set from the file, so this is decided as when the cuts were saved
+    // (a GMIC-only round, saved with DISJ_TERMS = 0, stays GMIC-only)
+    const bool SHOULD_GENERATE_VPCS = (params.get(intParam::DISJ_TERMS) != 0 || disjOptions.size() > 0)
+        || (LOAD_THIS_ROUND && loadedCuts[round_ind].sizeCuts() > 0);
     const bool USE_CUSTOM = (params.get(intParam::MODE) == static_cast<int>(VPCParametersNamespace::VPCMode::CUSTOM));
 
     CutFileRoundInfo& savedRoundInfo = savedCutFileInfo.rounds[round_ind];
-    if (LOAD_CUTS) {
+    if (LOAD_THIS_ROUND) {
+      savedRoundInfo = loadedCutFileInfo.rounds[round_ind]; // so that --save_cuts with --load_cuts copies the file
+    }
+    if (LOAD_CUTS && SHOULD_GENERATE_VPCS) {
       // Use cuts from file instead of generating them; VPC_GEN_TIME is the time to copy them in
       const double vpc_start_time = timer.get_total_time(OverallTimeStats::VPC_GEN_TIME);
       timer.start_timer(OverallTimeStats::VPC_GEN_TIME);
@@ -627,7 +633,6 @@ int main(int argc, char** argv) {
         updateCutInfoFromLoadedCuts(cutInfoVec[round_ind], &vpcs_by_round[round_ind],
             loadedRoundInfo.cut_type, loadedRoundInfo.obj_type, params.get(EPS) / 2.);
         restoreRoundStats(loadedRoundInfo.stats, disjInfo, cutInfoVec[round_ind]);
-        savedRoundInfo = loadedRoundInfo; // so that --save_cuts with --load_cuts copies the file
         printf("\n## Round %d: loaded %d VPCs (originally generated in %.2f s; VPC_GEN_TIME reports only the time to load). ##\n",
             round_ind + 1, num_loaded, loadedRoundInfo.gen_time);
       } else {
