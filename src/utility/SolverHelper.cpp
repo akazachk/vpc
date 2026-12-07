@@ -396,6 +396,8 @@ bool checkSolverOptimality(OsiSolverInterface* const solver,
 
     // Whether the current solution needs cleaning (cleanup(1) or cleanup(2)) before it can be trusted
     auto needsCleaning = [&]() {
+      // (only a solution reported optimal is cleaned; a proven infeasible or unbounded status is kept)
+      if (!clpsolver->isProvenOptimal()) { return false; }
       const int status = clpsolver->getModelPtr()->secondaryStatus();
       return status == 2 || status == 3 || status == 4 || status == 9
           || !isZero(clpsolver->getModelPtr()->sumPrimalInfeasibilities())
