@@ -1327,20 +1327,22 @@ void VPCEventHandler::clearInformation() {
  */
 bool VPCEventHandler::stopOnParentLPLimit(const SolverInterface* const solver, const int tmp_ind, const int node_id) {
   bool stoppedOnLimit = solver->isIterationLimitReached();
+  bool stoppedOnTime = false;
 #ifdef USE_CLP
   // For Clp, isIterationLimitReached() is false for a stop on time (status 3, secondary status 9), so check the status itself
   const OsiClpSolverInterface* const clpsolver = dynamic_cast<const OsiClpSolverInterface*>(solver);
   if (clpsolver && clpsolver->getModelPtr()->status() == 3) {
     stoppedOnLimit = true;
+    stoppedOnTime = (clpsolver->getModelPtr()->secondaryStatus() == 9);
   }
 #endif
   if (!stoppedOnLimit) {
     return false;
   }
   warning_msg(warnstring,
-      "LP of parent node %d/%d (node id %d) stopped on a time or iteration limit when re-solved. "
+      "LP of parent node %d/%d (node id %d) stopped on %s limit when re-solved. "
       "No cuts will be generated from this partial branch-and-bound tree.\n",
-      tmp_ind + 1, this->numNodesOnTree_, node_id);
+      tmp_ind + 1, this->numNodesOnTree_, node_id, stoppedOnTime ? "the time" : "an iteration");
   this->unsolvedChildLP_ = true;
   return true;
 } /* stopOnParentLPLimit */
