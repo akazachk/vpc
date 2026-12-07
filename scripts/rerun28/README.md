@@ -102,13 +102,21 @@ Not built against Gurobi 14 here, so `run_test.sh` is the first real check.
 
 ## Code version
 
-The screen ran vpc `#b1d6e0d` (2024-01-20). This branch is `main` plus three bug-fix branches
-(`claude/fix-cbc-permutation`, `claude/reject-gmic-bb-mode`, `claude/enforce-cut-gen-timelimit`), which is
-64 commits newer and includes changes to the partial tree and cut generation (for example `8d55559`, which
-re-solves parent nodes with `initialSolve`). So the rerun tests each pair under the current code; its cuts
-need not match the screen's. Of the merged fixes, only the cut-generation time limit can change these runs:
-neos-1330346 d8 spent 3641 s generating cuts in the screen and will now stop at 3600 s, possibly with fewer
-than its 5 cuts. The Cbc and `--bb_mode` fixes do not touch the Gurobi path used here.
+The screen ran vpc `#b1d6e0d` (2024-01-20). This branch is newer `main` plus bug fixes, so the rerun tests
+each pair under the current code and its cuts need not match the screen's. It includes changes to the partial
+tree and cut generation (for example `8d55559`, which re-solves parent nodes with `initialSolve`).
+
+Fixes merged here that can change the cuts in these runs:
+- Cut-generation time limit (#53, `claude/enforce-cut-gen-timelimit`): neos-1330346 d8 spent 3641 s generating
+  cuts in the screen and will now stop at 3600 s, possibly with fewer than its 5 cuts.
+- Partial tree (#55, `79ba213`): provisional prune-by-integrality is reconciled with Cbc's decision, and Cbc's
+  incumbent is kept, so leaves and their bounds can change.
+- Partial tree (#56, `2c445f5`): Cbc's earlier default gap tolerances are restored, so the partial tree proves
+  optimality instead of stopping at a 1e-4 relative gap.
+- CglVPC retry check (#59, `77c9e66`): a successful re-solve no longer aborts cut generation.
+
+Fixes that do not touch the Gurobi path used here: Cbc permutation in B&B tests (#47-#51), `--bb_mode` (#52),
+temporary MPS copies (#60, `55cc845`).
 
 Two more fixes to `src/test/GurobiHelper.cpp` were made on this branch for the rerun (not yet on `main`):
 - Cuts are added at the first root callback whose node relaxation is optimal. Before, they were added only
