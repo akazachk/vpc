@@ -167,6 +167,10 @@ public:
   inline bool isIntegerSolutionFound() const {
     return !savedSolution_.empty();
   }
+  /// @brief Whether the LP of a child node ended neither optimal nor proven infeasible while saving the terms
+  inline bool hasUnsolvedChildLP() const {
+    return unsolvedChildLP_;
+  }
   //@}
 
 protected:
@@ -201,6 +205,7 @@ protected:
   PruneNodeOption pruneNode_ = PruneNodeOption::NO; ///< reason a node is pruned
   bool reachedEnd_ = false; ///< are we done?
   bool foundSolution_ = false; ///< was an integer-feasible solution found?
+  bool unsolvedChildLP_ = false; ///< did the LP of a child end neither optimal nor proven infeasible? (then the saved terms must not be used)
   ///@}
 
   ///@{

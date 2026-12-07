@@ -482,6 +482,11 @@ VPCEventHandler::event(CbcEvent whichEvent) {
         (this->owner->params.get(intParam::PARTIAL_BB_KEEP_PRUNED_NODES) == 0) ?
         saveInformation() :
         saveInformationFromStats();
+      if (unsolvedChildLP_) {
+        // The saved terms are incomplete; stop, and PartialBBDisjunction::prepareDisjunction discards them
+        reachedEnd_ = true;
+        return CbcEventHandler::CbcAction::stop;
+      }
       if (status == 0) {
 #ifdef TRACE
       printf(
@@ -1097,6 +1102,7 @@ void VPCEventHandler::initialize(const VPCEventHandler* const source) {
     this->pruneNode_ = source->pruneNode_;
     this->reachedEnd_ = source->reachedEnd_;
     this->foundSolution_ = source->foundSolution_;
+    this->unsolvedChildLP_ = source->unsolvedChildLP_;
   } else {
     this->owner = NULL;
     this->maxNumLeafNodes_ = 0;
@@ -1122,6 +1128,7 @@ void VPCEventHandler::initialize(const VPCEventHandler* const source) {
     this->pruneNode_ = PruneNodeOption::NO;
     this->reachedEnd_ = false;
     this->foundSolution_ = false;
+    this->unsolvedChildLP_ = false;
   }
 } /* initialize */
 
@@ -1203,13 +1210,16 @@ bool VPCEventHandler::setupDisjunctiveTerm(
   }
   const bool isFeasible = tmpSolver != NULL && checkSolverOptimality(tmpSolver, true);
   if (tmpSolver != NULL && !isFeasible && !tmpSolver->isProvenPrimalInfeasible()) {
-    // Treating this child as infeasible would drop it from the disjunction, and the cuts might not be valid for it
-    // (as for a split side in SplitDisjunction)
-    error_msg(errorstring,
-        "LP of the child of node %d with branching variable %d, branching way %d, and branching value %f is neither optimal nor primal infeasible.\n",
+    // Treating this child as infeasible would drop it from the disjunction, and the cuts might not be valid for it.
+    // Flag it instead: the caller stops saving terms, and PartialBBDisjunction::prepareDisjunction
+    // discards the disjunction, so no cuts are generated from it.
+    warning_msg(warnstring,
+        "LP of the child of node %d with branching variable %d, branching way %d, and branching value %f is neither optimal nor primal infeasible. "
+        "No cuts will be generated from this partial branch-and-bound tree.\n",
         orig_node_id, branching_variable, branching_way, branching_value);
-    writeErrorToLog(errorstring, owner->params.logfile);
-    exit(1);
+    this->unsolvedChildLP_ = true;
+    delete tmpSolver;
+    return false;
   }
 
   if (isFeasible || this->keepPrunedNodes_) {
@@ -1497,6 +1507,11 @@ int VPCEventHandler::saveInformation() {
     hasFeasibleChild = setupDisjunctiveTerm(orig_node_id,
         branching_variable, branching_way, branching_value, parent_num_changed_bounds,
         parentTermIndices, parentTermCoeff, parentTermRHS, tmpSolverBase);
+    if (this->unsolvedChildLP_) {
+      delete tmpSolverBase;
+      delete parent_basis;
+      break;
+    }
 
     // Check if we exit early
     if (!hitTimeLimit && !hitHardNodeLimit 
@@ -1517,6 +1532,11 @@ int VPCEventHandler::saveInformation() {
               parentTermIndices, parentTermCoeff, parentTermRHS, tmpSolverBase);
       hasFeasibleChild = hasFeasibleChild || childIsFeasible;
     } // end second branch computation
+    if (this->unsolvedChildLP_) {
+      delete tmpSolverBase;
+      delete parent_basis;
+      break;
+    }
 
     if (hasFeasibleChild) {
       if (stats_[node_id].depth + 1 < owner->data.min_node_depth) {
@@ -1544,6 +1564,11 @@ int VPCEventHandler::saveInformation() {
   //  // Then, set up the disjunctive term
   //  const int node_id = pruned_stats_[i].id;
   //}
+
+  if (this->unsolvedChildLP_) {
+    // The terms saved so far are incomplete; event() stops the tree and PartialBBDisjunction::prepareDisjunction discards them
+    return 1;
+  }
 
   // If number of real (feasible) terms is too few, we should keep going, unless we have been branching for too long
   if (status == 0 && !hitTimeLimit && !hitHardNodeLimit && this->owner->num_terms <= 0.5 * maxNumLeafNodes_) {
@@ -1665,6 +1690,9 @@ int VPCEventHandler::saveInformationFromStats() {
       setupDisjunctiveTerm(orig_node_id,
           branching_variable, branching_way, branching_value, parent_num_changed_bounds,
           parentTermIndices, parentTermCoeff, parentTermRHS, tmpSolverBase);
+      if (this->unsolvedChildLP_) {
+        break;
+      }
     } // loop over branching ways
 
     // setupDisjunctiveTerm works on its own copy of tmpSolverBase
@@ -1673,7 +1701,19 @@ int VPCEventHandler::saveInformationFromStats() {
       delete parent_basis;
       parent_basis = NULL;
     }
+    if (this->unsolvedChildLP_) {
+      break;
+    }
   } // loop over active nodes
+
+  if (this->unsolvedChildLP_) {
+    // The terms saved so far are incomplete; event() stops the tree and PartialBBDisjunction::prepareDisjunction discards them
+    if (original_basis != NULL) {
+      delete original_basis;
+      original_basis = NULL;
+    }
+    return 1;
+  }
 
   // Add the pruned nodes
   // For each pruned node, to get the changes to arrive at the node, 
