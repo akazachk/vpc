@@ -661,6 +661,17 @@ struct VPCParameters {
   }; /* doubleConstValues */
 
   ///@{
+  /// @name Cut files (--save_cuts / --load_cuts; see CutIO.hpp)
+  /// Kept outside #stringParamValues so that, like #logfile, they are not printed with the parameters
+  /// (adding them there would add columns to every log file)
+
+  /// @brief File to which generated VPCs are written (empty = do not save)
+  std::string save_cuts_file = "";
+  /// @brief File from which VPCs are read instead of generated (empty = generate)
+  std::string load_cuts_file = "";
+  ///@}
+
+  ///@{
   /// @name Constructors
 
   /// @brief Default constructor
@@ -674,6 +685,8 @@ struct VPCParameters {
     this->stringParamValues = source.stringParamValues;
     this->intConstValues = source.intConstValues;
     this->doubleConstValues = source.doubleConstValues;
+    this->save_cuts_file = source.save_cuts_file;
+    this->load_cuts_file = source.load_cuts_file;
   } /* copy constructor */
   ///@}
 
