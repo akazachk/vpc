@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cctype>
+#include <limits>
 
 #include <zlib.h>
 
@@ -253,14 +254,20 @@ bool readCutsFromFile(const std::string& filename, CutFileInfo& info,
     error_msg = "bad header in \"" + filename + "\": negative NUM_COLS or NUM_ROUNDS";
     return false;
   }
+  if (num_cols > std::numeric_limits<int>::max() || num_rounds > std::numeric_limits<int>::max()) {
+    error_msg = "bad header in \"" + filename + "\": NUM_COLS or NUM_ROUNDS too large";
+    return false;
+  }
   info.num_cols = static_cast<int>(num_cols);
-  info.rounds.resize(num_rounds);
-  cuts_by_round.resize(num_rounds);
+  // Counts read from the file are not trusted for allocation (a corrupt count could exhaust memory):
+  // containers grow as records are read, and a short file fails with a parse error
 
   std::vector<int> ind;
   std::vector<double> val;
   for (long round_ind = 0; round_ind < num_rounds; round_ind++) {
-    CutFileRoundInfo& round = info.rounds[round_ind];
+    info.rounds.emplace_back();
+    cuts_by_round.emplace_back();
+    CutFileRoundInfo& round = info.rounds.back();
     long file_round_ind = -1, num_cuts = 0, disj_terms = 0, num_disj = 0, num_changed = 0;
     if (!tk.readKeyInt("ROUND", file_round_ind, err)
         || !tk.readKeyInt("NUM_CUTS", num_cuts, err)
@@ -281,13 +288,14 @@ bool readCutsFromFile(const std::string& filename, CutFileInfo& info,
       error_msg = "bad record for round " + std::to_string(round_ind) + " in \"" + filename + "\": " + err;
       return false;
     }
-    round.stats.resize(num_stats);
     for (long stat_ind = 0; stat_ind < num_stats; stat_ind++) {
-      if (!tk.readString(round.stats[stat_ind].first, "statistic name", err)
-          || !tk.readDouble(round.stats[stat_ind].second, "statistic value", err)) {
+      std::pair<std::string, double> stat;
+      if (!tk.readString(stat.first, "statistic name", err)
+          || !tk.readDouble(stat.second, "statistic value", err)) {
         error_msg = "bad record for round " + std::to_string(round_ind) + " in \"" + filename + "\": " + err;
         return false;
       }
+      round.stats.push_back(stat);
     }
     if (file_round_ind != round_ind || num_cuts < 0) {
       error_msg = "bad record for round " + std::to_string(round_ind) + " in \"" + filename
@@ -297,16 +305,16 @@ bool readCutsFromFile(const std::string& filename, CutFileInfo& info,
     round.num_disj_terms = static_cast<int>(disj_terms);
     round.num_disj = static_cast<int>(num_disj);
     round.num_root_bounds_changed = static_cast<int>(num_changed);
-    round.cut_type.resize(num_cuts);
-    round.obj_type.resize(num_cuts);
 
     for (long cut_ind = 0; cut_ind < num_cuts; cut_ind++) {
       const std::string where = "cut " + std::to_string(cut_ind) + " of round " + std::to_string(round_ind);
       double lb = 0., ub = 0.;
       long nnz = 0;
+      round.cut_type.emplace_back();
+      round.obj_type.emplace_back();
       if (!tk.expect("CUT", err)
-          || !tk.readString(round.cut_type[cut_ind], "cut type", err)
-          || !tk.readString(round.obj_type[cut_ind], "objective type", err)
+          || !tk.readString(round.cut_type.back(), "cut type", err)
+          || !tk.readString(round.obj_type.back(), "objective type", err)
           || !tk.readDouble(lb, "lb", err)
           || !tk.readDouble(ub, "ub", err)
           || !tk.readInt(nnz, "number of nonzeros", err)) {
@@ -317,11 +325,12 @@ bool readCutsFromFile(const std::string& filename, CutFileInfo& info,
         error_msg = "bad " + where + " in \"" + filename + "\": " + std::to_string(nnz) + " nonzeros";
         return false;
       }
-      ind.resize(nnz);
-      val.resize(nnz);
+      ind.clear();
+      val.clear();
       for (long el = 0; el < nnz; el++) {
         long col = -1;
-        if (!tk.readInt(col, "column index", err) || !tk.readDouble(val[el], "coefficient", err)) {
+        double coeff = 0.;
+        if (!tk.readInt(col, "column index", err) || !tk.readDouble(coeff, "coefficient", err)) {
           error_msg = "bad " + where + " in \"" + filename + "\": " + err;
           return false;
         }
@@ -330,13 +339,14 @@ bool readCutsFromFile(const std::string& filename, CutFileInfo& info,
             + " outside [0, " + std::to_string(num_cols) + ")";
           return false;
         }
-        ind[el] = static_cast<int>(col);
+        ind.push_back(static_cast<int>(col));
+        val.push_back(coeff);
       }
       OsiRowCut cut;
       cut.setRow(static_cast<int>(nnz), ind.data(), val.data(), false);
       cut.setLb(lb);
       cut.setUb(ub);
-      cuts_by_round[round_ind].insert(cut);
+      cuts_by_round.back().insert(cut);
     }
   }
   if (!tk.expect("END", err)) {

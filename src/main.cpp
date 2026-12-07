@@ -18,6 +18,7 @@
 #include <memory> // for smart pointers
 
 // For option handling
+#include <exception> // std::exception
 #include <getopt.h> // getopt, getopt_long, no_argument = 0, required_argument = 1, optional_argument = 2
 
 // COIN-OR
@@ -1178,7 +1179,13 @@ int startUp(int argc, char** argv) {
   if (!params.load_cuts_file.empty()) {
     const std::string cutfile = params.load_cuts_file;
     std::string cut_io_error;
-    if (!readCutsFromFile(cutfile, loadedCutFileInfo, loadedCuts, cut_io_error)) {
+    bool loaded = false;
+    try {
+      loaded = readCutsFromFile(cutfile, loadedCutFileInfo, loadedCuts, cut_io_error);
+    } catch (const std::exception& e) { // e.g., out of memory
+      cut_io_error = e.what();
+    }
+    if (!loaded) {
       error_msg(errorstring, "Unable to load cuts from %s: %s.\n", cutfile.c_str(), cut_io_error.c_str());
       cut_load_error = errorstring;
     } else if (!loadedCutFileInfo.rounds.empty()) {
