@@ -385,8 +385,21 @@ bool checkSolverOptimality(OsiSolverInterface* const solver,
       resolve_count++;
     }
 
+    // Whether the current solution needs cleaning (cleanup(1) or cleanup(2)) before it can be trusted
+    auto needsCleaning = [&]() {
+      const int status = clpsolver->getModelPtr()->secondaryStatus();
+      return status == 2 || status == 3 || status == 4 || status == 9
+          || !isZero(clpsolver->getModelPtr()->sumPrimalInfeasibilities())
+          || !isZero(clpsolver->getModelPtr()->sumDualInfeasibilities());
+    };
+
     // First clean
-    if (resolve_count < maxNumResolves && hasTimeLeft()) {
+    if (resolve_count < maxNumResolves) {
+      // Out of time: do not trust a solution that would need cleaning, since a cut built from it may be invalid
+      // (with a time limit, cleaning gets what is left of it; without one, the solver's own limit is kept, as before)
+      if (hasTimeLimit && needsCleaning() && !setResolveTimeLimit()) {
+        return false;
+      }
       int status = clpsolver->getModelPtr()->secondaryStatus();
       bool is_cleaned = false;
       if (status == 2 || !isZero(clpsolver->getModelPtr()->sumPrimalInfeasibilities())) {
@@ -448,8 +461,9 @@ bool checkSolverOptimality(OsiSolverInterface* const solver,
       // Clean once more if needed and possible
       status = clpsolver->getModelPtr()->secondaryStatus();
       is_cleaned = false;
-      if (!hasTimeLeft()) {
-        // out of time; no more cleaning
+      if (hasTimeLimit && needsCleaning() && !setResolveTimeLimit()) {
+        // out of time, and the solution would need cleaning before it can be trusted
+        return false;
       } else if (status == 2
           || !isZero(clpsolver->getModelPtr()->sumPrimalInfeasibilities())) {
         clpsolver->getModelPtr()->cleanup(1);

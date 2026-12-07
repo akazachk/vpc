@@ -421,6 +421,20 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
     else if (mode == VPCMode::DISJ_SET_PBB) {
       disjstatus = this->disjunctionSet->prepareDisjunction(solver);
       integer_obj = this->disjunctionSet->integer_obj;
+
+      // Trees that were not built because the time ran out (see PartialBBDisjunction::prepareDisjunction) come last in the set;
+      // drop them, so that the trees that were built are still used and reported (as when all trees are built after the time is up)
+      if (disjstatus == DisjExitReason::NO_DISJUNCTION_EXIT
+          && reachedTimeLimit(VPCTimeStats::TOTAL_TIME, params.get(TIMELIMIT))) {
+        std::vector<Disjunction*>& disjs = this->disjunctionSet->disjunctions;
+        while (!disjs.empty() && disjs.back()->num_terms == 0) {
+          delete disjs.back();
+          disjs.pop_back();
+        }
+        if (!disjs.empty()) {
+          disjstatus = DisjExitReason::SUCCESS_EXIT;
+        }
+      }
     }
     else {
       error_msg(errorstring,
