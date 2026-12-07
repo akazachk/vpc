@@ -100,6 +100,12 @@ void setIPSolverParameters(CbcModel* const cbc_model, const int verbosity) {
     cbc_model->solver()->setHintParam(OsiDoReducePrint, true, OsiHintTry);
   }
   cbc_model->setPrintFrequency(1);
+  // Prove optimality: since Cbc commit f10b4e70 (2026-08-22), CbcModel defaults to an absolute gap of 1e-6
+  // and a relative gap of 1e-4, and still reports isProvenOptimal() when it stops on these gaps.
+  // The partial branch-and-bound tree relies on optimality being proven (e.g., for the objective cut),
+  // and branch-and-bound runs should be comparable with earlier Cbc versions, so restore the earlier defaults.
+  cbc_model->setAllowableGap(1e-10);
+  cbc_model->setAllowableFractionGap(0.);
 } /* setIPSolverParameters (Cbc) */
 #endif /* USE_CBC */
 

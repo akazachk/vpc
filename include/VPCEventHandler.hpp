@@ -228,6 +228,8 @@ protected:
       const SolverInterface* const tmpSolverBase);
 
   /// @brief Clear saved information and free memory
+  /// @brief Replace #savedSolution_ by Cbc's incumbent if the incumbent is better or no solution was saved
+  void updateIncumbent();
   void clearInformation();
 
   /// @brief Save node information before we reach endSearch_

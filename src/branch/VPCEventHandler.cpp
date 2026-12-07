@@ -454,6 +454,9 @@ VPCEventHandler::event(CbcEvent whichEvent) {
       }
     }
 
+    // Make sure the saved integer-feasible solution is Cbc's incumbent before counting it as a leaf or saving it
+    updateIncumbent();
+
     // Save the nodes currently on the tree so we can figure out the parent easily
     numNodesOnTree_ = model_->tree()->size();
     numLeafNodes_ =
@@ -569,6 +572,23 @@ VPCEventHandler::event(CbcEvent whichEvent) {
     // Deal with child
     // 2020-07-15: child_ is set to newNode in CbcModel, which *may* be NULL, when anyAction == -2 after chooseBranch is called within CbcModel::doOneNode
     child_ = model_->currentNode(); // currently broken in Cbc-2.10, because currentNode_ is set to NULL within chooseNode
+
+    // The pruning decision made in beforeSolution2 is provisional.
+    // In CbcModel::chooseBranch, the branching choice is repeated while anyAction == -1
+    // (e.g., when strong branching finds a solution and fixes bounds, the node is resolved and branching is chosen again),
+    // and a later pass may pick a branching object for a node that an earlier beforeSolution2 event marked as pruned.
+    // Cbc's decision is final here: if the node is active and has a branching object, Cbc will branch on it.
+    // (Example: misc04 with an 8-term disjunction; see issue #55.)
+    if (pruneNode_ != PruneNodeOption::NO && child_ && child_->active() && child_->branchingObject()) {
+      pruneNode_ = PruneNodeOption::NO;
+    }
+    // The solution saved in beforeSolution2 may also not be Cbc's incumbent (see updateIncumbent())
+    updateIncumbent();
+    if (pruneNode_ == PruneNodeOption::PRUNE_BY_INTEGRALITY && savedSolution_.empty()) {
+      // A solution was found during strong branching but it was no better than the cutoff,
+      // so the node was pruned because its bound is no better than the cutoff
+      pruneNode_ = PruneNodeOption::PRUNE_BY_BOUND;
+    }
     // 2017-07-09: Changed from isProvenOptimal because in some cases,
     // we hit an iteration limit during hot starting in OsiChooseVariable.cpp:399
     // Might be good to check dual infeasibility too, but these subproblems
@@ -1249,6 +1269,36 @@ bool VPCEventHandler::setupDisjunctiveTerm(
 /** 
  * Reset before saveInformation
  */
+/**
+ * @details The solution saved during the beforeSolution2 event is not necessarily Cbc's incumbent:
+ * Cbc validates a solution only after calling the event handler (CbcModel::setBestSolution) and may reject it,
+ * and a better solution may be found later (e.g., in a later strong branching pass at the same node)
+ * without the handler saving it.
+ * Cbc prunes nodes against its incumbent, so that is the solution that must be a term of the disjunction;
+ * otherwise, the cuts may remove the incumbent (and any other solution in the pruned nodes that is better than the saved one).
+ *
+ * Must not be called from beforeSolution1/beforeSolution2: during those events,
+ * CbcModel::dealWithEventHandler temporarily puts the candidate solution in place of the incumbent.
+ */
+void VPCEventHandler::updateIncumbent() {
+  const double* best_sol = model_->bestSolution();
+  if (!best_sol) {
+    return;
+  }
+  // obj_ is in Cbc's internal (minimization) form, as is bestObjective_ = getObjValue() * objective sense
+  const double best_obj = model_->getObjValue() * model_->solver()->getObjSense();
+  if (best_obj >= 1e50) {
+    return;
+  }
+  if (savedSolution_.empty() || lessThanVal(best_obj, this->obj_)) {
+    if (!savedSolution_.empty()) {
+      warning_msg(warnstring, "Replacing saved integer-feasible solution (objective %.10g) with Cbc's incumbent (objective %.10g).\n", this->obj_, best_obj);
+    }
+    savedSolution_.assign(best_sol, best_sol + model_->getNumCols());
+    this->obj_ = best_obj;
+  }
+} /* updateIncumbent */
+
 void VPCEventHandler::clearInformation() {
   owner->setupAsNew();
 } /* clearInformation */

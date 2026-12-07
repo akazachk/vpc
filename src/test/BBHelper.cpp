@@ -441,14 +441,16 @@ void createStringFromBBInfoVec(const std::vector<BBInfo>& vec_info,
 } /* createStringFromBBInfoVec */
 
 /**
- * Creates temporary file (in /tmp) so that it can be read by a different solver
- * It does not delete the file
+ * Creates temporary file (in /tmp) so that it can be read by a different solver.
+ * It does not delete the file; on return, \p f_name is the name of the file written
+ * (with extension .mps.gz, or .mps if CoinUtils was built without zlib), which the caller should remove.
  */
 void createTmpFileCopy(
     const VPCParametersNamespace::VPCParameters& params,
     const OsiSolverInterface* const solver,
     std::string& f_name) {
-  if (f_name.empty()) {
+  const bool created_name = f_name.empty();
+  if (created_name) {
     try {
       createTmpFilename(f_name, "");
     } catch (const std::exception &e) {
@@ -458,7 +460,23 @@ void createTmpFileCopy(
     }
   }
 
-  solver->writeMps(f_name.c_str(), "mps", solver->getObjSense());
-  f_name += ".mps.gz"; // writeMps calls writeMpsNative, which invokes the CoinMpsIO writer with gzip option = 1
+  // writeMps calls writeMpsNative, which invokes the CoinMpsIO writer with the gzip option,
+  // but CoinMpsIO only compresses (and adds .gz) when CoinUtils is built with zlib
+  const std::string base_name = f_name;
+  solver->writeMps(base_name.c_str(), "mps", solver->getObjSense());
+  f_name = base_name + ".mps.gz";
+  if (!fexists(f_name.c_str())) {
+    f_name = base_name + ".mps";
+  }
+  if (!fexists(f_name.c_str())) {
+    error_msg(errorstring, "Could not write temp file %s.mps(.gz).\n", base_name.c_str());
+    writeErrorToLog(errorstring, params.logfile);
+    exit(1);
+  }
+
+  // Remove the empty file that createTmpFilename created to reserve base_name
+  if (created_name) {
+    remove(base_name.c_str());
+  }
 } /* createTmpFileCopy (Osi) */
 
