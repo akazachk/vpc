@@ -1512,6 +1512,8 @@ CglVPC::ExitReason CglVPC::tryObjectives(
   // - the lp optimum is cut away
   // - the disjunctive lower and upper bounds do not coincide
   if (!LP_OPT_IS_NOT_CUT || !DLB_EQUALS_DUB) {
+    // Free the PRLP of the previous disjunction (the destructor frees only the last one)
+    if (prlp) { delete prlp; prlp = NULL; }
     prlp = new PRLP(this, disj, currDisjID, &currPRLPData);
     setLPSolverParameters(prlp, params.get(intParam::VERBOSITY), capTimeLimit(params.get(doubleParam::PRLP_TIMELIMIT)));
     status = prlp->setup(scale);

@@ -1663,6 +1663,8 @@ int VPCEventHandler::saveInformationFromStats() {
           parentTermIndices, parentTermCoeff, parentTermRHS, tmpSolverBase);
     } // loop over branching ways
 
+    // setupDisjunctiveTerm works on its own copy of tmpSolverBase
+    delete tmpSolverBase;
     if (parent_basis != NULL) {
       delete parent_basis;
       parent_basis = NULL;
