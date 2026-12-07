@@ -18,6 +18,7 @@
 #include <memory> // for smart pointers
 
 // For option handling
+#include <exception> // std::exception
 #include <getopt.h> // getopt, getopt_long, no_argument = 0, required_argument = 1, optional_argument = 2
 
 // COIN-OR
@@ -27,6 +28,7 @@
 // Project files
 #include "analysis.hpp" // analyzeStrength, analalyzeBB
 #include "BBHelper.hpp" // runBBTests
+#include "CutIO.hpp" // readCutsFromFile, writeCutsToFile
 #include "CglVPC.hpp"
 #include "CutHelper.hpp"
 #include "Disjunction.hpp" // needed to access disjunction properties
@@ -97,6 +99,8 @@ OsiSolverInterface* VPCSolver = NULL;     ///< if GMICs count, this is only VPCs
 OsiSolverInterface* allCutsSolver = NULL; ///< all generated cuts (same as solver if no GMICs, in which case not generated)
 
 OsiCuts gmics, vpcs;
+CutFileInfo loadedCutFileInfo;    ///< header and per-round information read with --load_cuts (see CutIO.hpp)
+std::vector<OsiCuts> loadedCuts;   ///< cuts read with --load_cuts, one entry per round
 
 std::string dir = "", filename_stub = "", instname = "", in_file_ext = "";
 
@@ -369,6 +373,37 @@ int main(int argc, char** argv) {
   }
 
   //====================================================================================================//
+  // Cuts can be read from a file instead of generated (--load_cuts), and generated cuts can be saved (--save_cuts)
+  const bool LOAD_CUTS = !params.load_cuts_file.empty();
+  const bool SAVE_CUTS = !params.save_cuts_file.empty();
+  CutFileInfo savedCutFileInfo;
+  savedCutFileInfo.instance = instname;
+  savedCutFileInfo.num_cols = solver->getNumCols();
+  savedCutFileInfo.lp_obj = solver->getObjValue();
+  savedCutFileInfo.rounds.resize(num_rounds);
+  if (LOAD_CUTS) {
+    // The file was read in startUp (so that DISJ_TERMS from the file is printed with the parameters); check it matches this problem
+    const std::string cutfile = params.load_cuts_file;
+    if (loadedCutFileInfo.num_cols != solver->getNumCols()) {
+      error_msg(errorstring, "Cut file %s was written for a problem with %d columns, but this problem has %d columns.\n",
+          cutfile.c_str(), loadedCutFileInfo.num_cols, solver->getNumCols());
+      writeErrorToLog(errorstring, params.logfile);
+      exit(1);
+    }
+    const double lp_obj = solver->getObjValue();
+    if (std::abs(loadedCutFileInfo.lp_obj - lp_obj) > 1e-6 * (1. + std::abs(lp_obj))) {
+      warning_msg(warnstring, "Cut file %s was written for a problem with LP value %.10g (instance %s), but this problem has LP value %.10g.\n",
+          cutfile.c_str(), loadedCutFileInfo.lp_obj, loadedCutFileInfo.instance.c_str(), lp_obj);
+    }
+    if ((int) loadedCutFileInfo.rounds.size() < num_rounds) {
+      warning_msg(warnstring, "Cut file %s has %d round(s) of cuts but %d were requested; later rounds will have no VPCs.\n",
+          cutfile.c_str(), (int) loadedCutFileInfo.rounds.size(), num_rounds);
+    }
+    printf("\n## Loaded %d round(s) of cuts from %s; VPCs will not be generated. ##\n",
+        (int) loadedCutFileInfo.rounds.size(), cutfile.c_str());
+  } // load cuts from file
+
+  //====================================================================================================//
   // Process disjunction options, if different by round
   // Parse string DISJ_OPTIONS into vector of ints, splitting by default delimiter
   std::vector<int> disjOptions;
@@ -457,6 +492,7 @@ int main(int argc, char** argv) {
     assert(count == NUM_CUTROUND_INFO);
   } // print header to cutrounds_logfile file
 
+
   //====================================================================================================//
   // Now do rounds of cuts, until a limit is reached (e.g., time, number failures, number cuts, or all rounds are exhausted)
   boundInfo.num_vpc = 0, boundInfo.num_gmic = 0;
@@ -543,10 +579,73 @@ int main(int argc, char** argv) {
         && ((int) disjOptions.size() > round_ind)) {
       params.set(intParam::DISJ_TERMS, disjOptions[round_ind]);
     }
-    const bool SHOULD_GENERATE_VPCS = (params.get(intParam::DISJ_TERMS) != 0 || disjOptions.size() > 0);
+    const bool LOAD_THIS_ROUND = LOAD_CUTS && round_ind < (int) loadedCutFileInfo.rounds.size();
+    if (LOAD_THIS_ROUND) {
+      params.set(intParam::DISJ_TERMS, loadedCutFileInfo.rounds[round_ind].num_disj_terms);
+    }
+    // When loading, DISJ_TERMS was just set from the file, so this is decided as when the cuts were saved
+    // (a GMIC-only round, saved with DISJ_TERMS = 0, stays GMIC-only)
+    const bool SHOULD_GENERATE_VPCS = (params.get(intParam::DISJ_TERMS) != 0 || disjOptions.size() > 0)
+        || (LOAD_THIS_ROUND && loadedCuts[round_ind].sizeCuts() > 0);
     const bool USE_CUSTOM = (params.get(intParam::MODE) == static_cast<int>(VPCParametersNamespace::VPCMode::CUSTOM));
 
-    if (SHOULD_GENERATE_VPCS) {
+    CutFileRoundInfo& savedRoundInfo = savedCutFileInfo.rounds[round_ind];
+    if (LOAD_THIS_ROUND) {
+      savedRoundInfo = loadedCutFileInfo.rounds[round_ind]; // so that --save_cuts with --load_cuts copies the file
+    }
+    if (LOAD_CUTS && SHOULD_GENERATE_VPCS) {
+      // Use cuts from file instead of generating them; VPC_GEN_TIME is the time to copy them in
+      const double vpc_start_time = timer.get_total_time(OverallTimeStats::VPC_GEN_TIME);
+      timer.start_timer(OverallTimeStats::VPC_GEN_TIME);
+      if (LOAD_THIS_ROUND) {
+        const CutFileRoundInfo& loadedRoundInfo = loadedCutFileInfo.rounds[round_ind];
+        vpcs_by_round[round_ind] = loadedCuts[round_ind];
+        const int num_loaded = vpcs_by_round[round_ind].sizeCuts();
+        boundInfo.num_vpc += num_loaded;
+        boundInfoVec[round_ind].num_vpc += num_loaded;
+        num_disj = loadedRoundInfo.num_disj;
+        if (num_disj > 0) {
+          if (boundInfo.best_disj_obj < loadedRoundInfo.best_disj_obj) {
+            boundInfo.best_disj_obj = loadedRoundInfo.best_disj_obj;
+          }
+          if (boundInfoVec[round_ind].best_disj_obj < loadedRoundInfo.best_disj_obj) {
+            boundInfoVec[round_ind].best_disj_obj = loadedRoundInfo.best_disj_obj;
+          }
+          if (boundInfo.worst_disj_obj < loadedRoundInfo.worst_disj_obj) {
+            boundInfo.worst_disj_obj = loadedRoundInfo.worst_disj_obj;
+          }
+          if (boundInfoVec[round_ind].worst_disj_obj < loadedRoundInfo.worst_disj_obj) {
+            boundInfoVec[round_ind].worst_disj_obj = loadedRoundInfo.worst_disj_obj;
+          }
+          if (round_ind == 0) {
+            boundInfo.num_root_bounds_changed = loadedRoundInfo.num_root_bounds_changed;
+            boundInfo.root_obj = loadedRoundInfo.root_obj;
+          }
+          boundInfoVec[round_ind].num_root_bounds_changed = loadedRoundInfo.num_root_bounds_changed;
+          boundInfoVec[round_ind].root_obj = loadedRoundInfo.root_obj;
+        }
+        exitReason = CglVPC::ExitReason::UNKNOWN;
+        for (int i = 0; i < static_cast<int>(CglVPC::ExitReason::NUM_EXIT_REASONS); i++) {
+          if (CglVPC::ExitReasonName[i] == loadedRoundInfo.exit_reason) {
+            exitReason = static_cast<CglVPC::ExitReason>(i);
+            break;
+          }
+        }
+        updateCutInfoFromLoadedCuts(cutInfoVec[round_ind], &vpcs_by_round[round_ind],
+            loadedRoundInfo.cut_type, loadedRoundInfo.obj_type, params.get(EPS) / 2.);
+        restoreRoundStats(loadedRoundInfo.stats, disjInfo, cutInfoVec[round_ind]);
+        printf("\n## Round %d: loaded %d VPCs (originally generated in %.2f s; VPC_GEN_TIME reports only the time to load). ##\n",
+            round_ind + 1, num_loaded, loadedRoundInfo.gen_time);
+      } else {
+        // Round beyond those in the file: no VPCs (and no exit reason from the generator)
+        exitReason = CglVPC::ExitReason::UNKNOWN;
+        setCutInfo(cutInfoVec[round_ind], 0, NULL);
+      }
+      timer.end_timer(OverallTimeStats::VPC_GEN_TIME);
+      const double vpc_end_time = timer.get_total_time(OverallTimeStats::VPC_GEN_TIME);
+      vpc_gen_time_by_round[round_ind] = vpc_end_time - vpc_start_time;
+    } // check if LOAD_CUTS
+    else if (SHOULD_GENERATE_VPCS) {
       const double vpc_start_time = timer.get_total_time(OverallTimeStats::VPC_GEN_TIME);
       timer.start_timer(OverallTimeStats::VPC_GEN_TIME);
 
@@ -638,6 +737,28 @@ int main(int argc, char** argv) {
       timer.end_timer(OverallTimeStats::VPC_GEN_TIME);
       const double vpc_end_time = timer.get_total_time(OverallTimeStats::VPC_GEN_TIME);
       vpc_gen_time_by_round[round_ind] = vpc_end_time - vpc_start_time;
+
+      // Record information needed to save these cuts to a file (--save_cuts)
+      if (SAVE_CUTS) {
+        savedRoundInfo.num_disj_terms = params.get(intParam::DISJ_TERMS);
+        savedRoundInfo.num_disj = num_disj;
+        savedRoundInfo.best_disj_obj = boundInfoVec[round_ind].best_disj_obj;
+        savedRoundInfo.worst_disj_obj = boundInfoVec[round_ind].worst_disj_obj;
+        savedRoundInfo.root_obj = boundInfoVec[round_ind].root_obj;
+        savedRoundInfo.num_root_bounds_changed = boundInfoVec[round_ind].num_root_bounds_changed;
+        savedRoundInfo.exit_reason = CglVPC::ExitReasonName[static_cast<int>(exitReason)];
+        savedRoundInfo.gen_time = vpc_gen_time_by_round[round_ind];
+        savedRoundInfo.stats = collectRoundStats(disjInfo, gen);
+        savedRoundInfo.cut_type.clear();
+        savedRoundInfo.obj_type.clear();
+        // gen is constructed for this round only, so its cutType/objType have one entry per cut in vpcs_by_round[round_ind]
+        for (const CglVPC::CutType type : gen.cutType) {
+          savedRoundInfo.cut_type.push_back(CglVPC::CutTypeName[static_cast<int>(type)]);
+        }
+        for (const CglVPC::ObjectiveType type : gen.objType) {
+          savedRoundInfo.obj_type.push_back(CglVPC::ObjectiveTypeName[static_cast<int>(type)]);
+        }
+      }
     } // check if SHOULD_GENERATE_VPCS (num disj terms requested != 0)
     else { // else update cutInfo with blanks
       setCutInfo(cutInfoVec[round_ind], 0, NULL);
@@ -853,6 +974,23 @@ int main(int argc, char** argv) {
   fflush(stdout);
 
   //====================================================================================================//
+  // Save cuts (if requested), before branch-and-bound so they are kept even if B&B does not finish
+  if (SAVE_CUTS) {
+    const std::string cutfile = params.save_cuts_file;
+    CutFileInfo toSave = savedCutFileInfo;
+    toSave.rounds.resize(num_rounds);
+    std::vector<OsiCuts> cutsToSave(vpcs_by_round.begin(), vpcs_by_round.begin() + num_rounds);
+    std::string cut_io_error;
+    if (writeCutsToFile(cutfile, toSave, cutsToSave, cut_io_error)) {
+      printf("\n## Saved %d VPCs from %d round(s) to %s. ##\n", boundInfo.num_vpc, num_rounds, cutfile.c_str());
+    } else {
+      error_msg(errorstring, "Unable to save cuts to %s: %s.\n", cutfile.c_str(), cut_io_error.c_str());
+      writeErrorToLog(errorstring, params.logfile);
+      exit(1);
+    }
+  } // save cuts to file
+
+  //====================================================================================================//
   // Do branch-and-bound experiments (if requested)
   if (params.get(BB_RUNS) != 0) {
     // Collect cuts from all rounds
@@ -1034,6 +1172,27 @@ int startUp(int argc, char** argv) {
       }
     }
   }
+  // Read cuts now (if --load_cuts), so that the number of disjunctive terms from the file
+  // is used for output file names and is what gets printed with the parameters (overriding -d)
+  // A failure is reported below, after the log header and the instance/parameter values
+  std::string cut_load_error = ""; // nonempty if loading failed
+  if (!params.load_cuts_file.empty()) {
+    const std::string cutfile = params.load_cuts_file;
+    std::string cut_io_error;
+    bool loaded = false;
+    try {
+      loaded = readCutsFromFile(cutfile, loadedCutFileInfo, loadedCuts, cut_io_error);
+    } catch (const std::exception& e) { // e.g., out of memory
+      cut_io_error = e.what();
+    }
+    if (!loaded) {
+      error_msg(errorstring, "Unable to load cuts from %s: %s.\n", cutfile.c_str(), cut_io_error.c_str());
+      cut_load_error = errorstring;
+    } else if (!loadedCutFileInfo.rounds.empty()) {
+      params.set(intParam::DISJ_TERMS, loadedCutFileInfo.rounds[0].num_disj_terms);
+    }
+  }
+
   if (params.logfile != NULL) {
     if (!logexists) {
       if (params.get(PREPROCESS) == 0) {
@@ -1047,6 +1206,11 @@ int startUp(int argc, char** argv) {
       printParams(params, params.logfile, 8); // only values
     }
     fflush(params.logfile);
+  }
+
+  if (!cut_load_error.empty()) {
+    writeErrorToLog(cut_load_error, params.logfile);
+    return EXIT_FAILURE;
   }
 
   return status;
@@ -1337,6 +1501,7 @@ int processArgs(int argc, char** argv) {
       {"gomory",                required_argument, 0, 'g'},
       {"help",                  no_argument,       0, 'h'},
       {"ip_obj",                required_argument, 0, 'i'},
+      {"load_cuts",             required_argument, 0, 'k'*'2'},
       {"logfile",               required_argument, 0, 'l'},
       {"max_support_rel",       required_argument, 0, 'm'*'1'},
       {"max_num_hot_start_viol",required_argument, 0, 'm'*'2'},
@@ -1350,6 +1515,7 @@ int processArgs(int argc, char** argv) {
       {"random_seed",           required_argument, 0, 'r'*'1'},
       {"rounds",                required_argument, 0, 'r'},
       {"prlp_timelimit",        required_argument, 0, 'R'},
+      {"save_cuts",             required_argument, 0, 'k'*'1'},
       {"solfile",               required_argument, 0, 's'*'1'},
       {"temp",                  required_argument, 0, 't'*'1'},
       {"tikz",                  required_argument, 0, 't'*'2'},
@@ -1719,6 +1885,14 @@ int processArgs(int argc, char** argv) {
                       params.set(stringParam::SOLFILE, optarg);
                       break;
                     }
+      case 'k'*'1': {
+                      params.save_cuts_file = optarg;
+                      break;
+                    }
+      case 'k'*'2': {
+                      params.load_cuts_file = optarg;
+                      break;
+                    }
       case 's': {
                   int val;
                   intParam param = intParam::PARTIAL_BB_STRATEGY;
@@ -1972,6 +2146,8 @@ int processArgs(int argc, char** argv) {
                 helpstring += "-l logfile, --logfile=logfile\n\tWhere to print log messages.\n";
                 helpstring += "-o optfile, --optfile=optfile\n\tWhere to find integer optimum value information (a csv file formatted as \"instance_name,value\" on each row, or a .sol/.mst file to be read by CPLEX/Gurobi).\n";
                 helpstring += "--solfile=solfile\n\tWhere to find integer optimum solution information (e.g., a mst/sol file produced by Gurobi/CPLEX/etc).\n";
+                helpstring += "--save_cuts=file\n\tAfter all rounds of cut generation (and before any branch-and-bound runs), write the VPCs to this file (gzip-compressed if the name ends in .gz).\n";
+                helpstring += "--load_cuts=file\n\tRead VPCs from this file (written with --save_cuts) instead of generating them; DISJ_TERMS is taken from the file, and VPC_GEN_TIME is then only the time to load.\n";
                 helpstring += "-v level, --verbosity=level\n\tVerbosity level (0: print little, 1: let solver output be visible).\n";
                 helpstring += "\n# General VPC options #\n";
                 helpstring += "-c num cuts, --cutlimit=num cuts\n\tMaximum number of cuts to generate (0+ = as given, -k = k * # fractional variables at root).\n";

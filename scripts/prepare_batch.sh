@@ -203,7 +203,7 @@ elif [ $MODE == rounds ]; then
   #depthList=(2 4 8 16 32 64)
   depthList=(0)
   PARAMS="$PARAMS --mode=4"
-  PARAMS="$PARAMS --disj_options=\"2;4;8;16;32;64\""
+  PARAMS="$PARAMS --disj_options=\"2:4:8:16:32:64\""
   PARAMS="$PARAMS --rounds=2"
   PARAMS="$PARAMS --cutlimit=-2"
   PARAMS="$PARAMS --timelimit=3600"
@@ -227,7 +227,7 @@ elif [ $MODE == sparse ]; then
   # temp=16: Print bound by round
   #PARAMS="$PARAMS --temp=16"
   PARAMS="$PARAMS --mode=4"
-  PARAMS="$PARAMS --disj_options=\"2;4;8;16;32;64\""
+  PARAMS="$PARAMS --disj_options=\"2:4:8:16:32:64\""
   PARAMS="$PARAMS --cutlimit=-2"
   PARAMS="$PARAMS --timelimit=3600"
   PARAMS="$PARAMS --max_support_rel=0.25"
