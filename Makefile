@@ -261,6 +261,15 @@ OBJECTS = $(SOURCES:.cpp=.o)
 OUT_OBJECTS = $(addprefix $(OBJ_DIR)/,$(OBJECTS))
 MAIN_OBJ = $(addprefix $(OBJ_DIR)/,$(MAIN_SRC:.cpp=.o))
 
+# Catch2 unit tests (`make unit_test`): every src/test/Test*.cpp, plus the one Catch main in src/test/unit_test_main.cpp,
+# linked with the project objects (not main.o) into $(OUT_DIR)/vpc_unit_test.
+# These are not part of $(EXECUTABLE), so the default build does not change.
+UNIT_TEST_SOURCES = test/unit_test_main.cpp $(patsubst $(SRC_DIR)/%,%,$(sort $(wildcard $(SRC_DIR)/test/Test*.cpp)))
+UNIT_TEST_OBJECTS = $(addprefix $(OBJ_DIR)/,$(UNIT_TEST_SOURCES:.cpp=.o))
+UNIT_TEST_EXECUTABLE = $(OUT_DIR)/$(EXECUTABLE_STUB)_unit_test
+# Arguments passed to the Catch2 binary, e.g., make unit_test UNIT_TEST_ARGS="[smoke]"
+UNIT_TEST_ARGS =
+
 # Set includes
 APPLINCLS = -Iinclude -Iinclude/test -Iinclude/common
 
@@ -351,6 +360,15 @@ $(EXECUTABLE): $(MAIN_OBJ) $(OUT_OBJECTS)
 		@echo 'Invoking' $(CC) 'linker'
 		$(CC) $(DEFS) $(CXXLINKFLAGS) $(APPLINCLS) -o $@ $^ $(APPLLIB)
 
+$(UNIT_TEST_EXECUTABLE): $(UNIT_TEST_OBJECTS) $(OUT_OBJECTS)
+		@echo ' '
+		@echo 'Building target: $@'
+		@echo 'Invoking' $(CC) 'linker'
+		$(CC) $(DEFS) $(CXXLINKFLAGS) $(APPLINCLS) -o $@ $^ $(APPLLIB)
+
+# The tests find data/instances through VPC_PROJ_DIR (or the environment variable VPC_DIR at run time)
+$(UNIT_TEST_OBJECTS): DEFS += -DVPC_PROJ_DIR="\"$(PROJ_DIR)\""
+
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.cpp
 		@echo ' '
 		@echo 'Building target: $@'
@@ -399,7 +417,7 @@ $(SO_TARGET): $(OUT_OBJECTS)
 
 ### Dependencies ###
 # Dependencies (the -include says to ignore errors)
-DEPENDENCIES = $(OUT_OBJECTS:.o=.d) $(MAIN_OBJ:.o=.d)
+DEPENDENCIES = $(OUT_OBJECTS:.o=.d) $(MAIN_OBJ:.o=.d) $(UNIT_TEST_OBJECTS:.o=.d)
 -include $(DEPENDENCIES)
 
 ### Phony ###
@@ -424,10 +442,10 @@ distclean_%: FORCE
 	@$(MAKE) distclean "BUILD_CONFIG=$*"
 
 clean: FORCE
-	@$(RM) $(MAIN_OBJ) $(OUT_OBJECTS) $(EXECUTABLE) $(OUT_DIR)/lib$(EXECUTABLE_STUB).a
+	@$(RM) $(MAIN_OBJ) $(OUT_OBJECTS) $(EXECUTABLE) $(OUT_DIR)/lib$(EXECUTABLE_STUB).a $(UNIT_TEST_OBJECTS) $(UNIT_TEST_EXECUTABLE)
 
 distclean: FORCE
-	@$(RM) $(MAIN_OBJ) $(OUT_OBJECTS) $(EXECUTABLE) $(DEPENDENCIES) $(OUT_DIR)/lib$(EXECUTABLE_STUB).a $(LIB_DIR)/lib$(EXECUTABLE_STUB).a
+	@$(RM) $(MAIN_OBJ) $(OUT_OBJECTS) $(EXECUTABLE) $(DEPENDENCIES) $(OUT_DIR)/lib$(EXECUTABLE_STUB).a $(LIB_DIR)/lib$(EXECUTABLE_STUB).a $(UNIT_TEST_OBJECTS) $(UNIT_TEST_EXECUTABLE)
 
 ### Making directories that you need ###
 MKDIR_P = mkdir -p
@@ -450,6 +468,16 @@ test_%: FORCE
 	@$(MAKE) test "BUILD_CONFIG=$*"
 test: FORCE
 	@$(EXECUTABLE) -f test/bm23.mps -d 2
+
+# Catch2 unit tests (src/test/Test*.cpp); builds and runs $(UNIT_TEST_EXECUTABLE)
+# With BUILD_CONFIG=debug (the default), COIN-OR is taken from $(COIN_OR)/buildg;
+# to use a release COIN-OR build, run make unit_test_release, or pass CBC=/path/to/coin/build
+unit_test_debug: FORCE
+	@$(MAKE) unit_test "BUILD_CONFIG=debug"
+unit_test_release: FORCE
+	@$(MAKE) unit_test "BUILD_CONFIG=release"
+unit_test: | directories $(UNIT_TEST_EXECUTABLE)
+	cd $(PROJ_DIR) && $(UNIT_TEST_EXECUTABLE) $(UNIT_TEST_ARGS)
 
 # Unit test for saving/loading cuts (needs only Osi, CoinUtils, and zlib)
 unit_test_cutio: FORCE
