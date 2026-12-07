@@ -636,6 +636,8 @@ int main(int argc, char** argv) {
         printf("\n## Round %d: loaded %d VPCs (originally generated in %.2f s; VPC_GEN_TIME reports only the time to load). ##\n",
             round_ind + 1, num_loaded, loadedRoundInfo.gen_time);
       } else {
+        // Round beyond those in the file: no VPCs (and no exit reason from the generator)
+        exitReason = CglVPC::ExitReason::UNKNOWN;
         setCutInfo(cutInfoVec[round_ind], 0, NULL);
       }
       timer.end_timer(OverallTimeStats::VPC_GEN_TIME);
