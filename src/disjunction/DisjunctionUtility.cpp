@@ -166,3 +166,45 @@ bool sameBounds(const OsiSolverInterface* solver1, const OsiSolverInterface* sol
 
   return true;
 } /* sameBounds */
+
+/**
+ * @details Reads the solution as #getSolFromFile(const char*, std::vector<double>&) does
+ * (lines "varname value"; lines starting with # or * are comments).
+ * If \p obj_val is not nullptr, it is set to the value on the line starting with "# Objective value =",
+ * or to NaN if there is no such line (or its value cannot be read).
+ */
+void getSolFromFile(
+    ///> [in] File with lines "varname value" (space-separated) and comments starting with # or *.
+    const char* filename,
+    ///> [out] Solution is stored here.
+    std::vector<double>& sol,
+    ///> [out] Objective value, if not nullptr and the objective value is in the file.
+    double* obj_val) {
+  if (obj_val) {
+    *obj_val = std::numeric_limits<double>::quiet_NaN();
+  }
+  getSolFromFile(filename, sol);
+  if (!filename || !obj_val) {
+    return;
+  }
+
+  std::ifstream infile(filename);
+  if (!infile.is_open()) {
+    return;
+  }
+  const std::string prefix = "# Objective value =";
+  std::string line;
+  while (std::getline(infile, line)) {
+    if (line.compare(0, prefix.size(), prefix) != 0) {
+      continue;
+    }
+    try {
+      *obj_val = std::stod(line.substr(prefix.size()));
+    } catch (std::exception& e) {
+      warning_msg(warnstring,
+          "Could not read objective value. String is %s.\n",
+          line.c_str());
+    }
+    break;
+  }
+} /* getSolFromFile (with objective value) */
