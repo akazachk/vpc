@@ -532,6 +532,7 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
   // Generate cuts from PRLP from each disjunction
   const int num_disj = (mode == VPCMode::DISJ_SET_PBB || mode == VPCMode::SPLITS || mode == VPCMode::CROSSES) ? this->disjunctionSet->size() : 1;
   prlpDataVec.resize(num_disj);
+  bool some_disj_used = false; // whether cut generation was tried for some disjunction
   for (int disj_id = 0; disj_id < num_disj; disj_id++) {
     this->curr_disj_id = disj_id;
     if (reachedTimeLimit(VPCTimeStats::TOTAL_TIME, params.get(TIMELIMIT))) {
@@ -552,8 +553,20 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
       // Save the V-polyhedral relaxations of each optimal basis in the terms of the PRLP
     // Building the point-ray collection is part of setting up the PRLP, so count it in PRLP_SETUP_TIME
     timer.start_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SETUP_TIME)]);
-    status = setupConstraints(curr_disj, disj_id, curr_vpcsolver, curr_prlp_data, cuts);
+    const CglVPC::ExitReason setup_status = setupConstraints(curr_disj, disj_id, curr_vpcsolver, curr_prlp_data, cuts);
     timer.end_timer(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SETUP_TIME)]);
+    if (setup_status == CglVPC::ExitReason::PRLP_NUMERICAL_ISSUES_EXIT && num_disj > 1) {
+      // A term LP of this disjunction could not be solved: generate no cuts from it, but go on with the others.
+      // The exit reason records this only if no earlier disjunction got to cut generation
+      // (and a later disjunction that gets there overwrites it).
+      if (curr_vpcsolver) { delete curr_vpcsolver; }
+      curr_prlp_data = PRLPData();
+      if (!some_disj_used) {
+        status = setup_status;
+      }
+      continue;
+    }
+    status = setup_status;
     if (status != CglVPC::ExitReason::SUCCESS_EXIT) {
       if (num_disj > 1 && curr_vpcsolver) { delete curr_vpcsolver; }
       break;
@@ -561,6 +574,7 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
 
     // Generate cuts from the PRLP
     status = tryObjectives(cuts, curr_vpcsolver, curr_disj, disj_id, curr_prlp_data, NULL);
+    some_disj_used = true;
 
     // // If ORIG_CUTLIMIT < 0, then we are using a cut limit per disjunction
     // // and we need to update the cut limit for the next disjunction
@@ -1050,23 +1064,28 @@ CglVPC::ExitReason CglVPC::initializeSolverWithRootChanges(
 /**
  * @details Called when the LP of a disjunctive term ends neither optimal nor proven primal infeasible.
  * Skipping such a term as if it were infeasible would leave its points and rays out of the PRLP,
- * so the cuts might not be valid for it.
- * If a time or iteration limit stopped the solve, returns TIME_LIMIT_EXIT, so cut generation stops for this round.
- * Otherwise (e.g., numerical trouble), exits with an error, as SplitDisjunction does for a split side.
+ * so the cuts might not be valid for it. Instead, no cuts are generated from this disjunction.
+ * Returns TIME_LIMIT_EXIT if the solve stopped on its own time or iteration limit (Clp status 3 and the limit was hit),
+ * and otherwise (e.g., numerical trouble, Clp status 4, 5, or -1) PRLP_NUMERICAL_ISSUES_EXIT.
+ * Also discards the disjunctive bound accumulated from the terms solved so far,
+ * since it is not valid without the remaining terms; the LP value of \p vpcsolver is used instead.
  */
 static CglVPC::ExitReason stopOnUnsolvedTerm(const OsiSolverInterface* const termSolver,
-    const char* const when, const int term_ind, const int num_terms, FILE* const logfile) {
-  if (hitTimeLimit(termSolver)) {
+    const OsiSolverInterface* const vpcsolver, Disjunction* const disj,
+    const char* const when, const int term_ind, const int num_terms) {
+  disj->best_obj = vpcsolver->getObjValue();
+  disj->worst_obj = std::numeric_limits<double>::lowest();
+  if (termSolver->isIterationLimitReached() && hitTimeLimit(termSolver)) {
     warning_msg(warnstring,
         "CglVPC::setupConstraints: LP of term %d/%d stopped on a time or iteration limit%s. Stopping cut generation.\n",
         term_ind + 1, num_terms, when);
     return CglVPC::ExitReason::TIME_LIMIT_EXIT;
   }
-  error_msg(errorstring,
-      "CglVPC::setupConstraints: LP of term %d/%d is neither optimal nor primal infeasible%s.\n",
+  warning_msg(warnstring,
+      "CglVPC::setupConstraints: LP of term %d/%d is neither optimal nor primal infeasible%s. "
+      "No cuts will be generated from this disjunction.\n",
       term_ind + 1, num_terms, when);
-  writeErrorToLog(errorstring, logfile);
-  exit(1);
+  return CglVPC::ExitReason::PRLP_NUMERICAL_ISSUES_EXIT;
 } /* stopOnUnsolvedTerm */
 
 CglVPC::ExitReason CglVPC::setupConstraints(
@@ -1188,7 +1207,7 @@ CglVPC::ExitReason CglVPC::setupConstraints(
     const bool termIsOptimal = checkSolverOptimality(termSolver, true);
     if (!termIsOptimal && !termSolver->isProvenPrimalInfeasible()) {
       const CglVPC::ExitReason unsolvedStatus =
-          stopOnUnsolvedTerm(termSolver, "", tmp_ind, num_normal_terms, params.logfile);
+          stopOnUnsolvedTerm(termSolver, vpcsolver, disj, "", tmp_ind, num_normal_terms);
       delete termSolver;
       return unsolvedStatus;
     }
@@ -1257,7 +1276,7 @@ CglVPC::ExitReason CglVPC::setupConstraints(
       const bool strengthenedTermIsOptimal = checkSolverOptimality(termSolver, true);
       if (!strengthenedTermIsOptimal && !termSolver->isProvenPrimalInfeasible()) {
         const CglVPC::ExitReason unsolvedStatus =
-            stopOnUnsolvedTerm(termSolver, " after adding GMICs", tmp_ind, num_normal_terms, params.logfile);
+            stopOnUnsolvedTerm(termSolver, vpcsolver, disj, " after adding GMICs", tmp_ind, num_normal_terms);
         delete termSolver;
         return unsolvedStatus;
       }
