@@ -16,7 +16,6 @@
 using TokenIO::appendDouble;
 using TokenIO::appendInt;
 using TokenIO::escapeString;
-using TokenIO::toToken;
 using TokenIO::Tokenizer;
 using TokenIO::unescapeString;
 
@@ -24,6 +23,15 @@ namespace {
 
 /// One character per basis status, indexed by CoinWarmStartBasis::Status (isFree, basic, atUpperBound, atLowerBound)
 const char BASIS_STATUS_CHAR[] = { 'F', 'B', 'U', 'L' };
+
+/// A changed bound is 0 (lower bound) or 1 (upper bound)
+bool checkBound(const long bound, const std::string& where, std::string& error_msg) {
+  if (bound != 0 && bound != 1) {
+    error_msg = where + ": changed bound " + std::to_string(bound) + " is not 0 (lower) or 1 (upper)";
+    return false;
+  }
+  return true;
+}
 
 bool checkColumn(const long col, const int num_cols, const std::string& where, std::string& error_msg) {
   if (col < 0 || col >= num_cols) {
@@ -43,7 +51,7 @@ bool appendChanged(std::string& line, const std::vector<int>& var, const std::ve
   }
   appendInt(line, static_cast<long>(var.size()));
   for (size_t i = 0; i < var.size(); i++) {
-    if (!checkColumn(var[i], num_cols, where, error_msg)) return false;
+    if (!checkColumn(var[i], num_cols, where, error_msg) || !checkBound(bound[i], where, error_msg)) return false;
     appendInt(line, var[i]);
     appendInt(line, bound[i]);
     appendDouble(line, value[i]);
@@ -154,7 +162,7 @@ bool readChanged(Tokenizer& tk, const std::string& keyword, std::vector<int>& va
     double val = 0.;
     if (!tk.readInt(col, "changed variable", err) || !readIntVal(tk, bd, "changed bound", err)
         || !tk.readDouble(val, "changed value", err)
-        || !checkColumn(col, num_cols, keyword, err)) {
+        || !checkColumn(col, num_cols, keyword, err) || !checkBound(bd, keyword, err)) {
       return false;
     }
     var.push_back(static_cast<int>(col));
@@ -268,7 +276,7 @@ bool writeDisjunctionToFile(const std::string& filename, const DisjFileInfo& inf
   auto addLine = [&text](const std::string& line) { text += line; text += '\n'; };
 
   line = "VPC_DISJ_FILE"; appendInt(line, DisjFileInfo::VERSION); addLine(line);
-  addLine("INSTANCE " + toToken(info.instance));
+  addLine("INSTANCE " + escapeString(info.instance));
   line = "NUM_COLS"; appendInt(line, num_cols); addLine(line);
   addLine("NAME " + escapeString(disj.name));
   line = "ID"; appendInt(line, disj.id); addLine(line);
@@ -341,7 +349,8 @@ bool readDisjunctionFromFile(const std::string& filename, DisjFileInfo& info,
     return false;
   }
   DisjFileInfo new_info;
-  if (!tk.expect("INSTANCE", err) || !tk.readString(new_info.instance, "INSTANCE", err)
+  std::string instance_tok;
+  if (!tk.expect("INSTANCE", err) || !tk.readString(instance_tok, "INSTANCE", err)
       || !tk.readKeyInt("NUM_COLS", num_cols, err)) {
     error_msg = "bad header in \"" + filename + "\": " + err;
     return false;
@@ -350,12 +359,22 @@ bool readDisjunctionFromFile(const std::string& filename, DisjFileInfo& info,
     error_msg = "bad header in \"" + filename + "\": NUM_COLS " + std::to_string(num_cols);
     return false;
   }
+  // The instance name is an escaped string; a bare token (as in a cut file) is also accepted
+  if (instance_tok[0] == '"') {
+    if (!unescapeString(instance_tok, new_info.instance)) {
+      error_msg = "bad header in \"" + filename + "\": bad string for INSTANCE: \"" + instance_tok + "\"";
+      return false;
+    }
+  } else {
+    new_info.instance = instance_tok;
+  }
   new_info.num_cols = static_cast<int>(num_cols);
   const int ncols = new_info.num_cols;
 
   // Read into local copies so that disj is unchanged on failure
   std::string name;
-  int id = -1, num_terms = 0, num_pruned_terms = 0, num_infeasible_terms = 0;
+  int id = -1;
+  long num_terms = 0, num_pruned_terms = 0, num_infeasible_terms = 0;
   bool built_as_full_tree = false;
   double best_obj = 0., worst_obj = 0., integer_obj = 0., root_obj = 0.;
   std::vector<double> integer_sol;
@@ -365,9 +384,9 @@ bool readDisjunctionFromFile(const std::string& filename, DisjFileInfo& info,
   long num_sol = 0;
   if (!tk.expect("NAME", err) || !readEscaped(tk, name, "NAME", err)
       || !tk.expect("ID", err) || !readIntVal(tk, id, "ID", err)
-      || !tk.expect("NUM_TERMS", err) || !readIntVal(tk, num_terms, "NUM_TERMS", err)
-      || !tk.expect("NUM_PRUNED_TERMS", err) || !readIntVal(tk, num_pruned_terms, "NUM_PRUNED_TERMS", err)
-      || !tk.expect("NUM_INFEASIBLE_TERMS", err) || !readIntVal(tk, num_infeasible_terms, "NUM_INFEASIBLE_TERMS", err)
+      || !tk.expect("NUM_TERMS", err) || !readCount(tk, num_terms, "NUM_TERMS", err)
+      || !tk.expect("NUM_PRUNED_TERMS", err) || !readCount(tk, num_pruned_terms, "NUM_PRUNED_TERMS", err)
+      || !tk.expect("NUM_INFEASIBLE_TERMS", err) || !readCount(tk, num_infeasible_terms, "NUM_INFEASIBLE_TERMS", err)
       || !tk.expect("BUILT_AS_FULL_TREE", err) || !readBool(tk, built_as_full_tree, "BUILT_AS_FULL_TREE", err)
       || !tk.readKeyDouble("BEST_OBJ", best_obj, err)
       || !tk.readKeyDouble("WORST_OBJ", worst_obj, err)
@@ -375,6 +394,11 @@ bool readDisjunctionFromFile(const std::string& filename, DisjFileInfo& info,
       || !tk.readKeyDouble("ROOT_OBJ", root_obj, err)
       || !tk.expect("INTEGER_SOL", err) || !readCount(tk, num_sol, "INTEGER_SOL", err)) {
     error_msg = "bad disjunction record in \"" + filename + "\": " + err;
+    return false;
+  }
+  if (num_terms > std::numeric_limits<int>::max() || num_pruned_terms > std::numeric_limits<int>::max()
+      || num_infeasible_terms > std::numeric_limits<int>::max()) {
+    error_msg = "bad disjunction record in \"" + filename + "\": number of terms too large";
     return false;
   }
   for (long i = 0; i < num_sol; i++) {
@@ -423,14 +447,19 @@ bool readDisjunctionFromFile(const std::string& filename, DisjFileInfo& info,
     error_msg = "bad end of \"" + filename + "\": " + err;
     return false;
   }
+  std::string extra;
+  if (tk.next(extra)) {
+    error_msg = "bad end of \"" + filename + "\": unexpected \"" + extra + "\" after END";
+    return false;
+  }
 
   // Success: replace the fields of the Disjunction base class
   info = new_info;
   disj.name = name;
   disj.id = id;
-  disj.num_terms = num_terms;
-  disj.num_pruned_terms = num_pruned_terms;
-  disj.num_infeasible_terms = num_infeasible_terms;
+  disj.num_terms = static_cast<int>(num_terms);
+  disj.num_pruned_terms = static_cast<int>(num_pruned_terms);
+  disj.num_infeasible_terms = static_cast<int>(num_infeasible_terms);
   disj.built_as_full_tree = built_as_full_tree;
   disj.best_obj = best_obj;
   disj.worst_obj = worst_obj;

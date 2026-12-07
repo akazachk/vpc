@@ -160,7 +160,7 @@ void Disjunction::getSolverForTerm(
     const int term_ind,
     /// [in] original solver
     const OsiSolverInterface* const solver,
-    /// [in] whether bounds should be changed or explicit constraints should be added (this also selects DisjunctiveTerm::basis or DisjunctiveTerm::basis_extended as the warm start)
+    /// [in] whether bounds should be changed or explicit constraints should be added (with rows added, the warm start is DisjunctiveTerm::basis_extended if set, else DisjunctiveTerm::basis as before)
     const bool shouldChangeBounds,
     /// [in] tolerance for reconstructing disjunctive term solution
     const double DIFFEPS,
@@ -210,8 +210,10 @@ void Disjunction::getSolverForTerm(
     termSolver->applyRowCuts(1, currCut); // hopefully this works
   }
 
-  // Set the warm start that matches how the term's constraints were applied
-  const CoinWarmStart* const termBasis = shouldChangeBounds ? term->basis : term->basis_extended;
+  // Set the warm start that matches how the term's constraints were applied;
+  // with rows added and no basis_extended, use basis as before (the solver resizes it)
+  const CoinWarmStart* const termBasis = shouldChangeBounds ? term->basis
+    : (term->basis_extended ? term->basis_extended : term->basis);
   if (termBasis && !(termSolver->setWarmStart(termBasis))) {
     error_msg(errorstring,
         "Disjunction %d: Warm start information not accepted for term %d/%d.\n", this->id, term_ind+1, this->num_terms);

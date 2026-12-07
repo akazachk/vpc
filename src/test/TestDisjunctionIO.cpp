@@ -4,6 +4,7 @@
  */
 #include <cstdio>  // remove
 #include <cstring> // memcmp
+#include <limits>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -319,4 +320,83 @@ TEST_CASE("A disjunction is saved and loaded exactly", "[disjunction][io]") {
   }
 
   delete solver;
+}
+
+TEST_CASE("Special values, an empty term, and malformed files", "[disjunction][io]") {
+  const double inf = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double subnormal = std::numeric_limits<double>::denorm_min() * 3.;
+  REQUIRE(subnormal != 0.);
+  // -0 from its bit pattern, since -ffast-math may fold the literal -0. to +0
+  double neg_zero;
+  const unsigned long long neg_zero_bits = 0x8000000000000000ULL;
+  std::memcpy(&neg_zero, &neg_zero_bits, sizeof(double));
+
+  PartialBBDisjunction disj;
+  disj.name = "name with spaces and non-ASCII: \xC3\xBC \xE2\x88\x9E \xFF";
+  disj.num_terms = 2;
+  disj.best_obj = -inf;
+  disj.worst_obj = inf;
+  disj.integer_obj = nan;
+  disj.root_obj = neg_zero;
+  disj.integer_sol = { neg_zero, subnormal, -subnormal };
+  disj.common_changed_var = { 2 };
+  disj.common_changed_bound = { 1 };
+  disj.common_changed_value = { subnormal };
+  disj.terms.resize(2); // terms[0] stays empty: no bounds, inequalities, bases, type, or name
+  disj.terms[1].obj = neg_zero;
+  disj.terms[1].is_feasible = true;
+  disj.terms[1].changed_var = { 0, 1 };
+  disj.terms[1].changed_bound = { 0, 1 };
+  disj.terms[1].changed_value = { inf, -inf };
+  disj.terms[1].name = "x0 >= inf \xCE\xB1";
+
+  DisjFileInfo info;
+  info.instance = "inst with spaces \xC3\xA9";
+  info.num_cols = 3;
+  const std::string prefix = tmpPrefix();
+  const std::string file = prefix + "special.txt";
+  std::string err;
+  REQUIRE(writeDisjunctionToFile(file, info, disj, err));
+  PartialBBDisjunction loaded;
+  DisjFileInfo loaded_info;
+  REQUIRE(readDisjunctionFromFile(file, loaded_info, loaded, err));
+  CHECK(loaded_info.instance == info.instance);
+  checkSameDisjunction(disj, loaded, true);
+  CHECK(std::memcmp(&loaded.root_obj, &neg_zero_bits, sizeof(double)) == 0); // still -0
+  CHECK(loaded.terms[0].changed_var.empty());
+  const std::string text = readAll(file);
+  std::remove(file.c_str());
+
+  SECTION("a changed bound other than 0 or 1 is refused on write") {
+    PartialBBDisjunction bad(disj);
+    bad.terms[1].changed_bound[0] = -1;
+    CHECK(!writeDisjunctionToFile(file, info, bad, err));
+    std::remove(file.c_str());
+  }
+
+  SECTION("malformed files are refused") {
+    std::vector<std::string> bad_texts;
+    bad_texts.push_back(text + "TERM 2\n"); // text after END
+    {
+      std::string bad = text;
+      bad.replace(bad.find("NUM_TERMS 2"), 11, "NUM_TERMS -2"); // negative count
+      bad_texts.push_back(bad);
+    }
+    {
+      std::string bad = text;
+      bad.replace(bad.find("CHANGED 2 0 0"), 13, "CHANGED 2 0 2"); // changed bound not 0 or 1
+      bad_texts.push_back(bad);
+    }
+    for (size_t i = 0; i < bad_texts.size(); i++) {
+      INFO("bad file " << i);
+      writeAll(file, bad_texts[i]);
+      PartialBBDisjunction keep(disj);
+      err.clear();
+      CHECK(!readDisjunctionFromFile(file, loaded_info, keep, err));
+      CHECK(!err.empty());
+      checkSameDisjunction(disj, keep, true);
+    }
+    std::remove(file.c_str());
+  }
 }

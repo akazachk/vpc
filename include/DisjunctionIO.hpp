@@ -12,7 +12,7 @@
  * Format (version 1); tokens are separated by whitespace:
  * \code
  * VPC_DISJ_FILE 1
- * INSTANCE <name>
+ * INSTANCE <string>
  * NUM_COLS <n>
  * NAME <string>
  * ID <id>
@@ -31,7 +31,8 @@
  *   BASIS_EXTENDED 0  or  BASIS_EXTENDED 1 <num_structural> <num_artificial> S<...> A<...>
  * END
  * \endcode
- * A <bound> is as in DisjunctiveTerm::changed_bound (<= 0: lower bound, 1: upper bound).
+ * A <bound> is 0 (lower bound) or 1 (upper bound), as in DisjunctiveTerm::changed_bound; other values are refused.
+ * Nothing may follow END.
  * Basis statuses are one character per variable: F (free), B (basic), U (at upper bound), L (at lower bound).
  * NUM_TERM_RECORDS is the size of Disjunction::terms, which need not equal Disjunction::num_terms.
  * Bases are optional (only CoinWarmStartBasis is supported); writing them can be turned off.
@@ -45,7 +46,7 @@ class Disjunction;
 /// @brief Header information stored in a disjunction file
 struct DisjFileInfo {
   static constexpr int VERSION = 1;     ///< current file format version
-  std::string instance;                 ///< instance name (whitespace is replaced by '_' on write)
+  std::string instance;                 ///< instance name (written as an escaped string, so it reads back exactly)
   int num_cols = 0;                     ///< number of columns of the problem the disjunction was built for
 }; /* DisjFileInfo */
 
@@ -53,7 +54,8 @@ struct DisjFileInfo {
  * @brief Write \p disj to \p filename
  * @details Writes the fields of the Disjunction base class and all of Disjunction::terms;
  *   fields of derived classes (e.g., PartialBBDisjunction::data) are not written.
- *   Fails if a column index is outside [0, info.num_cols), if the changed_* vectors of a term have different sizes,
+ *   Fails if a column index is outside [0, info.num_cols), if a changed bound is not 0 or 1,
+ *   if the changed_* vectors of a term have different sizes,
  *   or if \p save_bases is true and a basis is not a CoinWarmStartBasis.
  * @return true on success; on failure, \p error_msg describes the problem
  */
