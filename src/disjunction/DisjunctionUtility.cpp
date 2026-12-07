@@ -170,10 +170,13 @@ bool sameBounds(const OsiSolverInterface* solver1, const OsiSolverInterface* sol
 /**
  * @details Reads the solution as #getSolFromFile(const char*, std::vector<double>&) does
  * (lines "varname value"; lines starting with # or * are comments).
- * If \p obj_val is not nullptr, it is set to the value on the line starting with "# Objective value =",
- * or to NaN if there is no such line (or its value cannot be read).
+ * If \p obj_val is not nullptr, it is set to the value on the last line starting with "# Objective value ="
+ * that can be read (as in spkelle2/vpc); otherwise it is set to NaN, but callers should use the return value,
+ * since a NaN check is unreliable with -ffast-math.
+ *
+ * @return True if \p obj_val is not nullptr and an objective value was read.
  */
-void getSolFromFile(
+bool getSolFromFile(
     ///> [in] File with lines "varname value" (space-separated) and comments starting with # or *.
     const char* filename,
     ///> [out] Solution is stored here.
@@ -185,13 +188,14 @@ void getSolFromFile(
   }
   getSolFromFile(filename, sol);
   if (!filename || !obj_val) {
-    return;
+    return false;
   }
 
   std::ifstream infile(filename);
   if (!infile.is_open()) {
-    return;
+    return false;
   }
+  bool found = false;
   const std::string prefix = "# Objective value =";
   std::string line;
   while (std::getline(infile, line)) {
@@ -200,13 +204,14 @@ void getSolFromFile(
     }
     try {
       *obj_val = std::stod(line.substr(prefix.size()));
+      found = true;
     } catch (std::exception& e) {
       warning_msg(warnstring,
           "Could not read objective value. String is %s.\n",
           line.c_str());
     }
-    break;
   }
+  return found;
 } /* getSolFromFile (with objective value) */
 
 /**

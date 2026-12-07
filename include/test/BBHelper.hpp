@@ -86,7 +86,7 @@ void createStringFromBBInfoVec(const std::vector<BBInfo>& vec_info,
     std::vector<std::string>& vec_str);
 
 /**
- * Creates temporary file (in /tmp) so that it can be read by a different solver
+ * Creates temporary file (in /tmp, or in TMPFOLDER if set) so that it can be read by a different solver
  * It does not delete the file
  */
 void createTmpFileCopy(const VPCParametersNamespace::VPCParameters& params,

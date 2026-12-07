@@ -27,8 +27,10 @@ bool sameObjective(const OsiSolverInterface* solver1, const OsiSolverInterface* 
 bool sameBounds(const OsiSolverInterface* solver1, const OsiSolverInterface* solver2);
 
 /// @brief Retrieve solution from a file \p filename, and the objective value into \p obj_val (if not nullptr)
-/// when the file has a line "# Objective value = <value>"; otherwise \p obj_val is set to NaN
-void getSolFromFile(const char* filename, std::vector<double>& sol, double* obj_val);
+/// from the (last) line "# Objective value = <value>"
+/// @return Whether an objective value was read; callers should test this rather than check \p obj_val for NaN
+/// (NaN checks are unreliable with -ffast-math, which the Makefile uses)
+bool getSolFromFile(const char* filename, std::vector<double>& sol, double* obj_val);
 
 /// @brief Create temporary filename in folder \p tmp_folder (or in /tmp if \p tmp_folder is empty)
 void createTmpFilename(std::string& f_name, const std::string add_ext, const std::string tmp_folder);
