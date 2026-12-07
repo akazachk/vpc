@@ -1,0 +1,850 @@
+/**
+ * @file strengthen.cpp
+ * @author A. M. Kazachkov
+ * @date 2019-11-18
+ *
+ * Ported from akazachk/strengthening@2a93eb6 (src/cut/strengthen.cpp).
+ * Changes from there:
+ * - #getCertificateForTerm builds the term's LP itself (#getTermSolverForCertificate) and adds the changes common to all terms
+ *   (Disjunction::common_changed_var and Disjunction::common_ineqs) before the term's own changes, in the row order of CutCertificate.hpp;
+ *   in akazachk/strengthening it left the common changes out and so exited without computing anything.
+ * - Without USE_EIGEN, #getCertificate reads the certificate from the dual solution of the term LP minimizing the cut
+ *   (row prices and reduced costs), instead of throwing; with USE_EIGEN it solves the linear system on the optimal basis as before.
+ * - Failures are returned as a #CertificateStatus (or a count of 0 strengthened coefficients) instead of exiting.
+ * - Strengthening uses only the terms with a certificate (feasible terms; an infeasible term can be left out of the disjunction),
+ *   refuses disjunctions with inequalities (the original handled only bound changes, but indexed as if inequalities were bounds),
+ *   and indexes the bound multipliers the same way everywhere.
+ * - Not ported: strengthenCutS (OsiCuts version), getCertificateTrivial (empty), BalJer79_Algorithm2 (unfinished).
+ */
+#include "strengthen.hpp"
+
+#include <cmath> // abs
+#include <limits>
+
+// COIN-OR files
+#include <OsiCuts.hpp>
+#include <OsiRowCut.hpp>
+#include <OsiSolverInterface.hpp>
+#ifdef USE_CBC
+#include <CbcModel.hpp>
+#endif
+
+// Project files
+#include "Disjunction.hpp"
+#include "SolverHelper.hpp" // checkSolverOptimality, isBasicVar, setLPSolverParameters, setIPSolverParameters, addToObjectiveFromPackedVector
+#include "SolverInterface.hpp"
+#include "utility.hpp"
+#include "verify.hpp"
+
+#ifdef USE_EIGEN
+#include "eigen.hpp"
+#endif
+
+std::string certificateStatusName(const CertificateStatus status) {
+  switch (status) {
+    case CertificateStatus::SUCCESS: return "SUCCESS";
+    case CertificateStatus::TERM_INFEASIBLE: return "TERM_INFEASIBLE";
+    case CertificateStatus::TERM_NOT_SOLVED: return "TERM_NOT_SOLVED";
+    case CertificateStatus::CUT_NOT_VALID: return "CUT_NOT_VALID";
+    case CertificateStatus::CERTIFICATE_MISMATCH: return "CERTIFICATE_MISMATCH";
+    default: return "UNKNOWN";
+  }
+} /* certificateStatusName */
+
+int getNumDisjunctiveRows(const Disjunction* const disj, const int term_ind) {
+  const DisjunctiveTerm& term = disj->terms[term_ind];
+  return (int) (disj->common_changed_var.size() + disj->common_ineqs.size()
+      + term.changed_var.size() + term.ineqs.size());
+} /* getNumDisjunctiveRows */
+
+int getBoundMultiplierIndex(const Disjunction* const disj, const int term_ind, const int num_rows, const int col) {
+  return num_rows + getNumDisjunctiveRows(disj, term_ind) + col;
+} /* getBoundMultiplierIndex */
+
+/**
+ * @details The term LP is a copy of \p solver with these rows added, in this order (see CutCertificate.hpp):
+ * the bound changes common to all terms, the inequalities common to all terms, the term's bound changes, and the term's inequalities.
+ * Bound changes are added as rows x_j >= val or -x_j >= -val rather than as changed bounds, so that each has its own multiplier.
+ * The LP is solved with the objective of \p solver; if the term records its objective value,
+ * a mismatch of more than 3% (as in Disjunction::getSolverForTerm) is reported as a warning.
+ *
+ * On #CertificateStatus::SUCCESS, \p termSolver is a new solver that the caller deletes; otherwise it is nullptr.
+ */
+CertificateStatus getTermSolverForCertificate(
+    /// [out] solver for the term (nullptr unless the status is SUCCESS)
+    OsiSolverInterface*& termSolver,
+    /// [in] disjunction
+    const Disjunction* const disj,
+    /// [in] term index
+    const int term_ind,
+    /// [in] original solver
+    const OsiSolverInterface* const solver,
+    /// [in] tolerance for comparing the term's objective value with the stored one
+    const double DIFFEPS,
+    /// [in] logfile for error printing
+    FILE* logfile) {
+  termSolver = nullptr;
+  const DisjunctiveTerm& term = disj->terms[term_ind];
+  if (!term.is_feasible) {
+    return CertificateStatus::TERM_INFEASIBLE;
+  }
+
+  OsiSolverInterface* si = solver->clone();
+  const double infinity = si->getInfinity();
+
+  // Bound changes common to all terms
+  for (int i = 0; i < (int) disj->common_changed_var.size(); i++) {
+    const int col = disj->common_changed_var[i];
+    const double coeff = (disj->common_changed_bound[i] <= 0) ? 1. : -1.;
+    si->addRow(1, &col, &coeff, coeff * disj->common_changed_value[i], infinity);
+  }
+  // Inequalities common to all terms
+  for (int i = 0; i < (int) disj->common_ineqs.size(); i++) {
+    const OsiRowCut& cut = disj->common_ineqs[i];
+    si->addRow(cut.row(), cut.lb(), cut.ub());
+  }
+  // Bound changes of the term
+  for (int i = 0; i < (int) term.changed_var.size(); i++) {
+    const int col = term.changed_var[i];
+    const double coeff = (term.changed_bound[i] <= 0) ? 1. : -1.;
+    si->addRow(1, &col, &coeff, coeff * term.changed_value[i], infinity);
+  }
+  // Inequalities of the term
+  for (int i = 0; i < (int) term.ineqs.size(); i++) {
+    const OsiRowCut& cut = term.ineqs[i];
+    si->addRow(cut.row(), cut.lb(), cut.ub());
+  }
+
+  si->resolve();
+  checkSolverOptimality(si, false);
+  if (!si->isProvenOptimal()) {
+    const CertificateStatus status = si->isProvenPrimalInfeasible()
+        ? CertificateStatus::TERM_INFEASIBLE : CertificateStatus::TERM_NOT_SOLVED;
+    if (status == CertificateStatus::TERM_NOT_SOLVED) {
+      warning_msg(warnstring,
+          "getTermSolverForCertificate: LP of term %d/%d stopped without proof of optimality or infeasibility.\n",
+          term_ind + 1, (int) disj->terms.size());
+    }
+    delete si;
+    return status;
+  }
+
+  // Check against objective value, if recorded
+  if (!isInfinity(std::abs(term.obj)) && !isVal(si->getObjValue(), term.obj, DIFFEPS)) {
+    const double ratio = objectiveMismatchRatio(si->getObjValue(), term.obj, DIFFEPS);
+    if (greaterThanVal(ratio, 1.03)) {
+      warning_msg(warnstring,
+          "getTermSolverForCertificate: Objective at term %d/%d is %s; the disjunction recorded %s.\n",
+          term_ind + 1, (int) disj->terms.size(),
+          stringValue(si->getObjValue(), "%1.6f").c_str(), stringValue(term.obj, "%1.6f").c_str());
+    }
+  }
+
+  termSolver = si;
+  return CertificateStatus::SUCCESS;
+} /* getTermSolverForCertificate */
+
+/// @details Given problem is (with A an [m x n] matrix)
+///   Ax - s = b
+///   x >= 0
+///   s >= 0.
+/// Suppose the basis is B (m columns); note that some of these might be slack variables.
+/// Denote by N the remaining n columns (the cobasis).
+///
+/// If solver is proven optimal, and the cut is valid for the basis cone,
+/// then it suffices to take the inverse of the optimal basis.
+/// In particular, we want alpha^T = v^T A.
+///
+/// Note that alpha is n-dimensional, v is m-dimensional.
+/// The components of v corresponding to rows in which the slack is basic will be 0.
+///
+/// With USE_EIGEN, v is the solution of the linear system on the nonbasic rows and columns (see #calculateCertificateEigen).
+/// Without it (or if that fails), v is the dual solution of the LP min { alpha x : x in term }:
+/// the row prices y and reduced costs d = alpha - A^T y, so alpha = A^T y + d holds by construction,
+/// and LP duality gives y >= 0 on >= rows, y <= 0 on <= rows, d >= 0 at lower bounds, d <= 0 at upper bounds.
+/// For the same optimal basis the two agree.
+/// Multipliers whose sign does not fit their row or column bound, and that are within the dual feasibility tolerance (1e-7), are set to zero.
+///
+/// The objective and objective sense of \p term_solver are changed (to minimizing the cut).
+/// The certificate is checked with #checkCutHelper; on failure \p v is cleared.
+CertificateStatus getCertificate(
+    /// [out] Farkas multipliers (vector of length m + n, where m and n are the numbers of rows and columns of \p term_solver)
+    TermCutCertificate& v,
+    /// [in] number of nonzero cut coefficients
+    const int num_elem,
+    /// [in] indices of nonzero cut coefficients
+    const int* const ind,
+    /// [in] nonzero cut coefficients
+    const double* const coeff,
+    /// [in] LP solver corresponding to disjunctive term
+    OsiSolverInterface* const term_solver,
+    /// [in] logfile for error printing
+    FILE* logfile) {
+  v.clear();
+  const int num_rows = term_solver->getNumRows();
+  const int num_cols = term_solver->getNumCols();
+
+  // Get dense cut coefficients so that we can set the objective vector
+  std::vector<double> cut_coeff(num_cols, 0.0);
+  for (int i = 0; i < num_elem; i++) {
+    cut_coeff[ind[i]] = coeff[i];
+  }
+  term_solver->setObjSense(1.0);
+  term_solver->setObjective(cut_coeff.data());
+  term_solver->resolve();
+  checkSolverOptimality(term_solver, false);
+
+  if (!term_solver->isProvenOptimal()) {
+    if (term_solver->isProvenPrimalInfeasible()) {
+      return CertificateStatus::TERM_INFEASIBLE;
+    }
+    if (term_solver->isProvenDualInfeasible()) {
+      return CertificateStatus::CUT_NOT_VALID;
+    }
+    return CertificateStatus::TERM_NOT_SOLVED;
+  }
+
+  v.resize(num_rows + num_cols, 0.0);
+  bool calculated = false;
+
+#ifdef USE_EIGEN
+  term_solver->enableFactorization();
+  // Collect nonbasic variables
+  std::vector<int> rows, cols;
+  for (int var = 0; var < num_cols + num_rows; var++) {
+    if (!isBasicVar(term_solver, var)) {
+      if (var < num_cols) {
+        cols.push_back(var);
+      } else {
+        rows.push_back(var - num_cols);
+      }
+    }
+  }
+  calculated = calculateCertificateEigen(v, num_elem, ind, coeff, term_solver, rows, cols, logfile);
+  term_solver->disableFactorization();
+  if (!calculated) {
+    warning_msg(warnstring, "getCertificate: Eigen could not compute the certificate; using the dual solution instead.\n");
+    v.assign(num_rows + num_cols, 0.0);
+  }
+#endif // USE_EIGEN
+
+  if (!calculated) {
+    const double* rowPrice = term_solver->getRowPrice();
+    const double* redCost = term_solver->getReducedCost();
+    for (int row = 0; row < num_rows; row++) {
+      v[row] = rowPrice[row];
+    }
+    for (int col = 0; col < num_cols; col++) {
+      v[num_rows + col] = redCost[col];
+    }
+  }
+
+  // Zero out tiny multipliers of the wrong sign for their bound (e.g., a negative multiplier on a row with no upper bound)
+  const double DUAL_TOL = 1e-7;
+  const double infinity = term_solver->getInfinity();
+  auto clean = [&](double& y, const double lo, const double up) {
+    if (y > 0 && isInfinity(-lo, infinity) && y <= DUAL_TOL) { y = 0.; }
+    if (y < 0 && isInfinity(up, infinity) && -y <= DUAL_TOL) { y = 0.; }
+  };
+  for (int row = 0; row < num_rows; row++) {
+    clean(v[row], term_solver->getRowLower()[row], term_solver->getRowUpper()[row]);
+  }
+  for (int col = 0; col < num_cols; col++) {
+    clean(v[num_rows + col], term_solver->getColLower()[col], term_solver->getColUpper()[col]);
+  }
+
+  // Verify certificate results in same cut
+  bool should_continue = true;
+  checkCutHelper(cut_coeff, v, -1, NULL, term_solver, logfile, &should_continue);
+  if (!should_continue) {
+    v.clear();
+    return CertificateStatus::CERTIFICATE_MISMATCH;
+  }
+  return CertificateStatus::SUCCESS;
+} /* getCertificate */
+
+/// @details Builds the term's LP with #getTermSolverForCertificate (which adds the changes common to all terms, then the term's own)
+/// and calls #getCertificate on it. The certificate is laid out as in CutCertificate.hpp.
+CertificateStatus getCertificateForTerm(
+    /// [out] Farkas multipliers
+    TermCutCertificate& v,
+    /// [in] number of nonzero cut coefficients
+    const int num_elem,
+    /// [in] indices of nonzero cut coefficients
+    const int* const ind,
+    /// [in] nonzero cut coefficients
+    const double* const coeff,
+    /// [in] original solver
+    const OsiSolverInterface* const solver,
+    /// [in] disjunction
+    const Disjunction* const disj,
+    /// [in] term index
+    const int term_ind,
+    /// [in] tolerance for reconstructing disjunctive term solution
+    const double DIFFEPS,
+    /// [in] logfile for error printing
+    FILE* logfile) {
+  v.clear();
+  OsiSolverInterface* termSolver = nullptr;
+  const CertificateStatus status = getTermSolverForCertificate(termSolver, disj, term_ind, solver, DIFFEPS, logfile);
+  if (status != CertificateStatus::SUCCESS) {
+    return status;
+  }
+  const CertificateStatus cert_status = getCertificate(v, num_elem, ind, coeff, termSolver, logfile);
+  delete termSolver;
+  return cert_status;
+} /* getCertificateForTerm */
+
+/// @details One term LP is built per term (with #getTermSolverForCertificate) and reused for every cut.
+/// \p v is resized to [cut][term]; the certificate of a pair whose status is not SUCCESS is empty.
+/// @return Number of (cut, term) pairs with a certificate
+int getCertificatesForCuts(
+    /// [out] certificates, [cut][term][multiplier]
+    std::vector<CutCertificate>& v,
+    /// [out] status, [cut][term]
+    std::vector<std::vector<CertificateStatus> >& status,
+    /// [in] cuts (alpha x >= beta)
+    const OsiCuts& cuts,
+    /// [in] disjunction from which the cuts were generated
+    const Disjunction* const disj,
+    /// [in] solver on which the cuts were generated
+    const OsiSolverInterface* const solver,
+    /// [in] tolerance for comparing each term's objective value with the stored one
+    const double DIFFEPS,
+    /// [in] logfile for error printing
+    FILE* logfile) {
+  const int num_cuts = cuts.sizeRowCuts();
+  const int num_terms = disj ? (int) disj->terms.size() : 0;
+  v.assign(num_cuts, CutCertificate(num_terms));
+  status.assign(num_cuts, std::vector<CertificateStatus>(num_terms, CertificateStatus::TERM_NOT_SOLVED));
+
+  int num_certificates = 0;
+  for (int term_ind = 0; term_ind < num_terms; term_ind++) {
+    OsiSolverInterface* termSolver = nullptr;
+    const CertificateStatus term_status = getTermSolverForCertificate(termSolver, disj, term_ind, solver, DIFFEPS, logfile);
+    if (term_status != CertificateStatus::SUCCESS) {
+      for (int cut_ind = 0; cut_ind < num_cuts; cut_ind++) {
+        status[cut_ind][term_ind] = term_status;
+      }
+      continue;
+    }
+    for (int cut_ind = 0; cut_ind < num_cuts; cut_ind++) {
+      const CoinPackedVector& lhs = cuts.rowCutPtr(cut_ind)->row();
+      status[cut_ind][term_ind] = getCertificate(v[cut_ind][term_ind],
+          lhs.getNumElements(), lhs.getIndices(), lhs.getElements(), termSolver, logfile);
+      if (status[cut_ind][term_ind] == CertificateStatus::SUCCESS) {
+        num_certificates++;
+      } else {
+        v[cut_ind][term_ind].clear();
+      }
+    }
+    delete termSolver;
+  } // loop over terms
+  return num_certificates;
+} /* getCertificatesForCuts */
+
+/**
+ * @details Required:
+ * (1) original cut
+ * (2) disjunction for which the cut is valid
+ * (3) Farkas certificate for the cut for this disjunction, laid out as in CutCertificate.hpp:
+ *      the first m entries correspond to the original constraint matrix,
+ *      the next m_t entries to the disjunctive term inequalities,
+ *      the last n entries to bounds on the variables,
+ * (4) globally valid lower bounds on the disjunctive term inequalities
+ *
+ * With those, the strengthening requires finding values m_1,...,m_T (integers with sum at least 0)
+ *  str_coeff[k] = coeff[k] + min_m max_t { -u^t_k + u^t_0 (D^t_0 - \ell^t) m_t }
+ *
+ * Only terms with a certificate are used: an infeasible term (with no certificate) contains no point of the LP relaxation,
+ * so leaving it out keeps a valid disjunction. A feasible term with no certificate means nothing can be strengthened.
+ * Only disjunctions given by bound changes are handled (as in akazachk/strengthening); with inequalities, nothing is strengthened.
+ *
+ * If \p ip_solution is given and strengthening a coefficient would make the cut remove it,
+ * an error is printed and that coefficient is left unchanged.
+ *
+ * @return Number of coefficients strengthened
+ *
+ * TODO If k is nonbasic at a nonzero bound, what do we do?
+ */
+int strengthenCut(
+    /// [out] strengthened cut coefficients
+    std::vector<double>& str_coeff,
+    /// [out] strengthened cut rhs
+    double& str_rhs,
+    /// [in] number of nonzero cut coefficients
+    const int num_elem,
+    /// [in] indices of nonzero cut coefficients
+    const int* const ind,
+    /// [in] nonzero cut coefficients
+    const double* const coeff,
+    /// [in] original cut rhs
+    const double rhs,
+    /// [in] disjunction
+    const Disjunction* const disj,
+    /// [in] Farkas multipliers for each of the terms of the disjunction (each is a vector of length m + num_disj_ineqs + n)
+    const CutCertificate& v,
+    /// [in] original solver (used to get globally-valid lower bounds for the disjunctive terms)
+    const OsiSolverInterface* const solver,
+    /// [in] logfile for error printing
+    FILE* logfile,
+    /// [in] IP solution to original problem (will usually be empty unless you are debugging)
+    const std::vector<double>& ip_solution) {
+  // Set up original cut coeff and rhs
+  str_rhs = rhs;
+  str_coeff.clear();
+  str_coeff.resize(solver->getNumCols(), 0.0);
+  for (int i = 0; i < num_elem; i++) {
+    str_coeff[ind[i]] = coeff[i];
+  }
+
+  if (!disj) { return 0; }
+  const int num_rows = solver->getNumRows();
+  const int num_cols = solver->getNumCols();
+
+  if (!disj->common_ineqs.empty()) {
+    warning_msg(warnstring, "strengthenCut: disjunctions with common inequalities are not supported; cut not strengthened.\n");
+    return 0;
+  }
+
+  // Terms used for strengthening: those with a certificate
+  std::vector<int> terms;
+  for (int term_ind = 0; term_ind < (int) disj->terms.size(); term_ind++) {
+    const DisjunctiveTerm& term = disj->terms[term_ind];
+    if (!term.is_feasible) {
+      continue;
+    }
+    if (term_ind >= (int) v.size() || v[term_ind].empty()) {
+      warning_msg(warnstring, "strengthenCut: term %d is feasible but has no certificate; cut not strengthened.\n", term_ind);
+      return 0;
+    }
+    if (!term.ineqs.empty()) {
+      warning_msg(warnstring, "strengthenCut: terms with inequalities are not supported; cut not strengthened.\n");
+      return 0;
+    }
+    if ((int) v[term_ind].size() != getBoundMultiplierIndex(disj, term_ind, num_rows, num_cols)) {
+      warning_msg(warnstring, "strengthenCut: certificate of term %d has %d entries, expected %d; cut not strengthened.\n",
+          term_ind, (int) v[term_ind].size(), getBoundMultiplierIndex(disj, term_ind, num_rows, num_cols));
+      return 0;
+    }
+    terms.push_back(term_ind);
+  }
+  if (terms.size() < 2) { return 0; }
+
+  // Get globally-valid lower bound for each of the disjunctive terms
+  // and use this to set up term-by-term coefficients for strengthening
+  std::vector<double> lb_term(disj->terms.size(), 0.0); // u^t_0 (D^t_0 - ell^t)
+  for (const int term_ind : terms) {
+    const DisjunctiveTerm& term = disj->terms[term_ind];
+    const int num_common = (int) disj->common_changed_var.size();
+    const int num_disj_ineqs = num_common + (int) term.changed_var.size();
+
+    for (int bound_ind = 0; bound_ind < num_disj_ineqs; bound_ind++) {
+      const bool is_common = (bound_ind < num_common);
+      const int real_bound_ind = is_common ? bound_ind : bound_ind - num_common;
+      const int var = is_common ? disj->common_changed_var[real_bound_ind] : term.changed_var[real_bound_ind];
+      const int bound = is_common ? disj->common_changed_bound[real_bound_ind] : term.changed_bound[real_bound_ind];
+      const double val = is_common ? disj->common_changed_value[real_bound_ind] : term.changed_value[real_bound_ind];
+      const double mult = (bound <= 0) ? 1.0 : -1.0;
+      const double bd = (bound <= 0) ? solver->getColLower()[var] : solver->getColUpper()[var];
+      double lb = mult * bd;
+      if (isInfinity(std::abs(lb))) {
+        // No bound readily available; try to optimize to find one
+        // (read from the solution rather than the objective value, which would include any objective offset)
+        OsiSolverInterface* tmpSolver = solver->clone();
+        addToObjectiveFromPackedVector(tmpSolver, NULL, true);
+        setConstantObjectiveFromPackedVector(tmpSolver, mult, 1, &var);
+        tmpSolver->setObjSense(1.0);
+        tmpSolver->resolve();
+        checkSolverOptimality(tmpSolver, false);
+        if (tmpSolver->isProvenOptimal()) {
+          lb = mult * tmpSolver->getColSolution()[var];
+        }
+        delete tmpSolver;
+        if (isInfinity(std::abs(lb))) {
+          warning_msg(warnstring,
+              "Cannot strengthen cut using this disjunction because variable %d is missing its %s bound.\n",
+              var, mult > 0 ? "lower" : "upper");
+          return 0;
+        }
+      } // check if lb is infinite
+
+      const double diff = mult * val - lb; // D^t_0 - ell^t for this row
+      const double u = v[term_ind][num_rows + bound_ind];
+      if (!isZero(u) && !isZero(diff)) {
+        lb_term[term_ind] += u * diff;
+        if (isZero(lb_term[term_ind])) {
+          lb_term[term_ind] = 0.;
+        }
+      }
+    } // loop over bounds
+  } // loop over terms
+
+  // Setup monoidal cut strengthening IP (needed for more than two terms)
+  OsiSolverInterface* mono = NULL;
+
+  // Now try to strengthen the coefficients on the integer-restricted variables
+  int num_coeffs_changed = 0;
+  for (int col = 0; col < num_cols; col++) {
+    if (!solver->isInteger(col)) continue;
+
+    // Check if both lower and upper bound have positive multipliers across all terms
+    int lt_zero_ind = -1, gt_zero_ind = -1;
+    for (const int term_ind : terms) {
+      const double ukt = v[term_ind][getBoundMultiplierIndex(disj, term_ind, num_rows, col)];
+      if (lessThanVal(ukt, 0)) {
+        if (lt_zero_ind == -1) lt_zero_ind = term_ind;
+      } else if (greaterThanVal(ukt, 0)) {
+        if (gt_zero_ind == -1) gt_zero_ind = term_ind;
+      }
+      if (lt_zero_ind != -1 && gt_zero_ind != -1) break;
+    } // loop over terms
+    const double mult = (gt_zero_ind == -1) ? -1 : 1.;
+
+#ifdef USE_CBC
+    if (!mono && terms.size() > 2) {
+      mono = new SolverInterface;
+      setupMonoidalIP(mono, col, disj, terms, lb_term, v, solver, mult);
+    } else if (mono != NULL) {
+      updateMonoidalIP(mono, col, disj, terms, v, solver, mult);
+    }
+#endif
+
+    double new_coeff = str_coeff[col];
+    double new_rhs = str_rhs;
+    if (strengthenCutCoefficient(new_coeff, new_rhs, col, str_coeff[col], disj, terms, lb_term, v, solver, mono, logfile)) {
+      if (!ip_solution.empty()) {
+        const double activity = dotProduct(str_coeff.data(), ip_solution.data(), num_cols)
+            + (new_coeff - str_coeff[col]) * ip_solution[col];
+        if (lessThanVal(activity, new_rhs, 1e-3)) {
+          error_msg(errorstring,
+              "strengthenCut: Cut would remove the given IP solution after strengthening col %d (activity: %.10f, rhs: %.10f); coefficient left unchanged.\n",
+              col, activity, new_rhs);
+          writeErrorToLog(errorstring, logfile);
+          continue;
+        }
+        if (lessThanVal(activity, new_rhs)) {
+          warning_msg(warnstring, "Cut removes optimal solution after strengthening col %d. Activity: %.10f. Rhs: %.10f.\n", col, activity, new_rhs);
+        }
+      }
+      str_coeff[col] = new_coeff;
+      str_rhs = new_rhs;
+      num_coeffs_changed += 1;
+    } // if coefficient strengthened, updated num_coeffs_changed and check continued correctness
+  } // loop over cols
+
+  if (mono) { delete mono; }
+
+  return num_coeffs_changed;
+} /* strengthenCut */
+
+/// Calculate new cut coefficient (we need to minimize over monoids m)
+/// \return Whether the coefficient has changed
+bool strengthenCutCoefficient(
+    /// [out] strengthened cut coeff
+    double& str_coeff,
+    /// [out] strengthened cut rhs
+    double& str_rhs,
+    /// [in] variable for which the coefficient is being changed
+    const int var,
+    /// [in] original coeff
+    const double coeff,
+    /// [in] disjunction
+    const Disjunction* const disj,
+    /// [in] indices of the terms used (each has a certificate)
+    const std::vector<int>& terms,
+    /// [in] u^t_0 (D^t_0 - ell^t) for all t (indexed by term index)
+    const std::vector<double>& lb_term,
+    /// [in] Farkas multipliers for each of the terms of the disjunction (each is a vector of length num_rows + num_disj_term_ineqs + num_cols)
+    const CutCertificate& v,
+    /// [in] original solver
+    const OsiSolverInterface* const solver,
+    /// [in/out] monoidal cut strengthening solver (req'd for more than 2 terms),
+    OsiSolverInterface* const mono,
+    /// [in] logfile for error printing
+    FILE* logfile) {
+  const int num_terms = terms.size();
+  const int num_rows = solver->getNumRows();
+  if (num_terms < 2 || (num_terms > 2 && !mono)) {
+    str_coeff = coeff;
+    return false;
+  }
+
+  // Check if complementing is necessary (translating may be necessary too)
+  // Complementing happens if the multiplier is on the bound on var is negative, which means x_k <= bound is in effect
+  // Theory assumes that x_k >= 0 is the bound, so generically strengthening a cut
+  //   alpha x >= beta
+  // (in which x_k <= g_k is being used)
+  // is equivalent to substituting y_k = g_k - x_k and strengthening
+  //   alpha_{-k} x_{-k} + alpha_k (g_k - y_k) >= beta
+  // or (moving constant terms to the right-hand side)
+  //  alpha_{-k} x_{-k} - alpha_k y_k >= beta - alpha_k g_k.
+  // Once we have a strengthened coefficient for x_k, say gamma, we need to uncomplement to get back to the x-space:
+  //  alpha_{-k} x_{-k} - gamma_k (g_k - x_k) >= beta - alpha_k g_k
+  //  ==>  alpha_{-k} x_{-k} + gamma_k x_k >= beta + (gamma_k - alpha_k) g_k.
+  //
+  // An analogous situation happens when we have x_k >= ell_k (not equal to 0)
+  // In this case, the cut the right-hand side of the strengthened cut becomes
+  //   beta + (gamma_k - alpha_k) ell_k.
+  int lt_zero_ind = -1, gt_zero_ind = -1;
+  for (const int term_ind : terms) {
+    const double ukt = v[term_ind][getBoundMultiplierIndex(disj, term_ind, num_rows, var)];
+    if (lessThanVal(ukt, 0)) {
+      if (lt_zero_ind == -1) lt_zero_ind = term_ind;
+    } else if (greaterThanVal(ukt, 0)) {
+      if (gt_zero_ind == -1) gt_zero_ind = term_ind;
+    }
+    if (lt_zero_ind != -1 && gt_zero_ind != -1) break;
+  } // loop over terms
+  const double mult = (gt_zero_ind == -1) ? -1 : 1.;
+  // Can it happen that one of the multipliers is on the lower bound, and one is on the upper bound?
+  if (lt_zero_ind != -1 && gt_zero_ind != -1) {
+    const double uk0 = v[lt_zero_ind][getBoundMultiplierIndex(disj, lt_zero_ind, num_rows, var)];
+    const double uk1 = v[gt_zero_ind][getBoundMultiplierIndex(disj, gt_zero_ind, num_rows, var)];
+#ifdef TRACE
+    warning_msg(warnstring,
+        "CHECK: The u^t_k multipliers on variable k = %d are of different signs: u^{%d}_k = %.6e, u^{%d}_k = %.6e."
+        " This is strange and may not be handled correctly in the code.\n",
+        var, lt_zero_ind, uk0, gt_zero_ind, uk1);
+#else
+    (void) uk0; (void) uk1;
+#endif
+  }
+  str_coeff = mult * coeff;
+
+  if (num_terms == 2 && !mono) {
+    const std::vector<std::vector<int> > m_options = { {0, 0}, {1, -1}, {-1, 1}, {-2, 2}, {2, -2} };
+    double min_max_term_val = std::numeric_limits<double>::max();
+    for (const auto& m : m_options) {
+      double max_term_val = std::numeric_limits<double>::lowest();
+      for (int pos = 0; pos < num_terms; pos++) {
+        const int term_ind = terms[pos];
+        const double utk = v[term_ind][getBoundMultiplierIndex(disj, term_ind, num_rows, var)];
+        // TODO figure out safe floating point comparison
+        const double curr_val = ((mult > 0 && utk < 0) ? 0. : -utk * mult) + lb_term[term_ind] * m[pos];
+        if (curr_val > max_term_val) {
+          max_term_val = curr_val;
+        }
+      }
+      if (max_term_val < min_max_term_val) {
+        min_max_term_val = max_term_val;
+      }
+    } // loop over monoid options
+
+    if (!isZero(min_max_term_val) && !isInfinity(min_max_term_val)) {
+      str_coeff += min_max_term_val;
+    }
+  } // if mono solver not given
+  else {
+#ifdef USE_CBC
+    CbcModel model(*mono); // clones mono
+    setIPSolverParameters(&model, mono->messageHandler()->logLevel());
+    model.setMaximumSeconds(5);
+    model.branchAndBound();
+    if (model.status() != 0 || !model.isProvenOptimal()) {
+      // Might time out
+      warning_msg(warnstring, "Failed to optimize monoidal strengthening solver for var %d. Model status: %d.\n", var, model.status());
+    } else {
+      str_coeff += model.getObjValue();
+    }
+#endif
+  } // more than two terms
+
+  str_coeff *= mult; // 2024-06-06 fixed bug: previously was done after checking isVal, overcounting # str coeffs
+  if (!isVal(str_coeff, coeff)) {
+    // If complemented, adjust right-hand side
+    if (mult < 0) {
+      const double ub = solver->getColUpper()[var];
+      if (isInfinity(ub)) {
+        str_coeff = coeff;
+        return false;
+      }
+      if (!isZero(ub)) {
+        str_rhs += (str_coeff - coeff) * ub;
+      }
+    }
+
+    // Translate if the lower bound on var is nonzero
+    if (mult > 0) {
+      const double lb = solver->getColLower()[var];
+      if (isInfinity(-lb)) {
+        str_coeff = coeff;
+        return false;
+      }
+      if (!isZero(lb)) {
+        str_rhs += (str_coeff - coeff) * lb;
+      }
+    }
+    return true;
+  } // check if strengthening happened
+  else {
+    str_coeff = coeff;
+    return false;
+  }
+} /* strengthenCutCoefficient */
+
+/**
+ * @brief Creates monoidal strengthening IP
+ *
+ * @details Let d_t := u^t_0 (D^t_0 - \ell^t), for the terms t in \p terms
+ *
+ * min_{\gamma_k, m \in \Z^T} \gamma_k + \alpha_k (we leave out \alpha_k in the formulation as it is a constant)
+ *    - d_t m_t + gamma \ge -u^t_k    for all t
+ *   \sum_t m_t         \ge 0
+ *          m_t         \in \Z        for all t (we should add bounds to make it easier)
+ */
+void setupMonoidalIP(
+    /// [in/out] monoidal IP solver (memory needs to already have been allocated)
+    OsiSolverInterface* const mono,
+    /// [in] variable for which the coefficient is being changed
+    const int var,
+    /// [in] disjunction
+    const Disjunction* const disj,
+    /// [in] indices of the terms used (each has a certificate)
+    const std::vector<int>& terms,
+    /// [in] u^t_0 (D^t_0 - \ell^t) for all t (indexed by term index)
+    const std::vector<double>& lb_term,
+    /// [in] Farkas multipliers for each of the terms of the disjunction
+    const CutCertificate& v,
+    /// [in] original solver
+    const OsiSolverInterface* const solver,
+    /// [in] multiplier on utk (negative 1 if the upper bound is being used for all terms, so we will later complement)
+    const double mult) {
+  if (!disj || !mono) return;
+  const int num_terms = terms.size();
+  const int num_cols = num_terms + 1; // m_t for all t; gamma
+  const int num_rows = num_terms + 1; // \sum_t m_t \ge 0; gamma - d_t m_t \ge -u^t_k
+
+  CoinPackedMatrix mx; // create a new col-ordered matrix
+  mx.reverseOrdering(); // make it row-ordered
+  mx.setDimensions(0, num_cols);
+  mx.reserve(num_rows, 3 * num_terms, false);
+
+  std::vector<double> rowLB(num_rows, 0.);
+
+  // -d_t m_t + gamma \ge -u^t_k
+  for (int pos = 0; pos < num_terms; pos++) {
+    const int term_ind = terms[pos];
+    const int column[2] = { pos, num_terms };
+    const double element[2] = { -1. * lb_term[term_ind], 1. };
+    mx.appendRow(2, column, element);
+
+    const double utk = v[term_ind][getBoundMultiplierIndex(disj, term_ind, solver->getNumRows(), var)];
+    // TODO figure out safe floating point comparison
+    rowLB[pos] = ((mult > 0 && utk < 0) ? 0. : -utk * mult);
+  } // loop over terms
+
+  // \sum_t m_t \ge 0
+  std::vector<int> column(num_terms);
+  std::vector<double> element(num_terms, 1.);
+  for (int pos = 0; pos < num_terms; pos++) {
+    column[pos] = pos;
+  }
+  mx.appendRow(num_terms, column.data(), element.data());
+  rowLB[num_terms] = 0;
+
+  // Column bounds
+  std::vector<double> colLB(num_cols, -1 * solver->getInfinity());
+  std::vector<double> colUB(num_cols, solver->getInfinity());
+
+  // Objective
+  std::vector<double> obj(num_cols, 0.);
+  obj[num_cols - 1] = 1.;
+
+  // Load problem
+  // Defaults (in COIN-OR):
+  // colLB: 0 **** We want it to be -inf
+  // colUB: inf
+  // obj coeff: 0 **** We set it to be minimize gamma
+  // rowSense: >=
+  // rhs: 0 **** We want this to be as above
+  // rowRange: 0
+  mono->loadProblem(mx, colLB.data(), colUB.data(), obj.data(), rowLB.data(), NULL);
+  mono->disableFactorization();
+
+  for (int pos = 0; pos < num_terms; pos++) {
+    mono->setInteger(pos);
+  }
+
+  // Set message handling
+  setLPSolverParameters(mono, solver->messageHandler()->logLevel());
+} /* setupMonoidalIP */
+
+void updateMonoidalIP(
+    /// [in/out] monoidal solver (assumed to already be set up)
+    OsiSolverInterface* const mono,
+    /// [in] variable for which we are changing the coefficients
+    const int var,
+    /// [in] disjunction
+    const Disjunction* const disj,
+    /// [in] indices of the terms used (each has a certificate)
+    const std::vector<int>& terms,
+    /// [in] Farkas multipliers for each of the terms of the disjunction
+    const CutCertificate& v,
+    /// [in] original solver
+    const OsiSolverInterface* const solver,
+    /// [in] multiplier on utk (negative 1 if the upper bound is being used for all terms, so we will later complement)
+    const double mult) {
+  if (!disj || !mono) { return; }
+  for (int pos = 0; pos < (int) terms.size(); pos++) {
+    const int term_ind = terms[pos];
+    const double utk = v[term_ind][getBoundMultiplierIndex(disj, term_ind, solver->getNumRows(), var)];
+    // TODO figure out safe floating point comparison
+    mono->setRowLower(pos, ((mult > 0 && utk < 0) ? 0. : -utk * mult));
+  } // loop over terms
+} /* updateMonoidalIP */
+
+/// @details As applyStrengtheningCertificateHelper in akazachk/strengthening:
+/// each cut is strengthened with #strengthenCut using its certificate \p v[cut],
+/// and replaced (left-hand side and right-hand side) if any coefficient changed.
+/// Nothing is strengthened if the disjunction recorded an integer-feasible solution found while it was built
+/// (the terms then need not cover that solution), as in akazachk/strengthening.
+/// @return Number of cuts changed
+int strengthenCuts(
+    /// [in/out] cuts (alpha x >= beta), strengthened in place
+    OsiCuts& cuts,
+    /// [in] certificates, [cut][term][multiplier], e.g., from #getCertificatesForCuts
+    const std::vector<CutCertificate>& v,
+    /// [in] disjunction from which the cuts were generated
+    const Disjunction* const disj,
+    /// [in] solver on which the cuts were generated
+    const OsiSolverInterface* const solver,
+    /// [in] logfile for error printing
+    FILE* logfile,
+    /// [out] (optional) number of coefficients strengthened per cut
+    std::vector<int>* const num_coeffs_str) {
+  const int num_cuts = cuts.sizeRowCuts();
+  if (num_coeffs_str) { num_coeffs_str->assign(num_cuts, 0); }
+  if (!disj || disj->terms.empty() || !disj->integer_sol.empty()) {
+    return 0;
+  }
+
+  int num_cuts_changed = 0;
+  for (int cut_ind = 0; cut_ind < num_cuts && cut_ind < (int) v.size(); cut_ind++) {
+    OsiRowCut* cut = cuts.rowCutPtr(cut_ind);
+    if (!isInfinity(cut->ub(), solver->getInfinity())) {
+      continue; // only cuts alpha x >= beta (with no upper bound) are handled
+    }
+    const CoinPackedVector lhs = cut->row();
+    std::vector<double> str_coeff;
+    double str_rhs;
+    const int curr_num_coeffs_str = strengthenCut(str_coeff, str_rhs,
+        lhs.getNumElements(), lhs.getIndices(), lhs.getElements(), cut->lb(),
+        disj, v[cut_ind], solver, logfile);
+    if (num_coeffs_str) { (*num_coeffs_str)[cut_ind] = curr_num_coeffs_str; }
+
+    // Replace row if any coefficients were strengthened
+    if (curr_num_coeffs_str > 0) {
+      CoinPackedVector strCutCoeff;
+      for (int col = 0; col < (int) str_coeff.size(); col++) {
+        if (str_coeff[col] != 0.) {
+          strCutCoeff.insert(col, str_coeff[col]);
+        }
+      }
+      cut->setRow(strCutCoeff);
+      cut->setLb(str_rhs);
+      num_cuts_changed++;
+    }
+  } // loop over cuts
+  return num_cuts_changed;
+} /* strengthenCuts */

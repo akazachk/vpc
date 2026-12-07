@@ -142,6 +142,9 @@ USE_CPLEX  = 0
 USE_CLP_SOLVER = 1
 USE_CPLEX_SOLVER = 0
 CALC_COND_NUM = 0
+# Eigen (header-only) for computing Farkas certificates of cuts in src/cut/strengthen.cpp; set EIGEN_DIR to the directory holding Eigen/
+USE_EIGEN = 0
+EIGEN_DIR = /usr/include/eigen3
 
 # Concerning executable
 EXECUTABLE_STUB = vpc
@@ -248,6 +251,13 @@ ifeq ($(CALC_COND_NUM),1)
 	DEFS += -DCALC_COND_NUM
 endif
 
+# Farkas certificates of disjunctive cuts and monoidal strengthening (library code: nothing in the default vpc run calls it)
+SOURCES += cut/strengthen.cpp utility/verify.cpp
+ifeq ($(USE_EIGEN),1)
+  DEFS += -DUSE_EIGEN
+  SOURCES += utility/eigen.cpp
+endif
+
 EXECUTABLE = $(OUT_DIR)/$(EXECUTABLE_STUB)
 
 # It is important that the only thing that changes about these directories
@@ -344,6 +354,9 @@ ifeq ($(USE_CPLEX),1)
   APPLLIB        += -L${CPLEX_LIB} -lilocplex -lcplex -lm -lpthread -ldl
   CXXLINKFLAGS   += -Wl,-rpath $(CPLEX_LIB)
   #APPLLIB       += -lOsiCpx
+endif
+ifeq ($(USE_EIGEN),1)
+  APPLINCLS += -isystem $(EIGEN_DIR)
 endif
 
 ### Targets ###
