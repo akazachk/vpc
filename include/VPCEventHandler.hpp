@@ -168,6 +168,7 @@ public:
     return !savedSolution_.empty();
   }
   /// @brief Whether the LP of a child node ended neither optimal nor proven infeasible while saving the terms
+  /// (or the re-solve of a parent node's LP stopped on a time or iteration limit)
   inline bool hasUnsolvedChildLP() const {
     return unsolvedChildLP_;
   }
@@ -205,7 +206,7 @@ protected:
   PruneNodeOption pruneNode_ = PruneNodeOption::NO; ///< reason a node is pruned
   bool reachedEnd_ = false; ///< are we done?
   bool foundSolution_ = false; ///< was an integer-feasible solution found?
-  bool unsolvedChildLP_ = false; ///< did the LP of a child end neither optimal nor proven infeasible? (then the saved terms must not be used)
+  bool unsolvedChildLP_ = false; ///< did the LP of a child end neither optimal nor proven infeasible, or a parent LP re-solve stop on a limit? (then the saved terms must not be used)
   ///@}
 
   ///@{
@@ -239,6 +240,9 @@ protected:
 
   /// @brief Save node information before we reach endSearch_
   int saveInformation();
+
+  /// @brief If the re-solve of a parent node's LP in #saveInformation stopped on a time or iteration limit, set #unsolvedChildLP_ and return true
+  bool stopOnParentLPLimit(const SolverInterface* const solver, const int tmp_ind, const int node_id);
 
   /// @brief Save node information using only #stats_ and #pruned_stats_ vectors
   int saveInformationFromStats();
