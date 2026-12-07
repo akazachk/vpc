@@ -20,6 +20,7 @@
 // For option handling
 #include <exception> // std::exception
 #include <getopt.h> // getopt, getopt_long, no_argument = 0, required_argument = 1, optional_argument = 2
+#include <sys/stat.h> // stat, to check --tmp_folder
 
 // COIN-OR
 #include <OsiCuts.hpp>
@@ -1520,6 +1521,7 @@ int processArgs(int argc, char** argv) {
       {"temp",                  required_argument, 0, 't'*'1'},
       {"tikz",                  required_argument, 0, 't'*'2'},
       {"timelimit",             required_argument, 0, 't'},
+      {"tmp_folder",            required_argument, 0, 't'*'3'},
       {"use_all_ones",          required_argument, 0, 'u'*'1'},
       {"use_disj_lb",           required_argument, 0, 'u'*'2'},
       {"use_iter_bilinear",     required_argument, 0, 'u'*'3'},
@@ -1885,6 +1887,15 @@ int processArgs(int argc, char** argv) {
                       params.set(stringParam::SOLFILE, optarg);
                       break;
                     }
+      case 't'*'3': {
+                      struct stat folder_info;
+                      if (stat(optarg, &folder_info) != 0 || !S_ISDIR(folder_info.st_mode)) {
+                        error_msg(errorstring, "Error reading %s: %s is not a directory.\n", params.name(stringParam::TMPFOLDER).c_str(), optarg);
+                        exit(1);
+                      }
+                      params.set(stringParam::TMPFOLDER, optarg);
+                      break;
+                    }
       case 'k'*'1': {
                       params.save_cuts_file = optarg;
                       break;
@@ -2148,6 +2159,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "--solfile=solfile\n\tWhere to find integer optimum solution information (e.g., a mst/sol file produced by Gurobi/CPLEX/etc).\n";
                 helpstring += "--save_cuts=file\n\tAfter all rounds of cut generation (and before any branch-and-bound runs), write the VPCs to this file (gzip-compressed if the name ends in .gz).\n";
                 helpstring += "--load_cuts=file\n\tRead VPCs from this file (written with --save_cuts) instead of generating them; DISJ_TERMS is taken from the file, and VPC_GEN_TIME is then only the time to load.\n";
+                helpstring += "--tmp_folder=folder\n\tFolder for temporary files, such as the copy of the problem read by Gurobi/CPLEX (default: /tmp).\n";
                 helpstring += "-v level, --verbosity=level\n\tVerbosity level (0: print little, 1: let solver output be visible).\n";
                 helpstring += "\n# General VPC options #\n";
                 helpstring += "-c num cuts, --cutlimit=num cuts\n\tMaximum number of cuts to generate (0+ = as given, -k = k * # fractional variables at root).\n";

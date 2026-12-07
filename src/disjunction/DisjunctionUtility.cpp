@@ -208,3 +208,39 @@ void getSolFromFile(
     break;
   }
 } /* getSolFromFile (with objective value) */
+
+/**
+ * @details Same as #createTmpFilename(std::string&, const std::string), which is called when \p tmp_folder
+ * is empty (so the file is /tmp/tmpvpcXXXXXX followed by \p add_ext), except that the file is created in
+ * \p tmp_folder. The name is unique (mkstemps): the file is created empty, with its extension, to reserve
+ * the name, and its descriptor is closed. It is not deleted: a caller that writes to \p f_name overwrites it,
+ * and should remove it when done.
+ *
+ * Throws std::logic_error if the file cannot be created (for example, if \p tmp_folder does not exist).
+ */
+void createTmpFilename(std::string& f_name,
+    const std::string add_ext, const std::string tmp_folder) {
+  if (tmp_folder.empty()) {
+    createTmpFilename(f_name, add_ext);
+    return;
+  }
+
+  std::string folder = tmp_folder;
+  while (folder.size() > 1 && folder.back() == '/') {
+    folder.pop_back();
+  }
+  const std::string template_str = folder + (folder == "/" ? "" : "/") + "tmpvpcXXXXXX" + add_ext;
+  std::vector<char> template_name(template_str.begin(), template_str.end());
+  template_name.push_back('\0');
+
+  const int fd = mkstemps(template_name.data(), static_cast<int>(add_ext.size()));
+  if (fd == -1) {
+    error_msg(errorstring,
+        "Could not generate temp file %s with error %s.\n",
+        template_str.c_str(), strerror(errno));
+    throw std::logic_error(errorstring);
+  }
+  close(fd); // the name is reserved; the file is written to (by name) later
+
+  f_name = template_name.data();
+} /* createTmpFilename (in folder) */
