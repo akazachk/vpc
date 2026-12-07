@@ -528,8 +528,10 @@ int PRLP::tryOneObjective(std::vector<int>& numTimesTightRow,
 
 int PRLP::resolvePRLP(const bool tryExtraHard) {
   this->getModelPtr()->setNumberIterations(0);
-  const double timeLimit = owner->capTimeLimit(tryExtraHard ? owner->params.get(doubleParam::TIMELIMIT) : owner->params.get(doubleParam::PRLP_TIMELIMIT)); // maybe go unlimited time this round (but within what is left of TIMELIMIT)
-  setTimeLimit(this, timeLimit);
+  // Maybe go unlimited time this round (but within what is left of TIMELIMIT);
+  // the cap is recomputed before every solve below, so that later solves only get the time that is still left
+  const double baseTimeLimit = tryExtraHard ? owner->params.get(doubleParam::TIMELIMIT) : owner->params.get(doubleParam::PRLP_TIMELIMIT);
+  setTimeLimit(this, owner->capTimeLimit(baseTimeLimit));
   this->resolve();
 
 //  // If the objective value seems weird, we may want to try an initial solve
@@ -543,7 +545,7 @@ int PRLP::resolvePRLP(const bool tryExtraHard) {
 //    }
 //  }
 
-  checkSolverOptimality(this, false, timeLimit);
+  checkSolverOptimality(this, false, owner->capTimeLimit(baseTimeLimit));
 
   // If "nan" objective, then something went terribly wrong; try again
   // This can happen when repeatedly solving an OsiClpSolverInterface LP
@@ -553,18 +555,18 @@ int PRLP::resolvePRLP(const bool tryExtraHard) {
         "Encountered NaN objective value.\n");
 #endif
     this->getModelPtr()->setNumberIterations(0);
-    setTimeLimit(this, timeLimit);
+    setTimeLimit(this, owner->capTimeLimit(baseTimeLimit));
     this->initialSolve();
-    checkSolverOptimality(this, false, timeLimit);
+    checkSolverOptimality(this, false, owner->capTimeLimit(baseTimeLimit));
   }
 
   if (this->isProvenOptimal()
       && isNegInfinity(this->getObjValue(), -owner->params.get(doubleParam::INF))) {
     // We essentially have a ray, though it is not being reported as such
     // Try resolving because this fixes the issue sometimes
-    setTimeLimit(this, timeLimit);
+    setTimeLimit(this, owner->capTimeLimit(baseTimeLimit));
     this->initialSolve();
-    checkSolverOptimality(this, false, timeLimit);
+    checkSolverOptimality(this, false, owner->capTimeLimit(baseTimeLimit));
   }
 
   if (this->isProvenOptimal()) {
@@ -1741,7 +1743,8 @@ int PRLP::iterateDeepestCutPostGomory(OsiCuts & cuts,
   const double initSolveTime =
       owner->timer.get_time(
           CglVPC::VPCTimeStatsName[static_cast<int>(CglVPC::VPCTimeStats::INIT_SOLVE_TIME)]);
-  const double timeLimit = owner->capTimeLimit(owner->params.get(doubleParam::PRLP_TIMELIMIT));
+  // Time limit for each solve below, recomputed before every solve so that it is capped by the time that is still left
+  auto timeLimit = [this]() { return owner->capTimeLimit(owner->params.get(doubleParam::PRLP_TIMELIMIT)); };
 
   SolverInterface* PostGomorySolver = dynamic_cast<SolverInterface*>(origSolver->clone());
   setLPSolverParameters(PostGomorySolver, owner->params.get(VERBOSITY), owner->capTimeLimit(2 * initSolveTime));
@@ -1763,7 +1766,7 @@ int PRLP::iterateDeepestCutPostGomory(OsiCuts & cuts,
     error_msg(error_str, "Adding Gomory cuts causes LP (with original objective) to not be optimal. This cannot happen!\n"); // NB: could actually happen in subspace
     exit(1);
   }
-  setTimeLimit(PostGomorySolver, timeLimit);
+  setTimeLimit(PostGomorySolver, timeLimit());
 
   // Save this post-Gomory point as the objective for the PRLP
   setObjectiveFromStructuralPoint(PostGomorySolver->getColSolution(), NULL, origSolver, inNBSpace);
@@ -1793,7 +1796,8 @@ int PRLP::iterateDeepestCutPostGomory(OsiCuts & cuts,
   for (j = 1; j < MAX_NUM_ITER_BIL_CUTS; j++) {
     for (i = 0; i < ITER_PER_CUT; i++) {
       if (owner->reachedCutLimit()
-          || owner->reachedFailureLimit(num_cuts, num_failures)) {
+          || owner->reachedFailureLimit(num_cuts, num_failures)
+          || owner->reachedTimeLimit(CglVPC::VPCTimeStats::TOTAL_TIME, owner->params.get(doubleParam::TIMELIMIT))) {
         break;
       }
 
@@ -1811,9 +1815,9 @@ int PRLP::iterateDeepestCutPostGomory(OsiCuts & cuts,
           // It has happened (e.g., instance rlp2)
           if (PRLPPrimalRay[0] == NULL) {
             this->getModelPtr()->setNumberIterations(0);
-            setTimeLimit(this, timeLimit);
+            setTimeLimit(this, timeLimit());
             this->initialSolve();
-            checkSolverOptimality(this, false, timeLimit);
+            checkSolverOptimality(this, false, timeLimit());
             if (this->isProvenDualInfeasible()) {
               // Free memory
               if (PRLPPrimalRay.size() > 0 && PRLPPrimalRay[0]) {
@@ -1873,11 +1877,15 @@ int PRLP::iterateDeepestCutPostGomory(OsiCuts & cuts,
        *  STEP 2
        ***********/
       { // Resolve PostGomorySolver so that we can extract the new solution from it
-        setTimeLimit(PostGomorySolver, timeLimit);
+        setTimeLimit(PostGomorySolver, timeLimit());
         PostGomorySolver->resolve();
-        checkSolverOptimality(PostGomorySolver, false, timeLimit); // with pk1, it has happened that the PostGomorySolver is dual infeasible but does not say it is proven so
+        checkSolverOptimality(PostGomorySolver, false, timeLimit()); // with pk1, it has happened that the PostGomorySolver is dual infeasible but does not say it is proven so
         if (!PostGomorySolver->isProvenOptimal()
             && !PostGomorySolver->isProvenDualInfeasible()) {
+          if (hitTimeLimit(PostGomorySolver)) {
+            // Stopped by the time limit (capped by the time left), not by an error
+            return exitFromIterateDeepestCutPostGomory(num_cuts_gen, PostGomorySolver);
+          }
           error_msg(errorstring,
               "Cut %d, iter %d: Iterative solver not proven optimal or dual infeasible.\n",
               j, i);
@@ -1888,9 +1896,9 @@ int PRLP::iterateDeepestCutPostGomory(OsiCuts & cuts,
         if (isNegInfinity(PostGomorySolver->getObjValue(), -owner->params.get(doubleParam::INF))) {
           // We essentially have a ray, though it is not being reported as such
           // Try resolving because this fixes the issue sometimes
-          setTimeLimit(PostGomorySolver, timeLimit);
+          setTimeLimit(PostGomorySolver, timeLimit());
           PostGomorySolver->initialSolve();
-          checkSolverOptimality(PostGomorySolver, false, timeLimit);
+          checkSolverOptimality(PostGomorySolver, false, timeLimit());
 
           if (!PostGomorySolver->isProvenDualInfeasible()) {
             if (owner->params.get(intParam::VERBOSITY) > 0) { warning_msg(warnstring,
@@ -1916,9 +1924,9 @@ int PRLP::iterateDeepestCutPostGomory(OsiCuts & cuts,
 
           // It has happened (e.g., instance rlp2)
           if (PostGomorySolverPrimalRay[0] == NULL) {
-            setTimeLimit(PostGomorySolver, timeLimit);
+            setTimeLimit(PostGomorySolver, timeLimit());
             PostGomorySolver->initialSolve();
-            checkSolverOptimality(PostGomorySolver, false, timeLimit);
+            checkSolverOptimality(PostGomorySolver, false, timeLimit());
             if (PostGomorySolver->isProvenDualInfeasible()) {
               // Free memory
               if (PostGomorySolverPrimalRay.size() > 0 && PostGomorySolverPrimalRay[0]) {
@@ -2003,7 +2011,7 @@ int PRLP::exitFromIterateDeepestCutPostGomory(const int num_cuts_gen,
   }
 
   this->getModelPtr()->setNumberIterations(0);
-  this->getModelPtr()->setMaximumSeconds(owner->params.get(doubleParam::PRLP_TIMELIMIT));
+  setTimeLimit(this, owner->capTimeLimit(owner->params.get(doubleParam::PRLP_TIMELIMIT)));
 
   this->setHintParam(OsiDoPresolveInInitial, owner->params.get(intConst::PRLP_PRESOLVE) >= 1);
   this->setHintParam(OsiDoPresolveInResolve, owner->params.get(intConst::PRLP_PRESOLVE) >= 2);

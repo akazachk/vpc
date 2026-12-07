@@ -3,6 +3,7 @@
 #include "SolverInterface.hpp"
 #include "utility.hpp"
 
+#include <CoinTime.hpp>
 #include <OsiCuts.hpp>
 
 void initializeSolver(
@@ -350,12 +351,18 @@ bool solveFromHotStart(
  * Sometimes cleanup helps.
  * Sometimes things break after enabling factorization (e.g., secondary status = 0, but sum infeasibilities > 0).
  *
+ * \p timeLimit is the time allowed for all of the re-solves done here together, not for each one,
+ * so that the re-solves cannot run several times past the caller's limit; once it is used up, no more re-solves are done.
+ *
  * @return OsiSolverInterface::isProvenOptimal()
  */
 bool checkSolverOptimality(OsiSolverInterface* const solver,
     const bool exitOnDualInfeas, const double timeLimit,
     const int maxNumResolves) {
   int resolve_count = 0;
+  const bool hasTimeLimit = (timeLimit >= 0. && timeLimit < std::numeric_limits<double>::max());
+  const double deadline = hasTimeLimit ? CoinCpuTime() + timeLimit : 0.;
+  auto hasTimeLeft = [&]() { return !hasTimeLimit || CoinCpuTime() < deadline; };
 #ifdef USE_CLP
   OsiClpSolverInterface* clpsolver = NULL;
   try {
@@ -363,18 +370,23 @@ bool checkSolverOptimality(OsiSolverInterface* const solver,
   } catch (std::exception& e) {
     // Disregard / catch below
   }
+  // Set the time limit for the next re-solve to what is left of timeLimit; returns false if nothing is left
+  auto setResolveTimeLimit = [&]() {
+    if (!hasTimeLeft()) { return false; }
+    clpsolver->getModelPtr()->setMaximumSeconds(hasTimeLimit ? deadline - CoinCpuTime() : timeLimit);
+    return true;
+  };
   if (clpsolver && maxNumResolves > 0) {
     // If it is supposedly proven primal infeasible, might be good to do a resolve first
     // This is, e.g., something that arises with miplib2003/pp08aCUTS_presolved -32
-    if (clpsolver->isProvenPrimalInfeasible()) {
+    if (clpsolver->isProvenPrimalInfeasible() && setResolveTimeLimit()) {
       clpsolver->getModelPtr()->setNumberIterations(0);
-      clpsolver->getModelPtr()->setMaximumSeconds(timeLimit);
       clpsolver->resolve();
       resolve_count++;
     }
 
     // First clean
-    if (resolve_count < maxNumResolves) {
+    if (resolve_count < maxNumResolves && hasTimeLeft()) {
       int status = clpsolver->getModelPtr()->secondaryStatus();
       bool is_cleaned = false;
       if (status == 2 || !isZero(clpsolver->getModelPtr()->sumPrimalInfeasibilities())) {
@@ -406,17 +418,18 @@ bool checkSolverOptimality(OsiSolverInterface* const solver,
                 + clpsolver->getModelPtr()->sumDualInfeasibilities();
         resolve = (!isZero(curr_infeas) && (resolve_count == 0 || curr_infeas < infeas))
             || (resolve_count == 0);
-        if (resolve) {
+        if (resolve && setResolveTimeLimit()) {
           clpsolver->getModelPtr()->setNumberIterations(0);
-          clpsolver->getModelPtr()->setMaximumSeconds(timeLimit);
           clpsolver->resolve();
           resolve_count++;
+        } else {
+          resolve = false; // stop if out of time
         }
         infeas = curr_infeas;
       }
 
       // If dual infeas -> primal infeas, do a dual resolve, which should fix the issue
-      if (oldStatusDualInfeasible && clpsolver->isProvenPrimalInfeasible()) {
+      if (oldStatusDualInfeasible && clpsolver->isProvenPrimalInfeasible() && hasTimeLeft()) {
         clpsolver->getModelPtr()->dual(2,0); // just do values pass
         if (!clpsolver->isProvenDualInfeasible() && !clpsolver->isProvenOptimal()) {
           clpsolver->getModelPtr()->setProblemStatus(2);
@@ -424,10 +437,9 @@ bool checkSolverOptimality(OsiSolverInterface* const solver,
         }
       }
 
-      if (oldStatusOptimal && clpsolver->isProvenPrimalInfeasible()) {
+      if (oldStatusOptimal && clpsolver->isProvenPrimalInfeasible() && setResolveTimeLimit()) {
         clpsolver->enableFactorization();
         clpsolver->getModelPtr()->setNumberIterations(0);
-        clpsolver->getModelPtr()->setMaximumSeconds(timeLimit);
         clpsolver->resolve();
         resolve_count++;
         clpsolver->disableFactorization();
@@ -436,7 +448,9 @@ bool checkSolverOptimality(OsiSolverInterface* const solver,
       // Clean once more if needed and possible
       status = clpsolver->getModelPtr()->secondaryStatus();
       is_cleaned = false;
-      if (status == 2
+      if (!hasTimeLeft()) {
+        // out of time; no more cleaning
+      } else if (status == 2
           || !isZero(clpsolver->getModelPtr()->sumPrimalInfeasibilities())) {
         clpsolver->getModelPtr()->cleanup(1);
         is_cleaned = true;
@@ -460,7 +474,7 @@ bool checkSolverOptimality(OsiSolverInterface* const solver,
     return false;
   } else if (!(solver->isProvenOptimal())) {
     // Sometimes need to resolve once more to get the correct status
-    if (resolve_count < maxNumResolves) {
+    if (resolve_count < maxNumResolves && hasTimeLeft()) {
       solver->resolve();
     }
     if (solver->isProvenPrimalInfeasible()) {
