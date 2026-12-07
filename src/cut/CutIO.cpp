@@ -15,111 +15,13 @@
 #include <OsiCuts.hpp>
 #include <OsiRowCut.hpp>
 
-namespace {
+#include "TokenIO.hpp"
 
-bool endsWith(const std::string& str, const std::string& suffix) {
-  return str.size() >= suffix.size()
-    && str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
-/// Replace whitespace so that a name is a single token
-std::string toToken(const std::string& name) {
-  if (name.empty()) return "UNKNOWN";
-  std::string tok = name;
-  for (char& c : tok) {
-    if (std::isspace(static_cast<unsigned char>(c))) c = '_';
-  }
-  return tok;
-}
-
-void appendDouble(std::string& line, const double val) {
-  char buf[40];
-  std::snprintf(buf, sizeof(buf), " %.17g", val);
-  line += buf;
-}
-
-void appendInt(std::string& line, const long val) {
-  char buf[32];
-  std::snprintf(buf, sizeof(buf), " %ld", val);
-  line += buf;
-}
-
-/// Whitespace tokenizer over the full file contents, with helpers that report what went wrong
-class Tokenizer {
-  public:
-    explicit Tokenizer(const std::string& text) : text_(text), pos_(0) {}
-
-    bool next(std::string& tok) {
-      while (pos_ < text_.size() && std::isspace(static_cast<unsigned char>(text_[pos_]))) pos_++;
-      if (pos_ >= text_.size()) return false;
-      const size_t start = pos_;
-      while (pos_ < text_.size() && !std::isspace(static_cast<unsigned char>(text_[pos_]))) pos_++;
-      tok = text_.substr(start, pos_ - start);
-      return true;
-    }
-
-    bool expect(const std::string& keyword, std::string& error_msg) {
-      std::string tok;
-      if (!next(tok)) {
-        error_msg = "unexpected end of file; expected \"" + keyword + "\"";
-        return false;
-      }
-      if (tok != keyword) {
-        error_msg = "expected \"" + keyword + "\" but found \"" + tok + "\"";
-        return false;
-      }
-      return true;
-    }
-
-    bool readString(std::string& val, const std::string& what, std::string& error_msg) {
-      if (!next(val)) {
-        error_msg = "unexpected end of file while reading " + what;
-        return false;
-      }
-      return true;
-    }
-
-    bool readInt(long& val, const std::string& what, std::string& error_msg) {
-      std::string tok;
-      if (!readString(tok, what, error_msg)) return false;
-      char* end = nullptr;
-      errno = 0;
-      val = std::strtol(tok.c_str(), &end, 10);
-      if (errno != 0 || end == tok.c_str() || *end != '\0') {
-        error_msg = "could not parse integer for " + what + " from \"" + tok + "\"";
-        return false;
-      }
-      return true;
-    }
-
-    bool readDouble(double& val, const std::string& what, std::string& error_msg) {
-      std::string tok;
-      if (!readString(tok, what, error_msg)) return false;
-      char* end = nullptr;
-      val = std::strtod(tok.c_str(), &end); // ERANGE is fine: overflow gives +/-HUGE_VAL, which is what was written
-      if (end == tok.c_str() || *end != '\0') {
-        error_msg = "could not parse number for " + what + " from \"" + tok + "\"";
-        return false;
-      }
-      return true;
-    }
-
-    /// Read "KEYWORD <int>"
-    bool readKeyInt(const std::string& keyword, long& val, std::string& error_msg) {
-      return expect(keyword, error_msg) && readInt(val, keyword, error_msg);
-    }
-
-    /// Read "KEYWORD <double>"
-    bool readKeyDouble(const std::string& keyword, double& val, std::string& error_msg) {
-      return expect(keyword, error_msg) && readDouble(val, keyword, error_msg);
-    }
-
-  private:
-    const std::string& text_;
-    size_t pos_;
-}; /* Tokenizer */
-
-} // namespace
+using TokenIO::endsWith;
+using TokenIO::toToken;
+using TokenIO::appendDouble;
+using TokenIO::appendInt;
+using TokenIO::Tokenizer;
 
 bool writeCutsToFile(const std::string& filename, const CutFileInfo& info,
     const std::vector<OsiCuts>& cuts_by_round, std::string& error_msg) {
