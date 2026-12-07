@@ -1320,6 +1320,7 @@ int wrapUp(int retCode, int argc, char** argv) {
     fprintf(logfile, "%s,", instname.c_str());
     fprintf(logfile, "DONE\n");
     fclose(logfile); // closes params.logfile
+    params.logfile = NULL; // so an error raised after this point is not written to the closed file
   }
 
 #ifdef TRACE

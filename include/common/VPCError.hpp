@@ -46,7 +46,9 @@ private:
  * @brief Call #fail with message \p msg if \p condition is false.
  * @details If \p catchable is false, print \p msg to stderr and abort instead
  * (for an error that should stop the program with a core dump; in the vpc binary,
- * the SIGABRT handler then records it in the log and exits with code 1).
+ * the SIGABRT handler then writes a generic signal line to the log and exits with code 1;
+ * \p msg itself goes only to stderr).
+ * A catchable error is not printed where it is raised: the caller (e.g., main) prints e.what().
  */
 inline void verify(const bool condition, const std::string& msg = "", const bool catchable = true) {
   if (condition) {

@@ -181,7 +181,9 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
         dynamic_cast<OsiClpSolverInterface*>(BBSolver)->getModelPtr()->moreSpecialOptions() + 256);
   } catch (std::exception& e) {
     std::cerr << "Unable to cast solver as OsiClpSolverInterface." << std::endl;
-    fail("Unable to cast solver as OsiClpSolverInterface.", true); // message already printed above
+    // Message printed above; as before this change, it is not written to the log.
+    // (Unreachable in practice: a pointer dynamic_cast returns NULL rather than throwing.)
+    fail("Unable to cast solver as OsiClpSolverInterface.", true);
   }
 #endif
 
