@@ -21,6 +21,7 @@
 #include "SolverInterface.hpp"
 #include "nbspace.hpp"
 #include "utility.hpp"
+#include "VPCError.hpp" // fail
 #include "VPCEventHandler.hpp"
 using namespace VPCParametersNamespace;
 
@@ -1215,7 +1216,7 @@ CglVPC::ExitReason CglVPC::setupConstraints(
           "CglVPC::setupConstraints: Warm start information not accepted for term %d/%d.\n",
           tmp_ind + 1, num_normal_terms);
       writeErrorToLog(errorstring, params.logfile);
-      exit(1);
+      fail(errorstring, true);
     }
 
     // Resolve and check the objective matches
@@ -1269,7 +1270,7 @@ CglVPC::ExitReason CglVPC::setupConstraints(
               tmp_ind, num_normal_terms, stringValue(term->obj, "%1.3f").c_str(),
               stringValue(termSolver->getObjValue(), "%1.3f").c_str());
           writeErrorToLog(errorstring, params.logfile);
-          exit(1);
+          fail(errorstring, true);
         } else {
           if (params.get(intParam::VERBOSITY) > 0) { warning_msg(warnstring,
               "CglVPC::setupConstraints: Objective at disjunctive term %d/%d is incorrect. Before, it was %s, now it is %s.\n",
