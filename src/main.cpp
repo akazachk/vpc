@@ -1350,6 +1350,8 @@ int processArgs(int argc, char** argv) {
       {"random_seed",           required_argument, 0, 'r'*'1'},
       {"rounds",                required_argument, 0, 'r'},
       {"prlp_timelimit",        required_argument, 0, 'R'},
+      {"prlp_iterlimit_mult",   required_argument, 0, 'R'*'1'},
+      {"prlp_iterlimit_per_col",required_argument, 0, 'R'*'2'},
       {"solfile",               required_argument, 0, 's'*'1'},
       {"temp",                  required_argument, 0, 't'*'1'},
       {"tikz",                  required_argument, 0, 't'*'2'},
@@ -1794,6 +1796,17 @@ int processArgs(int argc, char** argv) {
                   params.set(doubleParam::TIMELIMIT, 7200);
                   break;
                 }
+      case 'R'*'1':
+      case 'R'*'2': {
+                  double val;
+                  doubleParam param = (inp == 'R'*'1') ? doubleParam::PRLP_ITERLIMIT_MULT : doubleParam::PRLP_ITERLIMIT_PER_COL;
+                  if (!parseDouble(optarg, val)) {
+                    error_msg(errorstring, "Error reading %s. Given value: %s.\n", params.name(param).c_str(), optarg);
+                    exit(1);
+                  }
+                  params.set(param, val);
+                  break;
+                }
       case 'R': {
                   double val;
                   doubleParam param = doubleParam::PRLP_TIMELIMIT;
@@ -1980,7 +1993,8 @@ int processArgs(int argc, char** argv) {
                 helpstring += "-g -1/0/1, --gomory=-1/0/1\n\t0: do not use Gomory cuts before generating VPCs, +/-1: generate Gomory cuts before generating VPCs (-1: only gen, +1: also apply to LP).\n";
                 helpstring += "-m mode, --mode=mode\n\tMode for generating disjunction(s). 0: partial b&b tree, 1: splits, 2: crosses (not implemented), 3: custom, 4: do set of disj_terms.\n";
                 helpstring += "-r num rounds, --rounds=num rounds\n\tNumber of rounds of cuts to apply.\n";
-                helpstring += "-R num seconds, --prlp_timelimit=num seconds\n\tNumber of seconds allotted for solving the PRLP.\n";
+                helpstring += "-R num seconds, --prlp_timelimit=num seconds\n\tBackstop time limit for each PRLP solve (also capped by what is left of --timelimit); -1 = set it from the time of the first PRLP solve, as in earlier versions (results then depend on machine speed).\n";
+                helpstring += "--prlp_iterlimit_mult=alpha, --prlp_iterlimit_per_col=beta\n\tEach PRLP resolve is limited to max(alpha * iterations of the first PRLP solve, beta * number of PRLP columns) simplex iterations (defaults 10 and 3; both 0 = no limit). Unlike time limits, this makes cut generation reproducible.\n";
                 helpstring += "-t num seconds, --timelimit=num seconds\n\tTotal number of seconds allotted for cut generation.\n";
                 helpstring += "\n# Partial branch-and-bound options #\n";
                 helpstring += "-s strategy, --partial_bb_strategy=strategy\n\tPartial branch-and-bound strategy; this is a complicated parameter, and the user should check params.hpp for the description.\n";

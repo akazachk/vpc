@@ -108,8 +108,10 @@ enum doubleParam {
   IP_OBJ, ///< way to give just the objective for this instance rather than reading it from a file
   MIN_ORTHOGONALITY, ///< minimum orthogonality between cuts added to the collection
   PARTIAL_BB_TIMELIMIT, ///< time allotted for generating partial b&b tree
-  PRLP_TIMELIMIT, ///< -1 = unlimited time for initial solve, and then half that time subsequently; -2 = unlimited time always
+  PRLP_TIMELIMIT, ///< backstop time limit (seconds) for each PRLP solve, capped by what is left of TIMELIMIT; -1 = set from the CPU time of the first PRLP solve (at least MIN_PRLP_TIMELIMIT), as in earlier versions (not reproducible)
   TIMELIMIT, ///< time limit used for overall cut generation process
+  PRLP_ITERLIMIT_MULT, ///< alpha in the per-resolve PRLP iteration limit max(alpha * (iterations of first PRLP solve), beta * (PRLP columns)); alpha = beta = 0 means no iteration limit
+  PRLP_ITERLIMIT_PER_COL, ///< beta in the per-resolve PRLP iteration limit (see PRLP_ITERLIMIT_MULT)
   NUM_DOUBLE_PARAMS ///< number of double params
 }; /* doubleParam */
 /// String-valued parameters
@@ -154,7 +156,7 @@ enum class doubleConst {
   DIFFEPS, ///< to check whether something is different enough to throw an error
   RAYEPS, ///< value for which a ray coefficient will be treated as zero
   // Time limits
-  MIN_PRLP_TIMELIMIT, ///< minimum amount of time allotted for solving/resolving PRLP
+  MIN_PRLP_TIMELIMIT, ///< minimum amount of time allotted for solving/resolving PRLP (legacy PRLP_TIMELIMIT = -1); also the average resolve time at which we stop trying objectives
   // Safety related constants:
   EPS_COEFF, ///< any cut coefficient smaller than this will be replaced by zero
   EPS_COEFF_LUB, ///< for variables with large upper bound, any cut coefficient smaller than this will be replaced by zero
@@ -594,7 +596,13 @@ struct VPCParameters {
           60, 0., std::numeric_limits<double>::max())},
     {doubleParam::PRLP_TIMELIMIT,
         DoubleParameter(doubleParam::PRLP_TIMELIMIT, "PRLP_TIMELIMIT",
-            -1, -1., std::numeric_limits<double>::max())},
+            60, -1., std::numeric_limits<double>::max())},
+    {doubleParam::PRLP_ITERLIMIT_MULT,
+        DoubleParameter(doubleParam::PRLP_ITERLIMIT_MULT, "PRLP_ITERLIMIT_MULT",
+            10, 0., std::numeric_limits<double>::max())},
+    {doubleParam::PRLP_ITERLIMIT_PER_COL,
+        DoubleParameter(doubleParam::PRLP_ITERLIMIT_PER_COL, "PRLP_ITERLIMIT_PER_COL",
+            3, 0., std::numeric_limits<double>::max())},
     {doubleParam::PARTIAL_BB_TIMELIMIT,
         DoubleParameter(doubleParam::PARTIAL_BB_TIMELIMIT, "PARTIAL_BB_TIMELIMIT",
             3600, 0., std::numeric_limits<double>::max())},

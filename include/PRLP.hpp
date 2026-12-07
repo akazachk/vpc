@@ -35,6 +35,11 @@ public:
   int num_obj_tried; ///< number of times PRLP was solved
   int num_cuts; ///< number of times a cut was generated
   int num_failures; ///< number of times the solve was unsuccessful (e.g., duplicate cut)
+  int iter_limit; ///< simplex iteration limit for each resolve (set in setup() from the first solve; see PRLP_ITERLIMIT_MULT)
+  long total_resolve_iters; ///< total simplex iterations over all resolves (used to detect that resolves are too slow)
+
+  /// @brief Iteration limit for one solve: #iter_limit, or 10 times that when trying extra hard
+  int getIterLimit(const bool tryExtraHard = false) const;
 
   /// @brief Default constructor
   PRLP();

@@ -384,7 +384,19 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
   const double end = CoinCpuTime();
   owner->timer.end_timer(static_cast<int>(CglVPC::VPCTimeStats::PRLP_SOLVE_TIME));
 
-  // Set PRLP time limit based on this initial solve, if the time is not yet set and it is not permanently set to infinity
+  // Set the per-resolve iteration limit from this first solve and the size of the PRLP.
+  // Iteration counts do not depend on machine speed, so (unlike a time limit) this keeps cut generation reproducible.
+  {
+    const double alpha = owner->params.get(doubleParam::PRLP_ITERLIMIT_MULT);
+    const double beta = owner->params.get(doubleParam::PRLP_ITERLIMIT_PER_COL);
+    const double limit = CoinMax(alpha * this->getIterationCount(), beta * this->getNumCols());
+    this->iter_limit = (limit <= 0. || limit >= std::numeric_limits<int>::max())
+        ? std::numeric_limits<int>::max()
+        : CoinMax(1, static_cast<int>(std::ceil(limit)));
+    this->total_resolve_iters = 0;
+  }
+
+  // Legacy (PRLP_TIMELIMIT = -1): set PRLP time limit based on the time of this initial solve
   if (isVal(owner->params.get(doubleParam::PRLP_TIMELIMIT), -1.)) {
     owner->params.set(doubleParam::PRLP_TIMELIMIT,
         CoinMax(owner->params.get(doubleConst::MIN_PRLP_TIMELIMIT), (end - start)));
@@ -470,6 +482,8 @@ void PRLP::initialize(const PRLP* const source) {
     this->num_obj_tried = source->num_obj_tried;
     this->num_cuts = source->num_cuts;
     this->num_failures = source->num_failures;
+    this->iter_limit = source->iter_limit;
+    this->total_resolve_iters = source->total_resolve_iters;
   }
   else {
     this->owner = NULL;
@@ -484,8 +498,18 @@ void PRLP::initialize(const PRLP* const source) {
     this->num_obj_tried = 0;
     this->num_cuts = 0;
     this->num_failures = 0;
+    this->iter_limit = std::numeric_limits<int>::max();
+    this->total_resolve_iters = 0;
   }
 } /* initialize */
+
+int PRLP::getIterLimit(const bool tryExtraHard) const {
+  if (!tryExtraHard || this->iter_limit == std::numeric_limits<int>::max()) {
+    return this->iter_limit;
+  }
+  const long extra = 10L * this->iter_limit;
+  return (extra >= std::numeric_limits<int>::max()) ? std::numeric_limits<int>::max() : static_cast<int>(extra);
+} /* getIterLimit */
 
 void PRLP::setObjectiveFromStructuralPoint(const double* const pointVals,
     const double* const pointSlack, const OsiSolverInterface* const origSolver,
@@ -530,7 +554,9 @@ int PRLP::resolvePRLP(const bool tryExtraHard) {
   this->getModelPtr()->setNumberIterations(0);
   const double timeLimit = owner->capTimeLimit(tryExtraHard ? owner->params.get(doubleParam::TIMELIMIT) : owner->params.get(doubleParam::PRLP_TIMELIMIT)); // maybe go unlimited time this round (but within what is left of TIMELIMIT)
   setTimeLimit(this, timeLimit);
+  this->getModelPtr()->setMaximumIterations(getIterLimit(tryExtraHard));
   this->resolve();
+  this->total_resolve_iters += this->getIterationCount();
 
 //  // If the objective value seems weird, we may want to try an initial solve
 //  if (this->isProvenOptimal()) {
@@ -1443,6 +1469,7 @@ int PRLP::targetStrongAndDifferentCuts(const double beta, OsiCuts& cuts,
   owner->timer.start_timer(PRLP_SOLVE_TIME);
   this->getModelPtr()->setNumberIterations(0);
   setTimeLimit(this, owner->capTimeLimit(owner->params.get(doubleParam::TIMELIMIT)));
+  this->getModelPtr()->setMaximumIterations(getIterLimit(true));
   this->initialSolve();
   setSolverSolution(this, 0);
   owner->timer.end_timer(PRLP_SOLVE_TIME);
@@ -1744,7 +1771,10 @@ int PRLP::iterateDeepestCutPostGomory(OsiCuts & cuts,
   const double timeLimit = owner->capTimeLimit(owner->params.get(doubleParam::PRLP_TIMELIMIT));
 
   SolverInterface* PostGomorySolver = dynamic_cast<SolverInterface*>(origSolver->clone());
-  setLPSolverParameters(PostGomorySolver, owner->params.get(VERBOSITY), owner->capTimeLimit(2 * initSolveTime));
+  // Time limit for the post-Gomory LP: the PRLP backstop, or (legacy, PRLP_TIMELIMIT = -1) twice the initial LP solve time
+  const double postGomoryTimeLimit = isVal(owner->params.get(doubleParam::PRLP_TIMELIMIT), -1.)
+      ? 2 * initSolveTime : owner->params.get(doubleParam::PRLP_TIMELIMIT);
+  setLPSolverParameters(PostGomorySolver, owner->params.get(VERBOSITY), owner->capTimeLimit(postGomoryTimeLimit));
 
   // Add GMICs
   OsiCuts GMICs;
