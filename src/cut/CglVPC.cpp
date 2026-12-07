@@ -953,11 +953,12 @@ CglVPC::ExitReason CglVPC::initializeSolverWithRootChanges(
 
     // For debugging purposes, verify that the stored root objective matches
     if (num_added_ineqs == 0) {
-      const double newval = vpcsolver->getObjValue();
+      double newval = vpcsolver->getObjValue();
       const double savedval = !isInfinity(disj->root_obj) ? disj->root_obj : vpcsolver->getObjValue();
       const double epsilon = params.get(doubleConst::DIFFEPS);
       if (!isVal(newval, savedval, epsilon)) {
         vpcsolver->resolve();
+        newval = vpcsolver->getObjValue(); // compare the value after the retry
       }
       if (!isVal(newval, savedval, epsilon)) {
         double ratio = 1.;
@@ -1167,11 +1168,12 @@ CglVPC::ExitReason CglVPC::setupConstraints(
     // Check objective value against what is stored (if it is finite)
     if (term->is_feasible && !isInfinity(term->obj)) {
       // Sometimes we run into a few issues getting the ``right'' value
-      const double newval = termSolver->getObjValue();
+      double newval = termSolver->getObjValue();
       const double savedval = term->obj;
       const double epsilon = params.get(doubleConst::DIFFEPS);
       if (!isVal(newval, savedval, epsilon)) {
         termSolver->resolve();
+        newval = termSolver->getObjValue(); // compare the value after the retry
       }
       if (!isVal(newval, savedval, epsilon)) {
         double ratio = 1.;
