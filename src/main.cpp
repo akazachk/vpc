@@ -373,8 +373,8 @@ int main(int argc, char** argv) {
 
   //====================================================================================================//
   // Cuts can be read from a file instead of generated (--load_cuts), and generated cuts can be saved (--save_cuts)
-  const bool LOAD_CUTS = !params.get(stringParam::LOAD_CUTS).empty();
-  const bool SAVE_CUTS = !params.get(stringParam::SAVE_CUTS).empty();
+  const bool LOAD_CUTS = !params.load_cuts_file.empty();
+  const bool SAVE_CUTS = !params.save_cuts_file.empty();
   CutFileInfo savedCutFileInfo;
   savedCutFileInfo.instance = instname;
   savedCutFileInfo.num_cols = solver->getNumCols();
@@ -382,7 +382,7 @@ int main(int argc, char** argv) {
   savedCutFileInfo.rounds.resize(num_rounds);
   if (LOAD_CUTS) {
     // The file was read in startUp (so that DISJ_TERMS from the file is printed with the parameters); check it matches this problem
-    const std::string cutfile = params.get(stringParam::LOAD_CUTS);
+    const std::string cutfile = params.load_cuts_file;
     if (loadedCutFileInfo.num_cols != solver->getNumCols()) {
       error_msg(errorstring, "Cut file %s was written for a problem with %d columns, but this problem has %d columns.\n",
           cutfile.c_str(), loadedCutFileInfo.num_cols, solver->getNumCols());
@@ -968,7 +968,7 @@ int main(int argc, char** argv) {
   //====================================================================================================//
   // Save cuts (if requested), before branch-and-bound so they are kept even if B&B does not finish
   if (SAVE_CUTS) {
-    const std::string cutfile = params.get(stringParam::SAVE_CUTS);
+    const std::string cutfile = params.save_cuts_file;
     CutFileInfo toSave = savedCutFileInfo;
     toSave.rounds.resize(num_rounds);
     std::vector<OsiCuts> cutsToSave(vpcs_by_round.begin(), vpcs_by_round.begin() + num_rounds);
@@ -1166,8 +1166,8 @@ int startUp(int argc, char** argv) {
   }
   // Read cuts now (if --load_cuts), so that the number of disjunctive terms from the file
   // is used for output file names and is what gets printed with the parameters (overriding -d)
-  if (!params.get(stringParam::LOAD_CUTS).empty()) {
-    const std::string cutfile = params.get(stringParam::LOAD_CUTS);
+  if (!params.load_cuts_file.empty()) {
+    const std::string cutfile = params.load_cuts_file;
     std::string cut_io_error;
     if (!readCutsFromFile(cutfile, loadedCutFileInfo, loadedCuts, cut_io_error)) {
       error_msg(errorstring, "Unable to load cuts from %s: %s.\n", cutfile.c_str(), cut_io_error.c_str());
@@ -1867,11 +1867,11 @@ int processArgs(int argc, char** argv) {
                       break;
                     }
       case 'k'*'1': {
-                      params.set(stringParam::SAVE_CUTS, optarg);
+                      params.save_cuts_file = optarg;
                       break;
                     }
       case 'k'*'2': {
-                      params.set(stringParam::LOAD_CUTS, optarg);
+                      params.load_cuts_file = optarg;
                       break;
                     }
       case 's': {
