@@ -1182,6 +1182,15 @@ bool VPCEventHandler::setupDisjunctiveTerm(
     tmpSolver->resolve();
   }
   const bool isFeasible = tmpSolver != NULL && checkSolverOptimality(tmpSolver, true);
+  if (tmpSolver != NULL && !isFeasible && !tmpSolver->isProvenPrimalInfeasible()) {
+    // Treating this child as infeasible would drop it from the disjunction, and the cuts might not be valid for it
+    // (as for a split side in SplitDisjunction)
+    error_msg(errorstring,
+        "LP of the child of node %d with branching variable %d, branching way %d, and branching value %f is neither optimal nor primal infeasible.\n",
+        orig_node_id, branching_variable, branching_way, branching_value);
+    writeErrorToLog(errorstring, owner->params.logfile);
+    exit(1);
+  }
 
   if (isFeasible || this->keepPrunedNodes_) {
     const int term_ind = setupDisjunctiveTermFromStats(orig_node_id, branching_variable,

@@ -1045,6 +1045,28 @@ CglVPC::ExitReason CglVPC::initializeSolverWithRootChanges(
   return CglVPC::ExitReason::SUCCESS_EXIT;
 } /* initializeSolverWithRootChanges */
 
+/**
+ * @details Called when the LP of a disjunctive term ends neither optimal nor proven primal infeasible.
+ * Skipping such a term as if it were infeasible would leave its points and rays out of the PRLP,
+ * so the cuts might not be valid for it.
+ * If a time or iteration limit stopped the solve, returns TIME_LIMIT_EXIT, so cut generation stops for this round.
+ * Otherwise (e.g., numerical trouble), exits with an error, as SplitDisjunction does for a split side.
+ */
+static CglVPC::ExitReason stopOnUnsolvedTerm(const OsiSolverInterface* const termSolver,
+    const char* const when, const int term_ind, const int num_terms, FILE* const logfile) {
+  if (hitTimeLimit(termSolver)) {
+    warning_msg(warnstring,
+        "CglVPC::setupConstraints: LP of term %d/%d stopped on a time or iteration limit%s. Stopping cut generation.\n",
+        term_ind + 1, num_terms, when);
+    return CglVPC::ExitReason::TIME_LIMIT_EXIT;
+  }
+  error_msg(errorstring,
+      "CglVPC::setupConstraints: LP of term %d/%d is neither optimal nor primal infeasible%s.\n",
+      term_ind + 1, num_terms, when);
+  writeErrorToLog(errorstring, logfile);
+  exit(1);
+} /* stopOnUnsolvedTerm */
+
 CglVPC::ExitReason CglVPC::setupConstraints(
     /// [in] Disjunction for which PRLP will be created
     Disjunction* const disj,
@@ -1161,7 +1183,14 @@ CglVPC::ExitReason CglVPC::setupConstraints(
         tmp_ind + 1, num_normal_terms);
 #endif
     termSolver->resolve();
-    term->is_feasible = checkSolverOptimality(termSolver, true);
+    const bool termIsOptimal = checkSolverOptimality(termSolver, true);
+    if (!termIsOptimal && !termSolver->isProvenPrimalInfeasible()) {
+      const CglVPC::ExitReason unsolvedStatus =
+          stopOnUnsolvedTerm(termSolver, "", tmp_ind, num_normal_terms, params.logfile);
+      delete termSolver;
+      return unsolvedStatus;
+    }
+    term->is_feasible = termIsOptimal;
     //enableFactorization(termSolver, params.get(doubleParam::EPS)); // this may change the solution slightly
 
     // Check objective value against what is stored (if it is finite)
@@ -1221,7 +1250,14 @@ CglVPC::ExitReason CglVPC::setupConstraints(
       GMIGen.generateCuts(*termSolver, GMICs);
       termSolver->applyCuts(GMICs);
       termSolver->resolve();
-      term->is_feasible = checkSolverOptimality(termSolver, true);
+      const bool strengthenedTermIsOptimal = checkSolverOptimality(termSolver, true);
+      if (!strengthenedTermIsOptimal && !termSolver->isProvenPrimalInfeasible()) {
+        const CglVPC::ExitReason unsolvedStatus =
+            stopOnUnsolvedTerm(termSolver, " after adding GMICs", tmp_ind, num_normal_terms, params.logfile);
+        delete termSolver;
+        return unsolvedStatus;
+      }
+      term->is_feasible = strengthenedTermIsOptimal;
     }
     if (term->is_feasible) {
       // Update disjunctive bound info
