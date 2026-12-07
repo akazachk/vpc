@@ -1692,7 +1692,10 @@ bool CglVPC::reachedFailureLimit(
   } else if (num_cuts < FEW_CUTS && num_obj_tried >= NO_CUTS_OBJ_LIMIT) {
     reached_limit = true;
   }
-  const double time = timer.get_total_time(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SOLVE_TIME)]);
+  // Average over the objectives tried, so leave out the first PRLP solve (with the dummy objective, in PRLP::setup),
+  // which is counted in PRLP_SOLVE_TIME for reporting only
+  const double time = timer.get_total_time(VPCTimeStatsName[static_cast<int>(VPCTimeStats::PRLP_SOLVE_TIME)])
+      - timer.get_total_time(ObjectiveTypeName[static_cast<int>(ObjectiveType::DUMMY_OBJ)] + "_TIME");
   if (!reached_limit && num_obj_tried >= MANY_OBJ && time > 10.
       && time / num_obj_tried >= params.get(PRLP_TIMELIMIT)) { // checks if average PRLP solve time is too high
     reached_limit = true;
