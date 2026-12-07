@@ -106,6 +106,25 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
     return DisjExitReason::NO_DISJUNCTION_EXIT;
   }
 
+  // The tree has its own time limit (PARTIAL_BB_TIMELIMIT, checked between nodes from the start of this tree);
+  // cap it by what is left of the cut-generation time limit (TIMELIMIT, measured from the start of generateCuts by the shared timer),
+  // so that the tree counts toward TIMELIMIT. This is done for each tree as it is built, so that each tree in a set
+  // only gets the time left after the previous trees, and no tree is built once the time is up.
+  // (TIMELIMIT itself, used for LPs inside the tree, is not capped: an LP stopped by a time limit
+  // there is treated as an error rather than as a reason to stop the tree.)
+  const double partial_bb_timelimit = params.get(doubleParam::PARTIAL_BB_TIMELIMIT);
+  if (timer) {
+    const double elapsed = timer->get_total_time(CglVPC::VPCTimeStatsName[static_cast<int>(CglVPC::VPCTimeStats::TOTAL_TIME)]);
+    const double remaining = params.get(doubleParam::TIMELIMIT) - elapsed;
+    if (remaining <= 0.) {
+      printf("PartialBBDisjunction::prepareDisjunction: Time limit reached; not generating partial branch-and-bound tree with up to %d terms.\n", params.get(intParam::DISJ_TERMS));
+      return DisjExitReason::NO_DISJUNCTION_EXIT;
+    }
+    if (partial_bb_timelimit < 0. || partial_bb_timelimit > remaining) {
+      params.set(doubleParam::PARTIAL_BB_TIMELIMIT, remaining);
+    }
+  }
+
   // Set up solver
   SolverInterface* BBSolver;
   try {
@@ -183,6 +202,7 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
   const bool keep_pruned_nodes = params.get(intParam::PARTIAL_BB_KEEP_PRUNED_NODES);
   generatePartialBBTree(this, cbc_model, si, params.get(intParam::DISJ_TERMS),
       num_strong, num_before_trusted, keep_pruned_nodes);
+  params.set(doubleParam::PARTIAL_BB_TIMELIMIT, partial_bb_timelimit); // restore the uncapped limit
   printf("PartialBBDisjunction::prepareDisjunction: Finished generating partial branch-and-bound tree with %d terms", this->num_terms);
   if (timer) {
     timer->end_timer(CglVPC::VPCTimeStatsName[static_cast<int>(CglVPC::VPCTimeStats::DISJ_GEN_TIME)]);
