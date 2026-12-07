@@ -966,8 +966,9 @@ CglVPC::ExitReason CglVPC::initializeSolverWithRootChanges(
           // nothing to do, keep ratio = 1.
           ratio = 1.;
         }
-        else if (isZero(newval, epsilon) || isZero(savedval, epsilon)) {
-          // ratio is 1 + abs(diff between values, since one of these values is zero)
+        else if (isZero(newval, epsilon) || isZero(savedval, epsilon) || ((newval < 0.) != (savedval < 0.))) {
+          // ratio is 1 + abs(diff between values), since one of these values is zero or they have opposite signs
+          // (same as objectiveMismatchRatio)
           ratio = 1. + std::abs(newval - savedval);
         }
         else {
@@ -1210,8 +1211,9 @@ CglVPC::ExitReason CglVPC::setupConstraints(
           // nothing to do, keep ratio = 1.
           ratio = 1.;
         }
-        else if (isZero(newval, epsilon) || isZero(savedval, epsilon)) {
-          // ratio is 1 + abs(diff between values, since one of these values is zero)
+        else if (isZero(newval, epsilon) || isZero(savedval, epsilon) || ((newval < 0.) != (savedval < 0.))) {
+          // ratio is 1 + abs(diff between values), since one of these values is zero or they have opposite signs
+          // (same as objectiveMismatchRatio)
           ratio = 1. + std::abs(newval - savedval);
         }
         else {
@@ -1548,6 +1550,8 @@ CglVPC::ExitReason CglVPC::tryObjectives(
   // - the lp optimum is cut away
   // - the disjunctive lower and upper bounds do not coincide
   if (!LP_OPT_IS_NOT_CUT || !DLB_EQUALS_DUB) {
+    // Free the PRLP of the previous disjunction (the destructor frees only the last one)
+    if (prlp) { delete prlp; prlp = NULL; }
     prlp = new PRLP(this, disj, currDisjID, &currPRLPData);
     setLPSolverParameters(prlp, params.get(intParam::VERBOSITY), capTimeLimit(params.get(doubleParam::PRLP_TIMELIMIT)));
     status = prlp->setup(scale);

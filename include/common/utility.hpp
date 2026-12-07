@@ -136,13 +136,15 @@ template<class T> struct index_cmp_asc {
 #endif
 
 /**
- * @brief Writes error and closes file myfile.
+ * @brief Writes error to file myfile and flushes it.
+ * @details Does not close \p myfile: it is usually params.logfile, which callers may still write to
+ * (and main closes at the end of a run). Most callers exit right after, and exit() closes the file.
  */
 inline void writeErrorToLog(std::string text, FILE *myfile) {
   if (myfile == NULL || myfile == stdout || myfile == stderr)
     return;
   fprintf(myfile, "||%c%s", ',', text.c_str());
-  fclose(myfile);
+  fflush(myfile);
 }
 
 /// @brief Container for types of statistics we want to keep
@@ -234,6 +236,23 @@ inline bool isVal(const double val1, const double val2, const double eps = 1e-7)
 inline bool isZero(const double val, const double eps = 1e-7) {
   return isVal(val, 0.0, eps);
 } /* isZero */
+
+/// @brief How far a recomputed objective value \p newval is from a stored value \p savedval, as a ratio that is at least 1
+/// @details Returns 1 if both are zero (within \p eps).
+/// If exactly one is zero or the two have opposite signs, a ratio is meaningless, so returns 1 + |newval - savedval|.
+/// Otherwise returns the larger of newval / savedval and savedval / newval.
+inline double objectiveMismatchRatio(const double newval, const double savedval, const double eps) {
+  const bool newIsZero = isZero(newval, eps);
+  const bool savedIsZero = isZero(savedval, eps);
+  if (newIsZero && savedIsZero) {
+    return 1.;
+  }
+  if (newIsZero || savedIsZero || ((newval < 0.) != (savedval < 0.))) {
+    return 1. + std::abs(newval - savedval);
+  }
+  const double ratio = newval / savedval;
+  return (ratio < 1.) ? 1. / ratio : ratio;
+} /* objectiveMismatchRatio */
 
 /// @brief Global infinity
 inline double getInfinity() {
