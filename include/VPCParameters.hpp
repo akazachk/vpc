@@ -60,7 +60,7 @@ enum intParam {
   /// \li node comparison decision => ones digit: 0: default: 1: bfs, 2: depth, 3: estimate, 4: objective
   PARTIAL_BB_STRATEGY,
   PARTIAL_BB_NUM_STRONG, ///< -1: num cols, -2: sqrt(num cols), >= 0: that many
-  PARTIAL_BB_KEEP_PRUNED_NODES, ///< whether to keep pruned nodes in the partial b&b tree
+  PARTIAL_BB_KEEP_PRUNED_NODES, ///< 1: save all leaves of the partial b&b tree as terms (pruned, infeasible, and complement terms too), so the terms form a full binary tree (-F, --save_full_tree, --partial_bb_keep_pruned); 0: only the terms needed for VPCs
   PREPROCESS, ///< 0: off, 1: on (with solver), 2: on (solver + custom cleaning process)
   PRLP_FLIP_BETA, ///< controls rhs in nb space, -1: do not cut away LP opt, 0: cut away LP opt, 1: both
   ROUNDS, ///< number of VPC rounds to do

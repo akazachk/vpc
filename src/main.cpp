@@ -1508,7 +1508,7 @@ int processArgs(int argc, char** argv) {
   // has_arg: 0,1,2 for none, required, or optional
   // *flag: how results are returned; if NULL, getopt_long() returns val (e.g., can be the equivalent short option character), and o/w getopt_long() returns 0, and flag points to a var which is set to val if the option is found, but left unchanged if the option is not found
   // val: value to return, or to load into the variable pointed to by flag
-  const char* const short_opts = "b:B:c:d:D:f:g:hi:l:m:o:r:R:s:S:t:T:v:";
+  const char* const short_opts = "b:B:c:d:D:f:F:g:hi:l:m:o:r:R:s:S:t:T:v:";
   const struct option long_opts[] =
   {
       {"away",                  required_argument, 0, 'a'*'2'},
@@ -1541,13 +1541,14 @@ int processArgs(int argc, char** argv) {
       {"optfile",               required_argument, 0, 'o'},
       {"partial_bb_strategy",   required_argument, 0, 's'},
       {"partial_bb_num_strong", required_argument, 0, 'S'},
-      {"partial_bb_keep_pruned",required_argument, 0, 'S'*'1'},
+      {"partial_bb_keep_pruned",required_argument, 0, 'F'}, // older name for --save_full_tree
       {"partial_bb_timelimit",  required_argument, 0, 'T'},
       {"preprocess",            required_argument, 0, 'p'*'1'},
       {"random_seed",           required_argument, 0, 'r'*'1'},
       {"rounds",                required_argument, 0, 'r'},
       {"prlp_timelimit",        required_argument, 0, 'R'},
       {"save_cuts",             required_argument, 0, 'k'*'1'},
+      {"save_full_tree",        required_argument, 0, 'F'},
       {"solfile",               required_argument, 0, 's'*'1'},
       {"temp",                  required_argument, 0, 't'*'1'},
       {"tikz",                  required_argument, 0, 't'*'2'},
@@ -1964,7 +1965,7 @@ int processArgs(int argc, char** argv) {
                   params.set(param, val);
                   break;
                 }
-      case 'S'*'1': {
+      case 'F': {
                   int val;
                   intParam param = intParam::PARTIAL_BB_KEEP_PRUNED_NODES;
                   if (!parseInt(optarg, val)) {
@@ -2214,6 +2215,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "-s strategy, --partial_bb_strategy=strategy\n\tPartial branch-and-bound strategy; this is a complicated parameter, and the user should check params.hpp for the description.\n";
                 helpstring += "-S num strong, --partial_bb_num_strong=num strong\n\tNumber of candidates for strong branching to consider during the creation of the partial branch-and-bound tree.\n";
                 helpstring += "-T num seconds, --partial_bb_timelimit=num seconds\n\tTotal number of seconds allotted for generating the partial branch-and-bound tree.\n";
+                helpstring += "-F 0/1, --save_full_tree=0/1 (or --partial_bb_keep_pruned=0/1)\n\tWhether to (1) save all leaves of the partial branch-and-bound tree as disjunctive terms (including pruned and infeasible ones, and the other sides of bounds tightened by strong branching), so that the terms form a full binary tree, or (0) only those required to generate VPCs.\n";
                 helpstring += "--tikz=[GEN_TIKZ_STRING | GEN_TIKZ_STRING_WITH_VPCS | ... ]\n\tWhether to generate code that prints tree used in partial b&b tree.\n";
                 helpstring += "\n# Objective options #\n";
                 helpstring += "--use_all_ones=0/1\n\tUse all ones objective.\n";

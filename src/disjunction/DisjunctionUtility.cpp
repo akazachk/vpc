@@ -10,6 +10,8 @@
 #include <cstring> // strerror
 #include <fstream>
 #include <limits> // numeric_limits
+#include <set>
+#include <tuple>
 #include <stdexcept> // invalid_argument, logic_error
 #include <unistd.h> // close
 #include <utility> // pair
@@ -19,7 +21,9 @@
 #include <OsiSolverInterface.hpp>
 
 // Project files
+#include "Disjunction.hpp" // DisjunctiveTerm
 #include "utility.hpp"
+#include "VPCError.hpp" // fail, verify
 
 namespace {
 /// Equal up to #isVal, or identical (so that two infinite bounds compare equal)
@@ -249,3 +253,203 @@ void createTmpFilename(std::string& f_name,
 
   f_name = template_name.data();
 } /* createTmpFilename (in folder) */
+
+/********************************************************************************
+ * Building a disjunction as the leaves of a full binary tree
+ ********************************************************************************/
+
+/**
+ * @details Ported from spkelle2/vpc (theme A of the port); arguments are now passed by const reference.
+ */
+std::vector<int> findIndicesOfDifference(const std::vector<int>& child_var, const std::vector<int>& parent_var,
+    const std::vector<int>& child_bound, const std::vector<int>& parent_bound,
+    const std::vector<double>& child_value, const std::vector<double>& parent_value) {
+  verify(child_var.size() == child_bound.size() && child_var.size() == child_value.size(),
+      "findIndicesOfDifference: the child's bound changes have vectors of different lengths.");
+  verify(parent_var.size() == parent_bound.size() && parent_var.size() == parent_value.size(),
+      "findIndicesOfDifference: the parent's bound changes have vectors of different lengths.");
+  std::vector<int> indices;
+  for (int i = 0; i < static_cast<int>(child_var.size()); i++) {
+    bool found = false;
+    for (int j = 0; j < static_cast<int>(parent_var.size()); j++) {
+      if (child_var[i] == parent_var[j] && child_bound[i] == parent_bound[j] && child_value[i] == parent_value[j]) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      indices.push_back(i);
+    }
+  }
+  return indices;
+} /* findIndicesOfDifference */
+
+void addVarBound(OsiSolverInterface* solver, const int col, const int bound, const double val) {
+  checkColumnAndBound(solver, col, bound);
+  if (bound <= 0) {
+    solver->setColLower(col, val);
+  } else {
+    solver->setColUpper(col, val);
+  }
+} /* addVarBound */
+
+void addVarBound(OsiSolverInterface* solver, const int col, const int bound,
+    const double val, std::vector<int>& fixed_var,
+    std::vector<int>& fixed_bound, std::vector<double>& fixed_value) {
+  addVarBound(solver, col, bound, val);
+  fixed_var.push_back(col);
+  fixed_bound.push_back(bound);
+  fixed_value.push_back(val);
+} /* addVarBound (and record the change) */
+
+void checkBounds(const OsiSolverInterface* const solver, const std::vector<int>& fixed_var,
+    const std::vector<int>& fixed_bound, const std::vector<double>& fixed_value,
+    bool isTrue) {
+  verify((fixed_var.size() == fixed_bound.size()) && (fixed_bound.size() == fixed_value.size()),
+      "checkBounds: fixed_var, fixed_bound, and fixed_value must have the same size.");
+  for (int idx = 0; idx < static_cast<int>(fixed_var.size()); idx++) {
+    const int col = fixed_var[idx];
+    const int bound = fixed_bound[idx];
+    const double val = fixed_value[idx];
+    checkColumnAndBound(solver, col, bound);
+    // Satisfied rather than equal, because a general integer may be branched on more than once
+    const bool holds = (bound <= 0) ? (solver->getColLower()[col] >= val) : (solver->getColUpper()[col] <= val);
+    if (holds != isTrue) {
+      fail("checkBounds: bound " + std::to_string(bound) + " of column " + std::to_string(col)
+          + " (value " + stringValue(val, "%g") + ") is " + (isTrue ? "not " : "")
+          + "already applied in the solver, contrary to what is expected.");
+    }
+  }
+} /* checkBounds */
+
+void checkColumnAndBound(const OsiSolverInterface* const solver, const int col, const int bound) {
+  verify(bound == 0 || bound == 1, "checkColumnAndBound: bound must be 0 or 1, not " + std::to_string(bound) + ".");
+  verify(0 <= col && col < solver->getNumCols(), "checkColumnAndBound: " + std::to_string(col) + " is not a column index.");
+  verify(solver->isInteger(col), "checkColumnAndBound: column " + std::to_string(col) + " is not an integer variable.");
+} /* checkColumnAndBound */
+
+void throwIndexOutOfRange(const int idx, const size_t size) {
+  fail("subselectVector: index " + std::to_string(idx) + " is out of range for a vector of size " + std::to_string(size) + ".");
+} /* throwIndexOutOfRange */
+
+namespace {
+/// One branching decision (column, bound: 0 lower / 1 upper, value); values are compared exactly
+typedef std::tuple<int, int, double> BranchDecision;
+typedef std::vector<BranchDecision> BranchPath;
+
+/// Readable form of a path, e.g., "(x3 <= 0; x5 >= 1)"
+std::string pathToString(const BranchPath& path) {
+  std::string str = "(";
+  for (int i = 0; i < static_cast<int>(path.size()); i++) {
+    if (i > 0) {
+      str += "; ";
+    }
+    str += "x" + std::to_string(std::get<0>(path[i])) + (std::get<1>(path[i]) <= 0 ? " >= " : " <= ")
+        + stringValue(std::get<2>(path[i]), "%g");
+  }
+  return str + ")";
+} /* pathToString */
+} // namespace
+
+/**
+ * @details Rewritten from spkelle2/vpc (PartialBBDisjunction::isFullBinaryTree, 765904a, moved in 6195286).
+ * Differences: returns false (with a reason) instead of throwing; compares values as well as variables and bounds;
+ * requires the siblings' last decisions to be on the same variable, one x <= v and the other x >= v + 1;
+ * requires that exactly the root is left after merging siblings (so, e.g., a forest of two trees is refused).
+ */
+bool isFullBinaryTree(const std::vector<DisjunctiveTerm>& terms, std::string* reason) {
+  std::string why;
+  bool ok = true;
+  // Collect the paths, by depth
+  std::vector<std::set<BranchPath> > paths_at_depth;
+  for (int t = 0; ok && t < static_cast<int>(terms.size()); t++) {
+    const DisjunctiveTerm& term = terms[t];
+    if (term.changed_var.size() != term.changed_bound.size() || term.changed_var.size() != term.changed_value.size()) {
+      why = "term " + std::to_string(t) + " has changed_var, changed_bound, and changed_value of different lengths";
+      ok = false;
+      break;
+    }
+#ifdef USE_COIN
+    if (!term.ineqs.empty()) {
+      why = "term " + std::to_string(t) + " has inequalities that are not variable bounds";
+      ok = false;
+      break;
+    }
+#endif
+    BranchPath path;
+    for (int i = 0; i < static_cast<int>(term.changed_var.size()); i++) {
+      if (term.changed_bound[i] != 0 && term.changed_bound[i] != 1) {
+        why = "term " + std::to_string(t) + " has a bound that is neither 0 (lower) nor 1 (upper)";
+        ok = false;
+        break;
+      }
+      path.push_back(BranchDecision(term.changed_var[i], term.changed_bound[i], term.changed_value[i]));
+    }
+    if (!ok) {
+      break;
+    }
+    if (paths_at_depth.size() <= path.size()) {
+      paths_at_depth.resize(path.size() + 1);
+    }
+    if (!paths_at_depth[path.size()].insert(path).second) {
+      why = "term " + std::to_string(t) + " " + pathToString(path) + " appears twice";
+      ok = false;
+    }
+  }
+  if (ok && terms.empty()) {
+    why = "there are no terms";
+    ok = false;
+  }
+
+  // No term may be an ancestor of another (compare each term with the prefixes of the deeper terms)
+  for (int depth = static_cast<int>(paths_at_depth.size()) - 1; ok && depth > 0; depth--) {
+    for (const BranchPath& path : paths_at_depth[depth]) {
+      for (int len = 0; len < depth; len++) {
+        const BranchPath prefix(path.begin(), path.begin() + len);
+        if (paths_at_depth[len].count(prefix) > 0) {
+          why = "term " + pathToString(prefix) + " contains term " + pathToString(path);
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) {
+        break;
+      }
+    }
+  }
+
+  // Merge siblings from the deepest level up; a parent created this way must not be a term already
+  for (int depth = static_cast<int>(paths_at_depth.size()) - 1; ok && depth > 0; depth--) {
+    std::set<BranchPath>& level = paths_at_depth[depth];
+    while (!level.empty()) {
+      const BranchPath path = *level.begin();
+      level.erase(level.begin());
+      const BranchDecision& last = path.back();
+      // The other side of x <= v is x >= v + 1, and of x >= v it is x <= v - 1
+      const int sib_bound = 1 - std::get<1>(last);
+      const double sib_value = (std::get<1>(last) == 1) ? std::get<2>(last) + 1. : std::get<2>(last) - 1.;
+      BranchPath sibling = path;
+      sibling.back() = BranchDecision(std::get<0>(last), sib_bound, sib_value);
+      if (level.erase(sibling) == 0) {
+        why = "term " + pathToString(path) + " has no sibling " + pathToString(sibling);
+        ok = false;
+        break;
+      }
+      const BranchPath parent(path.begin(), path.end() - 1);
+      if (!paths_at_depth[depth - 1].insert(parent).second) {
+        why = "parent " + pathToString(parent) + " of term " + pathToString(path) + " is also a term";
+        ok = false;
+        break;
+      }
+    }
+  }
+  if (ok && (paths_at_depth.empty() || paths_at_depth[0].size() != 1)) {
+    why = "merging siblings does not end at a single root";
+    ok = false;
+  }
+
+  if (!ok && reason) {
+    *reason = why;
+  }
+  return ok;
+} /* isFullBinaryTree */

@@ -32,7 +32,7 @@ void setCbcParametersForPartialBB(CbcModel* const cbc_model,
 void generatePartialBBTree(PartialBBDisjunction* const owner,
     CbcModel* cbc_model, const OsiSolverInterface* const solver,
     const int max_leaf_nodes, const int num_strong, const int num_before_trusted,
-    const bool keep_pruned_nodes = false);
+    const bool save_full_tree = false);
 #endif // USE_CBC
 
 /// @brief Keeps split information at root, and best bound on each side
@@ -120,6 +120,9 @@ public:
 
   /// @brief Prepare a new disjunction
   virtual DisjExitReason prepareDisjunction(const OsiSolverInterface* const si);
+
+  /// @brief Whether #terms are the leaves of a full binary tree (see ::isFullBinaryTree); if not and \p throwIfNot, fail with the reason
+  bool isFullBinaryTree(const bool throwIfNot = true) const;
 
 protected:
   /// @brief Initialize values of class members
