@@ -119,6 +119,7 @@ enum stringParam {
   LOGFILE,
   OPTFILE,
   SOLFILE,
+  TMPFOLDER, ///< folder for temporary files (empty = /tmp)
   NUM_STRING_PARAMS
 }; /* stringParam */
 
@@ -623,6 +624,10 @@ struct VPCParameters {
 
   /// @brief string parameter values
   std::unordered_map<stringParam, StringParameter, EnumClassHash> stringParamValues {
+    /// TMPFOLDER: folder for temporary files, such as the copy of the problem read by Gurobi/CPLEX (empty = /tmp);
+    /// listed first so that, as the map is printed in reverse order, it is the last parameter column in the log
+    {stringParam::TMPFOLDER,
+        StringParameter(stringParam::TMPFOLDER, "TMPFOLDER", "")},
     {stringParam::DISJ_OPTIONS, StringParameter("DISJ_OPTIONS", "")},
     {stringParam::SOLFILE,
       StringParameter(stringParam::SOLFILE, "SOLFILE", "")},
