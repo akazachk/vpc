@@ -785,6 +785,8 @@ void CglVPC::getProblemData(
     probData.rowOfOrigNBVar.resize(numCols, -1);
   }
 
+  int num_ranged_slacks_between_bounds = 0; // nonbasic slacks of ranged rows that are at neither bound
+
   // Get the basic and nonbasic original variable info
   // Note that fixed nonbasic variables might not need to be added to the nonbasic index vector
   // since they do not correspond to any rays...
@@ -838,6 +840,14 @@ void CglVPC::getProblemData(
       // The -1 is to prevent the conflict of the 0th nb var and var basic in row 0
       probData.rowOfVar[var] -= probData.NBVarIndex.size();
       probData.NBVarIndex.push_back(var);
+
+      // The complemented nonbasic space (see nbspace.hpp) assumes that the slack of a nonbasic ranged row
+      // is at one of the row's bounds; one that is free or superbasic is treated as at the row upper bound
+      const int row = var - numCols;
+      if (!origProbData && row >= 0 && solver->getRowSense()[row] == 'R'
+          && !isNonBasicUBSlack(solver, row) && !isNonBasicLBSlack(solver, row)) {
+        num_ranged_slacks_between_bounds++;
+      }
     } else {
       // Quick check that basic slack vars are basic in their row
       const int row = var - numCols;
@@ -856,6 +866,13 @@ void CglVPC::getProblemData(
       }
     }
   } // loop over variables
+
+  if (num_ranged_slacks_between_bounds > 0) {
+    warning_msg(warnstring,
+        "CglVPC::getProblemData: %d ranged row(s) have a nonbasic slack that is at neither of the row's bounds (free or superbasic status); "
+        "these are treated as at the row upper bound, so cuts may be invalid.\n",
+        num_ranged_slacks_between_bounds);
+  }
 
   // May also need to save rays of C1, where the coefficients of inv(B) * A
   // are sometimes negated because we have
