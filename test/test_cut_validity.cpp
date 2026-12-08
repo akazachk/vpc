@@ -1,30 +1,38 @@
 /**
  * @file test_cut_validity.cpp
- * @brief Check that cuts saved with --save_cuts remove none of a set of known integer-feasible points
+ * @brief Check that cuts saved with --save_cuts are valid for the integer hull of an instance
  *
- * Usage: test_cut_validity instance.mps[.gz] cuts.txt.gz points.txt.gz
+ * Usage: test_cut_validity instance.mps[.gz] cuts.txt.gz points.txt.gz|- [mip_time]
  *
- * The points file holds lines "NUM_COLS n", "NUM_POINTS k",
- * and one line per point "POINT nnz j_1 v_1 ... j_nnz v_nnz" (0-based column indices); lines starting with '#' are comments.
- * Each point is first checked to be feasible for the instance (bounds, rows, integrality, to 1e-9).
- * A cut a x >= b removes a point if b - a x > 1e-6 * max(1, |b|, max_j |a_j|).
+ * Two checks, each optional:
+ *  - Known points: if a points file is given (not "-"), no cut may remove any of its points.
+ *    The file holds lines "NUM_COLS n", "NUM_POINTS k",
+ *    and one line per point "POINT nnz j_1 v_1 ... j_nnz v_nnz" (0-based column indices); lines starting with '#' are comments.
+ *    Each point is first checked to be feasible for the instance (bounds, rows, integrality, to 1e-9).
+ *  - MIP minimum: if mip_time > 0, for each cut a x >= b, Cbc minimizes a x over the instance (time limit mip_time seconds per cut).
+ *    The cut is invalid if an integer-feasible solution with a x < b - tol is found.
+ *    If Cbc stops on the time limit with neither such a solution nor a bound >= b - tol, the cut is reported as inconclusive (not a failure).
+ * A cut a x >= b is violated by a point if b - a x > tol = 1e-6 * max(1, |b|, max_j |a_j|).
  *
- * Needs only OsiClp, Clp, Osi, CoinUtils, and zlib. Build and run with `make unit_test_cut_validity`
- * (which runs test/run_cut_validity_test.sh on miplib2/cracpb1, an instance with a ranged row; see issue #104),
- * or build directly, e.g.:
- *   g++ -std=c++17 -Iinclude -isystem /path/to/coin-or test/test_cut_validity.cpp src/cut/CutIO.cpp -lOsiClp -lClp -lOsi -lCoinUtils -lz -o test_cut_validity
+ * Needs Cbc (only for the MIP check), Clp, Osi, CoinUtils, and zlib.
+ * Build and run with `make unit_test_cut_validity`, which runs test/run_cut_validity_test.sh (see there), or build directly, e.g.:
+ *   g++ -std=c++17 -Iinclude -isystem /path/to/coin-or test/test_cut_validity.cpp src/cut/CutIO.cpp \
+ *     -lCbc -lCgl -lOsiClp -lClp -lOsi -lCoinUtils -lz -o test_cut_validity
  *
- * Exit code: 0 if every cut is satisfied by every point, 1 if some cut removes a point, 2 on bad input.
+ * Exit code: 0 if no cut is found to be invalid, 1 if some cut is invalid, 2 on bad input.
  */
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include <zlib.h>
 
+#include <CbcModel.hpp>
 #include <CoinPackedMatrix.hpp>
 #include <OsiClpSolverInterface.hpp>
 #include <OsiCuts.hpp>
@@ -78,13 +86,24 @@ bool readPoints(const std::string& filename, int& num_cols, std::vector<std::vec
   }
   return num_cols > 0 && num_points == static_cast<int>(points.size());
 }
+
+/// Tolerance for the violation of cut a x >= b
+double cutTolerance(const OsiRowCut* const cut) {
+  double max_abs_coeff = 0.;
+  for (int k = 0; k < cut->row().getNumElements(); k++) {
+    max_abs_coeff = std::max(max_abs_coeff, std::abs(cut->row().getElements()[k]));
+  }
+  return 1e-6 * std::max({1., std::abs(cut->lb()), max_abs_coeff});
+}
 } // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 4) {
-    std::printf("Usage: %s instance.mps[.gz] cuts.txt.gz points.txt.gz\n", argv[0]);
+  if (argc != 4 && argc != 5) {
+    std::printf("Usage: %s instance.mps[.gz] cuts.txt.gz points.txt.gz|- [mip_time]\n", argv[0]);
     return 2;
   }
+  const std::string points_file = argv[3];
+  const double mip_time = (argc == 5) ? std::atof(argv[4]) : 0.;
 
   OsiClpSolverInterface solver;
   solver.messageHandler()->setLogLevel(0);
@@ -107,11 +126,13 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  int num_cols_pts = -1;
   std::vector<std::vector<double>> points;
-  if (!readPoints(argv[3], num_cols_pts, points) || num_cols_pts != n) {
-    std::printf("ERROR: could not read points from %s (or wrong number of columns)\n", argv[3]);
-    return 2;
+  if (points_file != "-") {
+    int num_cols_pts = -1;
+    if (!readPoints(points_file, num_cols_pts, points) || num_cols_pts != n) {
+      std::printf("ERROR: could not read points from %s (or wrong number of columns)\n", points_file.c_str());
+      return 2;
+    }
   }
 
   // Every point must be integer-feasible for the instance
@@ -134,8 +155,8 @@ int main(int argc, char** argv) {
     }
   }
 
-  // Check each cut on each point
-  int num_cuts = 0, num_bad_cuts = 0, num_removed_points = 0;
+  // Check each cut
+  int num_cuts = 0, num_bad_cuts = 0, num_inconclusive = 0, num_removed_points = 0;
   std::vector<bool> removed(points.size(), false);
   for (size_t round = 0; round < cuts_by_round.size(); round++) {
     const OsiCuts& cuts = cuts_by_round[round];
@@ -145,10 +166,13 @@ int main(int argc, char** argv) {
       const int nnz = cut->row().getNumElements();
       const int* ind = cut->row().getIndices();
       const double* el = cut->row().getElements();
-      double max_abs_coeff = 0.;
-      for (int k = 0; k < nnz; k++) max_abs_coeff = std::max(max_abs_coeff, std::abs(el[k]));
       const double rhs = cut->lb();
-      const double tol = 1e-6 * std::max({1., std::abs(rhs), max_abs_coeff});
+      const double tol = cutTolerance(cut);
+      const char* obj_type = (c < (int) info.rounds[round].obj_type.size()) ? info.rounds[round].obj_type[c].c_str() : "?";
+      bool bad = false;
+      std::string msg;
+
+      // Known points
       int num_removed = 0;
       double worst = 0.;
       size_t worst_point = 0;
@@ -163,17 +187,55 @@ int main(int argc, char** argv) {
         }
       }
       if (num_removed > 0) {
+        bad = true;
+        char buf[256];
+        std::snprintf(buf, sizeof(buf), " removes %d of %zu known points (worst: point %zu, violation %g);",
+            num_removed, points.size(), worst_point, worst);
+        msg += buf;
+      }
+
+      // Minimum of the cut over the instance
+      if (mip_time > 0.) {
+        std::vector<double> obj(n, 0.);
+        for (int k = 0; k < nnz; k++) obj[ind[k]] = el[k];
+        OsiClpSolverInterface cutSolver(solver);
+        cutSolver.setObjSense(1.);
+        cutSolver.setObjective(obj.data());
+        cutSolver.initialSolve();
+        CbcModel model(cutSolver);
+        model.setLogLevel(0);
+        model.messageHandler()->setLogLevel(0);
+        model.solver()->messageHandler()->setLogLevel(0);
+        model.setMaximumSeconds(mip_time);
+        model.branchAndBound();
+        const bool has_sol = (model.bestSolution() != NULL);
+        const double best = has_sol ? model.getObjValue() : std::numeric_limits<double>::max();
+        const double bound = model.getBestPossibleObjValue();
+        char buf[256];
+        if (has_sol && best < rhs - tol) {
+          bad = true;
+          std::snprintf(buf, sizeof(buf), " MIP minimum %.10g (proven optimal %d) < rhs;", best, model.isProvenOptimal());
+          msg += buf;
+        } else if (bound < rhs - tol && !model.isProvenOptimal()) {
+          num_inconclusive++;
+          std::printf("NOTE: round %zu cut %d (%s): MIP check inconclusive (best %g, bound %g, rhs %g)\n",
+              round, c, obj_type, best, bound, rhs);
+        }
+      }
+
+      if (bad) {
         num_bad_cuts++;
-        if (num_bad_cuts > 5) continue; // print details for the first few cuts only
-        std::printf("FAIL: round %zu cut %d (%s) removes %d of %zu points; worst: point %zu, violation %g (rhs %g, tol %g)\n",
-            round, c, (c < (int) info.rounds[round].obj_type.size()) ? info.rounds[round].obj_type[c].c_str() : "?",
-            num_removed, points.size(), worst_point, worst, rhs, tol);
+        if (num_bad_cuts <= 5) { // print details for the first few cuts only
+          std::printf("FAIL: round %zu cut %d (%s), rhs %g, tol %g:%s\n", round, c, obj_type, rhs, tol, msg.c_str());
+        }
       }
     }
   }
   for (bool r : removed) num_removed_points += r;
 
-  std::printf("%s: %d cuts, %zu points, %d cuts remove a point, %d points removed\n",
-      (num_bad_cuts == 0) ? "PASS" : "FAIL", num_cuts, points.size(), num_bad_cuts, num_removed_points);
+  std::printf("%s: %d cuts, %d invalid", (num_bad_cuts == 0) ? "PASS" : "FAIL", num_cuts, num_bad_cuts);
+  if (!points.empty()) std::printf(", %d of %zu known points removed", num_removed_points, points.size());
+  if (mip_time > 0.) std::printf(", %d MIP checks inconclusive", num_inconclusive);
+  std::printf("\n");
   return (num_bad_cuts == 0) ? 0 : 1;
 }
