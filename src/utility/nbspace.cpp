@@ -15,6 +15,28 @@ using namespace VPCParametersNamespace;
 #include "utility.hpp" // dotProduct
 
 /**
+ * @details For a ranged row, VPC's slack (rhs - row activity, with rhs the row upper bound)
+ * is nonbasic at its upper bound when the row activity is at the row lower bound
+ */
+bool isSlackComplementedFromRowLower(const OsiSolverInterface* const solver, const int row) {
+  switch (solver->getRowSense()[row]) {
+    case 'G':
+      return true;
+    case 'R':
+      return isNonBasicUBSlack(solver, row);
+    default: // 'L', 'E', 'N'
+      return false;
+  }
+} /* isSlackComplementedFromRowLower */
+
+double nonBasicSlackValue(const OsiSolverInterface* const solver, const int row) {
+  if (solver->getRowSense()[row] == 'R' && isSlackComplementedFromRowLower(solver, row)) {
+    return solver->getRowUpper()[row] - solver->getRowLower()[row];
+  }
+  return 0.0;
+} /* nonBasicSlackValue */
+
+/**
  * Assumed to be on the same set of variables
  * We also need that the right-hand side of the original solver remains unchanged (except the bounds)
  */
@@ -61,7 +83,8 @@ void setCompNBCoorPoint(CoinPackedVector& vec, double& objViolation,
     } else {
       const int currRow = currVar - numCols;
       tmpVal = tmpSolver->getRightHandSide()[currRow] - tmpSolver->getRowActivity()[currRow];
-      origVal = 0.0;
+      // Value of the slack at the original LP optimum (nonzero for a ranged row at its lower bound)
+      origVal = nonBasicSlackValue(origSolver, currRow);
     }
     // ***
     // For *struct* var:
@@ -76,10 +99,11 @@ void setCompNBCoorPoint(CoinPackedVector& vec, double& objViolation,
     // NB: The latter case we could have handled by preprocessing the free variables out
     // ****
     // For *slack* var:
-    // In the original NB space at v, all slacks were at zero.
-    // We simply look at b[row] - activity[row]
-    // For >= rows, slack is non-positive
-    // For <= rows, slack is non-negative
+    // We look at b[row] - activity[row], compared to its value at v (origVal)
+    // In the original NB space at v, all slacks were at zero,
+    // except a ranged row at its lower bound at v, whose slack was rowUpper - rowLower
+    // For >= rows (and ranged rows at their lower bound at v), the difference is non-positive
+    // For <= rows (and ranged rows at their upper bound at v), the difference is non-negative
     // We take absolute value to deal with this
     const double newVal = std::abs(tmpVal - origVal);
 
@@ -483,7 +507,8 @@ void setCompNBCoor(
         const CoinShallowPackedVector vec = origSolver->getMatrixByRow()->getVector(currRow);
         tmpVal = origSolver->getRightHandSide()[currRow] - dotProduct(vec, currColValue);
       }
-      origVal = 0.0;
+      // Value of the slack at the original LP optimum (nonzero for a ranged row at its lower bound)
+      origVal = nonBasicSlackValue(origSolver, currRow);
     }
     // ***
     // For *struct* var:
@@ -498,10 +523,11 @@ void setCompNBCoor(
     // NB: The latter case we could have handled by preprocessing the free variables out
     // ****
     // For *slack* var:
-    // In the original NB space at v, all slacks were at zero.
-    // We simply look at b[row] - activity[row]
-    // For >= rows, slack is non-positive
-    // For <= rows, slack is non-negative
+    // We look at b[row] - activity[row], compared to its value at v (origVal)
+    // In the original NB space at v, all slacks were at zero,
+    // except a ranged row at its lower bound at v, whose slack was rowUpper - rowLower
+    // For >= rows (and ranged rows at their lower bound at v), the difference is non-positive
+    // For <= rows (and ranged rows at their upper bound at v), the difference is non-negative
     // We take absolute value to deal with this
     const double newVal = std::abs(tmpVal - origVal);
 
@@ -671,7 +697,6 @@ void setCutFromNBCoefficients(OsiRowCut* const cut,
   // Allocate space
   double StructCutRHS = beta;
   const double* rowRHS = solver->getRightHandSide();
-  const char* rowSense = solver->getRowSense();
   const CoinPackedMatrix* mat = solver->getMatrixByRow();
 
   std::vector<double> struct_coeff(num_cols);
@@ -706,16 +731,18 @@ void setCutFromNBCoefficients(OsiRowCut* const cut,
       }
     } else {
       const int curr_row = curr_var - num_cols;
-      const double mult =
-//          (inCompSpace && isNonBasicLBSlack(solver, curr_row)) ? 1.0 : -1.0;
-          (inCompSpace && rowSense[curr_row] == 'G') ? 1.0 : -1.0; // TODO check
+      // In the complemented space, the slack is y = a x - rowLower when complemented from the row lower bound
+      // ('G' rows, and ranged rows at their lower bound at the LP optimum), and y = rhs - a x otherwise
+      const bool fromRowLower = inCompSpace && isSlackComplementedFromRowLower(solver, curr_row);
+      const double mult = fromRowLower ? 1.0 : -1.0;
+      const double slackRHS = fromRowLower ? solver->getRowLower()[curr_row] : rowRHS[curr_row];
 
       const CoinShallowPackedVector slackRow = mat->getVector(curr_row);
       int slackRowNumElements = slackRow.getNumElements();
       const int* slackRowIndices = slackRow.getIndices();
       const double* slackRowCoeffs = slackRow.getElements();
 
-      StructCutRHS += mult * rowRHS[curr_row] * curr_val;
+      StructCutRHS += mult * slackRHS * curr_val;
       for (int j = 0; j < slackRowNumElements; j++) {
         struct_coeff[slackRowIndices[j]] += mult * slackRowCoeffs[j] * curr_val;
       }

@@ -456,6 +456,12 @@ unit_test_cutio: FORCE
 	$(PROJ_DIR)/test/test_cut_io
 	@rm -f $(PROJ_DIR)/test/test_cut_io
 
+# Check that VPCs on miplib2/cracpb1 (an instance with a ranged row) remove no known integer-feasible point (issue #104)
+# Needs the vpc executable of this BUILD_CONFIG to be built first, e.g., make release, then make unit_test_cut_validity BUILD_CONFIG=release
+unit_test_cut_validity: FORCE
+	$(CC) $(CXXFLAGS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_cut_validity.cpp $(SRC_DIR)/cut/CutIO.cpp -o $(PROJ_DIR)/test/test_cut_validity $(CXXLINKFLAGS) -L$(CBClib) -lOsiClp -lClp -lOsi -lCoinUtils -lz
+	cd $(PROJ_DIR) && test/run_cut_validity_test.sh $(EXECUTABLE) $(PROJ_DIR)/test/test_cut_validity; status=$$?; rm -f $(PROJ_DIR)/test/test_cut_validity; exit $$status
+
 print: FORCE
 	$(info UNAME: ${UNAME})
 	$(info CC: ${CC})
