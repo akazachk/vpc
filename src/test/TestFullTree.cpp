@@ -32,7 +32,7 @@
 #include "CglVPC.hpp"
 #include "CutValidity.hpp"
 #include "Disjunction.hpp"
-#include "DisjunctionUtility.hpp" // isFullBinaryTree
+#include "DisjunctionUtility.hpp" // addVarBound, checkBounds, integerBoundValue, isFullBinaryTree
 #include "PartialBBDisjunction.hpp"
 #include "SolverHelper.hpp" // initializeSolver, checkSolverOptimality
 #include "VPCError.hpp"
@@ -252,6 +252,73 @@ TEST_CASE("isFullBinaryTree on made-up terms", "[full_tree]") {
     DisjunctiveTerm bad = c;
     bad.changed_value.pop_back();
     CHECK_FALSE(isFullBinaryTree({a, b, bad}, &reason));
+  }
+  SECTION("bound values that are not integers") {
+    // x <= v | x >= v + 1 leaves out the points strictly between v and v + 1 unless v is an integer
+    CHECK_FALSE(isFullBinaryTree({makeTerm({2}, {1}, {3.0000001}), makeTerm({2}, {0}, {4.0000001})}, &reason));
+    CHECK(reason.find("not an integer") != std::string::npos);
+    CHECK_FALSE(isFullBinaryTree({makeTerm({2}, {1}, {2.5}), makeTerm({2}, {0}, {3.5})}, &reason));
+    CHECK_FALSE(isFullBinaryTree({a, makeTerm({0, 1}, {0, 1}, {1., 0.5}), makeTerm({0, 1}, {0, 0}, {1., 1.5})}, &reason));
+    CHECK(isFullBinaryTree({makeTerm({2}, {1}, {-3.}), makeTerm({2}, {0}, {-2.})}, &reason));
+  }
+}
+
+TEST_CASE("Bound values of integer variables are stored as exact integers", "[full_tree]") {
+  SECTION("integerBoundValue") {
+    CHECK(integerBoundValue(0, 3.) == 3.);
+    CHECK(integerBoundValue(0, 3.0000001) == 3.);
+    CHECK(integerBoundValue(1, 3.0000001) == 3.);
+    CHECK(integerBoundValue(0, 2.9999999) == 3.);
+    CHECK(integerBoundValue(1, 2.9999999) == 3.);
+    CHECK(integerBoundValue(0, 2.5) == 3.); // x >= 2.5 is x >= 3
+    CHECK(integerBoundValue(1, 2.5) == 2.); // x <= 2.5 is x <= 2
+    CHECK(integerBoundValue(0, -2.5) == -2.);
+    CHECK(integerBoundValue(1, -2.5) == -3.);
+    CHECK(integerBoundValue(0, -1e-9) == 0.);
+    CHECK(integerBoundValue(1, std::numeric_limits<double>::max()) == std::numeric_limits<double>::max());
+    CHECK(integerBoundValue(0, -std::numeric_limits<double>::max()) == -std::numeric_limits<double>::max());
+  }
+  SECTION("addVarBound sets and records the rounded value") {
+    std::unique_ptr<OsiSolverInterface> solver = readInstance("p0033.mps.gz");
+    std::vector<int> var, bound;
+    std::vector<double> value;
+    addVarBound(solver.get(), 0, 0, 0.9999999, var, bound, value);
+    addVarBound(solver.get(), 1, 1, 1e-8, var, bound, value);
+    CHECK(solver->getColLower()[0] == 1.);
+    CHECK(solver->getColUpper()[1] == 0.);
+    REQUIRE(value.size() == 2);
+    CHECK(value[0] == 1.);
+    CHECK(value[1] == 0.);
+    CHECK_NOTHROW(checkBounds(solver.get(), {0, 1}, {0, 1}, {0.9999999, 1e-8}));
+  }
+}
+
+TEST_CASE("prepareDisjunction resets what an earlier build left", "[full_tree]") {
+  // With setupAsNew not called there, a stale built_as_full_tree would let a later tree skip the check of Cbc's status
+  std::unique_ptr<OsiSolverInterface> solver = readInstance("p0033.mps.gz");
+  PartialBBDisjunction disj(treeParams(4, true));
+  disj.prepareDisjunction(solver.get());
+  REQUIRE(disj.built_as_full_tree);
+  REQUIRE(disj.num_terms > 1);
+
+  SECTION("a build that stops at once") {
+    disj.params.set(intParam::DISJ_TERMS, 1);
+    CHECK(disj.prepareDisjunction(solver.get()) == DisjExitReason::NO_DISJUNCTION_EXIT);
+    CHECK_FALSE(disj.built_as_full_tree);
+    CHECK(disj.num_terms == 0);
+    CHECK(disj.num_pruned_terms == 0);
+    CHECK(disj.num_infeasible_terms == 0);
+    CHECK(disj.terms.empty());
+  }
+  SECTION("a later build without -F") {
+    disj.params.set(intParam::PARTIAL_BB_KEEP_PRUNED_NODES, 0);
+    disj.prepareDisjunction(solver.get());
+    CHECK_FALSE(disj.built_as_full_tree);
+    CHECK(disj.num_pruned_terms == 0);
+    CHECK(disj.num_infeasible_terms == 0);
+    for (const DisjunctiveTerm& term : disj.terms) {
+      CHECK(term.type.empty());
+    }
   }
 }
 

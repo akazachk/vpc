@@ -52,10 +52,17 @@ std::vector<int> findIndicesOfDifference(const std::vector<int>& child_var, cons
     const std::vector<int>& child_bound, const std::vector<int>& parent_bound,
     const std::vector<double>& child_value, const std::vector<double>& parent_value);
 
-/// @brief Set bound \p bound (0: lower, 1: upper) of integer column \p col of \p solver to \p val
+/// Tolerance within which a bound value of an integer variable is taken as an integer (see #integerBoundValue)
+const double INTEGER_BOUND_EPS = 1e-6;
+
+/// @brief The bound \p val (0: lower, 1: upper) of an integer variable as an exact integer:
+/// rounded if within #INTEGER_BOUND_EPS of an integer, else ceil for a lower and floor for an upper bound
+double integerBoundValue(const int bound, const double val);
+
+/// @brief Set bound \p bound (0: lower, 1: upper) of integer column \p col of \p solver to \p val (as #integerBoundValue)
 void addVarBound(OsiSolverInterface* solver, const int col, const int bound, const double val);
 
-/// @brief Set bound \p bound of integer column \p col of \p solver to \p val and append the change to the three vectors
+/// @brief Set bound \p bound of integer column \p col of \p solver to \p val and append the change (with the value as #integerBoundValue) to the three vectors
 void addVarBound(OsiSolverInterface* solver, const int col, const int bound,
     const double val, std::vector<int>& fixed_var,
     std::vector<int>& fixed_bound, std::vector<double>& fixed_value);
@@ -97,7 +104,8 @@ inline std::vector<T> subselectVector(const std::vector<T>& vec, const std::vect
  *   - no term is an ancestor of another (or equal to it), and
  *   - repeatedly, at the deepest level, every term has a sibling: a term with the same variables and the same
  *     bounds and values except the last decision, which is the other side of the same dichotomy
- *     (x <= v versus x >= v + 1); the two are replaced by their parent.
+ *     (x <= v versus x >= v + 1, with v an integer); the two are replaced by their parent.
+ * Every bound value must be an integer (within 1e-9), or x <= v and x >= v + 1 would leave out the points in between.
  * An empty set of terms is not a full binary tree; one term with no decisions is (the root).
  * The common changes of a disjunction (Disjunction::common_changed_var etc.) are not part of \p terms;
  * a disjunction built as a full tree has none.

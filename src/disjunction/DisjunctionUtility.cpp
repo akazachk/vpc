@@ -10,6 +10,7 @@
 #include <cstring> // strerror
 #include <fstream>
 #include <limits> // numeric_limits
+#include <cmath> // abs, ceil, floor, round
 #include <set>
 #include <tuple>
 #include <stdexcept> // invalid_argument, logic_error
@@ -284,12 +285,28 @@ std::vector<int> findIndicesOfDifference(const std::vector<int>& child_var, cons
   return indices;
 } /* findIndicesOfDifference */
 
+/**
+ * @details For an integer variable, x >= v is the same as x >= ceil(v), and x <= v the same as x <= floor(v);
+ * a value within #INTEGER_BOUND_EPS of an integer is taken as that integer (e.g., 2.9999999 and 3.0000001 are 3).
+ */
+double integerBoundValue(const int bound, const double val) {
+  if (std::abs(val) >= 1e15) { // infinite bound or too large to round reliably; leave it as is
+    return val;
+  }
+  const double rounded = std::round(val);
+  if (std::abs(val - rounded) <= INTEGER_BOUND_EPS) {
+    return rounded;
+  }
+  return (bound <= 0) ? std::ceil(val) : std::floor(val);
+} /* integerBoundValue */
+
 void addVarBound(OsiSolverInterface* solver, const int col, const int bound, const double val) {
   checkColumnAndBound(solver, col, bound);
+  const double int_val = integerBoundValue(bound, val);
   if (bound <= 0) {
-    solver->setColLower(col, val);
+    solver->setColLower(col, int_val);
   } else {
-    solver->setColUpper(col, val);
+    solver->setColUpper(col, int_val);
   }
 } /* addVarBound */
 
@@ -299,7 +316,7 @@ void addVarBound(OsiSolverInterface* solver, const int col, const int bound,
   addVarBound(solver, col, bound, val);
   fixed_var.push_back(col);
   fixed_bound.push_back(bound);
-  fixed_value.push_back(val);
+  fixed_value.push_back(integerBoundValue(bound, val));
 } /* addVarBound (and record the change) */
 
 void checkBounds(const OsiSolverInterface* const solver, const std::vector<int>& fixed_var,
@@ -310,8 +327,8 @@ void checkBounds(const OsiSolverInterface* const solver, const std::vector<int>&
   for (int idx = 0; idx < static_cast<int>(fixed_var.size()); idx++) {
     const int col = fixed_var[idx];
     const int bound = fixed_bound[idx];
-    const double val = fixed_value[idx];
     checkColumnAndBound(solver, col, bound);
+    const double val = integerBoundValue(bound, fixed_value[idx]); // as addVarBound sets it
     // Satisfied rather than equal, because a general integer may be branched on more than once
     const bool holds = (bound <= 0) ? (solver->getColLower()[col] >= val) : (solver->getColUpper()[col] <= val);
     if (holds != isTrue) {
@@ -383,7 +400,15 @@ bool isFullBinaryTree(const std::vector<DisjunctiveTerm>& terms, std::string* re
         ok = false;
         break;
       }
-      path.push_back(BranchDecision(term.changed_var[i], term.changed_bound[i], term.changed_value[i]));
+      // Siblings are x <= v and x >= v + 1, which cover every integer point only when v is an integer
+      const double val = term.changed_value[i];
+      if (!(std::abs(val - std::round(val)) <= 1e-9)) {
+        why = "term " + std::to_string(t) + " has a bound value that is not an integer (" + stringValue(val, "%.12g")
+            + " on x" + std::to_string(term.changed_var[i]) + ")";
+        ok = false;
+        break;
+      }
+      path.push_back(BranchDecision(term.changed_var[i], term.changed_bound[i], val));
     }
     if (!ok) {
       break;

@@ -1993,6 +1993,7 @@ void VPCEventHandler::updateCleanedNodes() {
 /**
  * @details Drop all tightened bounds on continuous variables: terms are defined by bounds on integer variables.
  * Dropping a bound only enlarges a term, so the terms still cover every integer-feasible point.
+ * The bounds kept are stored as exact integers (#integerBoundValue).
  */
 void VPCEventHandler::removeContinuousVariableTightenedBounds(std::vector<NodeStatistics>& stat_vec) {
   for (NodeStatistics& stats : stat_vec) {
@@ -2005,7 +2006,7 @@ void VPCEventHandler::removeContinuousVariableTightenedBounds(std::vector<NodeSt
       if (originalSolver_->isInteger(stats.changed_var[i])) {
         var.push_back(stats.changed_var[i]);
         bound.push_back(stats.changed_bound[i]);
-        value.push_back(stats.changed_value[i]);
+        value.push_back(integerBoundValue(stats.changed_bound[i], stats.changed_value[i]));
       }
     }
     stats.changed_var = var;
@@ -2160,12 +2161,16 @@ bool VPCEventHandler::setupDisjunctiveTerm(
   term.is_feasible = isOptimal;
   term.obj = isOptimal ? tmpSolverNode->getObjValue() : std::numeric_limits<double>::max();
   term.basis = dynamic_cast<CoinWarmStartBasis*>(tmpSolverNode->getWarmStart());
+  // Bound values of integer variables, stored as exact integers (as addVarBound sets them)
   term.changed_var = term_var;
   term.changed_bound = term_bound;
-  term.changed_value = term_val;
+  term.changed_value.resize(term_val.size());
+  for (int i = 0; i < static_cast<int>(term_val.size()); i++) {
+    term.changed_value[i] = integerBoundValue(term_bound[i], term_val[i]);
+  }
   term.changed_var.push_back(branching_variable);
   term.changed_bound.push_back(branching_bound);
-  term.changed_value.push_back(branching_value);
+  term.changed_value.push_back(integerBoundValue(branching_bound, branching_value));
   {
     const int num_changed = term.changed_var.size();
     std::vector<std::vector<int> > indices(num_changed);
@@ -2232,6 +2237,21 @@ bool VPCEventHandler::setupDisjunctiveTerm(
             "Objective of term %d of the full tree with its bounds added as rows is %s, but %s with its bounds changed.\n",
             term_ind + 1, stringValue(extSolver->getObjValue(), "%1.6f").c_str(), stringValue(term.obj, "%1.6f").c_str());
       }
+    }
+  } else if (keepExtendedBasis) {
+    // The term is infeasible: its extended basis is kept only if the extended LP is proven infeasible too.
+    // On any other status (including a stop on the time or iteration limit), it is dropped;
+    // the term itself is still valid, and the time limit is checked again before the next term.
+    if (!extSolver->isProvenPrimalInfeasible()) {
+      bool onTime = false;
+      const bool onLimit = lpStoppedOnLimit(extSolver.get(), onTime);
+      if (owner->params.get(intParam::VERBOSITY) > 0 || !onLimit) {
+        warning_msg(warnstring,
+            "Term %d of the full tree is infeasible with its bounds changed, but its LP with its bounds added as rows "
+            "is not proven infeasible%s; its basis_extended is not saved.\n", term_ind + 1,
+            onLimit ? (onTime ? " (stopped on the time limit)" : " (stopped on the iteration limit)") : "");
+      }
+      keepExtendedBasis = false;
     }
   }
   if (keepExtendedBasis) {

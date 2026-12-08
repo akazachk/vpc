@@ -93,6 +93,20 @@ void PartialBBDisjunction::setupAsNew() {
 } /* setupAsNew */
 
 /**
+ * @details Clears the terms and their counts, and #built_as_full_tree; keeps the rest (params, timer, data).
+ */
+void PartialBBDisjunction::resetTermsForNewBuild() {
+  for (auto& term : this->terms) {
+    term.clear();
+  }
+  this->terms.resize(0);
+  this->num_terms = 0;
+  this->num_pruned_terms = 0;
+  this->num_infeasible_terms = 0;
+  this->built_as_full_tree = false;
+} /* resetTermsForNewBuild */
+
+/**
  * @details This will throw away all the information from the old disjunction, except it will not reset the timer
  * [EDIT 2024-07-01: NO LONGER TRUE that setupAsNew() is called, then a new Cbc object is created using a clone of \pi si]
  * @returns a DisjExitReason for whether we were suceessful at generating the disjunction
@@ -100,6 +114,10 @@ void PartialBBDisjunction::setupAsNew() {
 DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface* const si) {
   // Reset things in case we are reusing the class for some reason
   // setupAsNew();
+  // setupAsNew is not called (see above), but the terms and the state that describes how they were built
+  // are reset, so that a tree that stops before saving any terms is not taken for an earlier full tree
+  // (the check of the Cbc status below is skipped when built_as_full_tree is set).
+  resetTermsForNewBuild();
 //  if (!timer) {
 //    error_msg(errorstring, "Timer is not set.\n");
 //    writeErrorToLog(errorstring, params.logfile);

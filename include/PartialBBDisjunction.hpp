@@ -117,6 +117,8 @@ public:
 
   /// @brief For clearing things and setting up the disjunction as new
   virtual void setupAsNew();
+  /// @brief Clear the terms, their counts, and #built_as_full_tree before a new tree is built (called by #prepareDisjunction)
+  void resetTermsForNewBuild();
 
   /// @brief Prepare a new disjunction
   virtual DisjExitReason prepareDisjunction(const OsiSolverInterface* const si);
