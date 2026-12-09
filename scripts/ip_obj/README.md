@@ -174,7 +174,9 @@ A row is proven if its status is OPTIMAL, |objective − bound| ≤ 1e-9 · max(
 was not read from a gurobi_cl log (an instance proven only by such a log is never written, but it is
 flagged, solve again, when the stored value's cutoff may exclude the log's value, whatever its 13th
 digit; from 1e6 in magnitude up, 13 digits cannot certify a 1e-7 cutoff, so most such instances
-are flagged there). The merge then **flags** it (prints it with the reason and does not
+are flagged there). Rules 5 and 6 judge only a value that would be written: a tightening within two
+units in the last place or 1e-12 (relative) of the stored value is not written, and the stored value
+stays (already exact), unless the stored cutoff excludes a proof. The merge then **flags** it (prints it with the reason and does not
 write it) when:
 1. it comes from the first version of `solve_optima.py` (no violations or tolerances recorded);
 2. the solved file is not an original model (by its name or folders);
@@ -200,8 +202,8 @@ write it) when:
    value that the cutoff of the value that stays (stored or written, ± 1e-7 in double) would
    exclude; above about 1e8 in magnitude, float noise alone can exceed that 1e-7. Loose tolerances
    can make a value too strong, never too weak, so such a proof points to an error in the value that
-   stays. The flag names the stored value only if its cutoff excludes such a proof, and the solved
-   value otherwise. Whenever a row is flagged, the report also says if the stored value, which then
+   stays. The flag names the solved value; a stored value is kept only if its cutoff admits every
+   proof, and otherwise the stays note below says the stored cutoff excludes it. Whenever a row is flagged, the report also says if the stored value, which then
    stays, has a cutoff that excludes a proven value (with the model sense unknown, one more than 1e-7
    away);
 8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section).
@@ -232,6 +234,7 @@ cannot be accepted (`[solve again]`; `--accept-flagged` is ignored for them, and
 so): solve those again. Accepted rows are listed under `Accepted:` with their flags, including a row
 whose stored value is kept because the solved value is within float noise of it. A stored value
 whose cutoff excludes a proof is never kept as float noise; accepting its flag writes the solved
+value, which may then be a tightening within float noise (judged by rule 6, not exempt), so check the
 value. Names given to `--accept-flagged` that match no flagged row are listed.
 
 The merge changes only the value field of the rows it updates, written with `repr()` (the shortest

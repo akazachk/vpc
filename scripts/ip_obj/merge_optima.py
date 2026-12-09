@@ -163,16 +163,18 @@ def is_new_format(row):
     return all(row.get(c) for c in ('params', 'file_variant'))
 
 
-def near_round_tightening(new, stored, stored_num, sense):
+def near_round_tightening(new, stored, stored_num, sense, noise_exempt=True):
     """Rule 6: new tightens the cutoff (by any amount), yet sits within 1e-3 of a unit in the stored
     value's last digit (e.g., 46.74999866786624 for 46.75, 2984.4999999 for 2984.5): with large
     objective coefficients, a violation within the 1e-9 tolerances can still move the objective by
-    more than 1e-7, and a tiny tightening leaves almost no slack below a round stored value."""
+    more than 1e-7, and a tiny tightening leaves almost no slack below a round stored value.
+    A tightening within float noise or 1e-12 (relative) is exempt when the stored value is kept
+    (noise_exempt), but not when it would be written."""
     if stored_num is None or not tightens(new, stored_num, sense):
         return False
     gap = abs(new - stored_num)
-    if gap <= NOOP_REL * max(1.0, abs(stored_num)):
-        return False  # float noise, not written anyway
+    if noise_exempt and gap <= NOOP_REL * max(1.0, abs(stored_num)):
+        return False  # float noise; the stored value is kept
     try:
         unit = 10.0 ** Decimal(stored.rstrip('*').strip()).as_tuple().exponent
     except (InvalidOperation, TypeError):
@@ -341,11 +343,12 @@ def weaker_proofs(proofs, new, base, sense, from_log=False):
     return out
 
 
-def check_row(name, new, stored, stored_num, row, sense):
+def check_row(name, new, stored, stored_num, row, sense, kept=True):
     """(reason, acceptable): why to flag a proven row instead of writing it ('' to write it), and
     whether --accept-flagged may override it. Of the rules checked here, only 4 and 6 (judgments
     about the value) can be accepted; rules 1-3 and 5 (how the row was solved) cannot. Rules 7 and
-    8, which can be accepted too, are added by choose_solve() and main()."""
+    8, which can be accepted too, are added by choose_solve() and main(). kept: the stored value
+    stays if this row is not flagged (a noise-level tightening is then not judged by rule 6)."""
     if not is_new_format(row):
         return 'older solve_optima.py output (no violations, tolerances or file variant recorded); solve again', False
     variant = row.get('file_variant') or ''
@@ -365,7 +368,7 @@ def check_row(name, new, stored, stored_num, row, sense):
     soft = []
     if not consistent_with_stored(new, stored):
         soft.append('disagrees with the stored value beyond rounding')
-    if near_round_tightening(new, stored, stored_num, sense):
+    if near_round_tightening(new, stored, stored_num, sense, noise_exempt=kept):
         soft.append('tightens the cutoff by %.3g, just %s the stored value' % (
             abs(new - stored_num), 'below' if sense == 1 else 'above'))
     return '; '.join(soft), True
@@ -478,7 +481,7 @@ def main():
                                 'proven only in a gurobi_cl log (about 13 digits, never written)%s, and the '
                                 'stored value\'s cutoff may exclude %s; solve again'
                                 % ('' if lsense in (1, -1) else ' with the model sense unknown',
-                                   ' '.join('%.17g' % g for g in bad)), False))
+                                   ' '.join('%.17g' % g for g in sorted(set(bad)))), False))
                 if name in accept:
                     accept_ignored.append(name)
                 continue
@@ -505,13 +508,11 @@ def main():
             weak = ([(v, 0.0) for v in weaker_proofs(proofs, new, base, sense)]
                     + [(v, log_slack(v)) for v in weaker_proofs(log_vals, new, base, sense, True)])
         if weak:
-            # name the stored value only if its cutoff excludes a weaker proof; otherwise it is the
-            # solved value (a tightening kept as float noise) that may be too strong
-            blame = ('stored' if keep and any(excluded(v, stored_num, sense, e) for v, e in weak)
-                     else 'solved')
+            # a kept stored value admits every proof (stored_excl), so it is the solved value that
+            # may be too strong; the stays note says when the stored cutoff excludes a proof
             soft.append('another solve (loose tolerances, an older or incomplete record, or a gurobi_cl log) '
-                        'proves a weaker value (%s), so the %s value may be too strong'
-                        % (' '.join('%.17g' % g for g, _ in weak), blame))
+                        'proves a weaker value (%s), so the solved value may be too strong'
+                        % ' '.join('%.17g' % g for g, _ in weak))
         if not soft and keep:
             unchanged.append(name)
             continue
@@ -527,7 +528,7 @@ def main():
         stays_note = ('until a value is written, the stored value stays, and its cutoff %s proven value(s) %s'
                       % ('excludes' if sense in (1, -1) else 'may exclude (model sense unknown)',
                          ' '.join('%.17g' % g for g in sorted(set(stays))))) if stays else ''
-        why, acceptable = check_row(name, new, stored, stored_num, row, sense)
+        why, acceptable = check_row(name, new, stored, stored_num, row, sense, kept=keep)
         if not acceptable:
             flagged.append((name, stored, '%.17g' % new,
                             '; '.join(x for x in [why] + soft + [stays_note] if x), False))
