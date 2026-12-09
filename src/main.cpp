@@ -2161,7 +2161,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "--temp\n\tSet temporary options (e.g., value of 1 = do preprocessing on instance).\n";
                 helpstring += "\n# Input/output #\n";
                 helpstring += "-f file, --file=file\n\tFilename.\n";
-                helpstring += "-i val, --ip_obj=val\n\tValue of integer optimum for this instance (takes precedence over -o/--optfile).\n";
+                helpstring += "-i val, --ip_obj=val\n\tValue of integer optimum for this instance (takes precedence over -o/--optfile). The value is in the minimization sense used internally: for a maximization problem, give the negated optimum.\n";
                 helpstring += "-l logfile, --logfile=logfile\n\tWhere to print log messages.\n";
                 helpstring += "-o optfile, --optfile=optfile\n\tWhere to find integer optimum value information (a csv file formatted as \"instance_name,value\" on each row, or a .sol/.mst file to be read by CPLEX/Gurobi).\n";
                 helpstring += "--solfile=solfile\n\tWhere to find integer optimum solution information (e.g., a mst/sol file produced by Gurobi/CPLEX/etc).\n";
@@ -2195,7 +2195,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "--cbc=0/1\n";
                 helpstring += "--cplex=0/1\n";
                 helpstring += "--gurobi=0/1\n";
-                helpstring += "--use_best_bound=0/1\n";
+                helpstring += "--use_best_bound=0/1\n\tGive the b&b solver the best known IP objective value (from -i/--ip_obj or -o/--optfile) as a bound. The value is in the minimization sense: for a maximization problem, give the negated optimum.\n";
                 helpstring += "--user_cuts=0/1\n";
                 helpstring += "--bb_all_cuts=0/1\n";
                 helpstring += "--bb_gmics=0/1\n";
