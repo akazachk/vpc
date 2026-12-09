@@ -11,7 +11,11 @@ Files:
 - `run_test.sh` and `pairs_test.csv`: a short end-to-end test (5 small jobs, 2 seeds) to run first.
 - `baseline_check.sh` and `compare_baseline.py`: a no-cut-only check of the 28 pairs on 2 seeds under
   Gurobi 14, compared with the screen's Gurobi 10 times (see [Gurobi version](#gurobi-version)).
-- `analyze_rerun.py`: reads the new results and applies the tests below.
+- `analyze_rerun.py`: reads the new results and applies the tests below (`--setup solgiven` for the
+  second setup).
+- `check_solgiven.py` and `compare_setups.py`: for the second, secondary setup, which gives Gurobi the
+  optimal solution (see [Second setup](#second-setup-optimal-solution-given)): a check of the stored optima
+  and solution files before it runs, and a per-pair comparison of the two setups after.
 - `requirements.txt`: the Python packages the two analysis scripts need.
 
 Quick start (details in [Setup and running](#setup-and-running)):
@@ -25,6 +29,12 @@ cd /where/the/job/list/should/go
 $VPC_DIR/scripts/rerun28/prepare_rerun.sh      # writes job_list_rerun28.txt
 nohup $VPC_DIR/scripts/rerun28/run_rerun.sh -c 0,2,4,6,8,10 job_list_rerun28.txt > run_rerun.out 2>&1 &
 python3 $VPC_DIR/scripts/rerun28/analyze_rerun.py $VPC_DIR/results/<date>/rerun28
+# Second setup (secondary), after the primary run has finished:
+$VPC_DIR/scripts/rerun28/prepare_rerun.sh -S solgiven -p $VPC_DIR/results/<date>/rerun28   # writes job_list_rerun28-solgiven.txt
+nohup $VPC_DIR/scripts/rerun28/run_rerun.sh -c 0,2,4,6,8,10 job_list_rerun28-solgiven.txt > run_solgiven.out 2>&1 &
+python3 $VPC_DIR/scripts/rerun28/analyze_rerun.py $VPC_DIR/results/<date2>/rerun28-solgiven --setup solgiven \
+    --primary $VPC_DIR/results/<date>/rerun28
+python3 $VPC_DIR/scripts/rerun28/compare_setups.py rerun28_results.csv rerun28-solgiven_results.csv
 ```
 
 ## Where the pairs come from
@@ -60,6 +70,10 @@ their own. The rerun is the test.
 - B&B time limit: 3600 s, except 7200 s for neos-911970 and neos-911880 (the same limit for both arms).
   Their no-cut arm hit 3600 s in 5 of 7 and 2 of 7 screen runs; at 3600 s most of their seeds would be
   censored.
+- Cuts saved: each job also writes its cuts to `vpc-rerun28.cuts.gz` in its folder (`--save_cuts`), after
+  generating them and before B&B, for the [second setup](#second-setup-optimal-solution-given). This does
+  not change the run. If the file cannot be written (e.g., a full disk), the code stops the job with an
+  error, so check the free space before starting (the files are small: one row per cut).
 - Gurobi 14, single-threaded (the code sets `Threads=1`); the screen used Gurobi 10.0.3 (see
   [Gurobi version](#gurobi-version)). Each job runs on one P-core of its own (see [Cores](#cores)).
   `analyze_rerun.py` reports the Gurobi and vpc versions it finds and flags any setting that differs from
@@ -201,6 +215,57 @@ So 6 jobs finish as soon as 8 or more do. Generation time is paid once per pair,
 neos-1330346 spends about 3640 s (now capped at 3600 s) and mcsched about 3580 s generating cuts, then 20
 seeds of B&B (about 12 h and 2 h).
 
+## Second setup: optimal solution given
+
+A second, secondary setup runs the same 28 pairs on the same 20 seeds, with the optimal solution given to
+Gurobi. It was added after the plan above was fixed, so it confirms nothing; it is reported separately,
+labeled secondary. It separates two ways the cuts can change B&B time: the primary setup measures the whole
+solve (finding a good solution and proving it optimal); with the solution given, what is left is mostly the
+proof (closing the bound). A pair that is significant in the primary setup but not here gains mainly through
+the search for the solution; one that is significant only here gains on the bound side, hidden in the
+primary setup by the search.
+
+- Settings: the primary settings with `--bb_strategy=8728` (536 plus `use_best_bound`, 8192). Heuristics stay
+  on, as in 536. With `use_best_bound`, the code (`src/test/GurobiHelper.cpp`) has Gurobi read
+  `<solution_dir>/<collection>/<instance>_presolved_gurobi.mst.gz` as a MIP start, in both arms and on every
+  seed, and sets `BestBdStop` to the stored optimum from `data/ip_obj.csv` (row `<instance>_presolved`) minus
+  1e-7, so a run stops once its bound reaches the stored value. Nothing else changes.
+- Same cuts: the solgiven job of a pair loads the cuts that the primary job saved (`--load_cuts`), so both
+  setups branch with exactly the same cuts. The solgiven setup therefore runs after the primary run. Its
+  `VPC_GEN_TIME` is only the time to load the cuts; `analyze_rerun.py --primary` takes the generation time
+  and the number of cuts from the primary run.
+- Test: the same paired one-sided Wilcoxon test with Holm within each set, and the same censoring; the
+  output is labeled secondary, and its "confirmed" column only means Holm p < 0.05.
+- The stored optimum matters less than it seems. With the optimal start, Gurobi stops on its own once the
+  relative gap is at most 1e-4 (the default `MIPGap`, which the code does not change), and that comes before
+  `BestBdStop` unless the stored value is below the true optimum by more than about 1e-4 (relative). Then
+  runs would stop before optimality is proven. A stored value that is rounded by less than that, or rounded
+  up, changes nothing. For a maximization model, `BestBdStop` as the code sets it never fires.
+- Checks before it runs: `prepare_rerun.sh -S solgiven` fails, and writes no job list, if a pair's `.mst`
+  file or saved cut file is missing; each job checks both files again when it starts and fails with the
+  reason in its `log.out`. It also runs `check_solgiven.py`, which computes the objective value of each start
+  on the presolved model (from the `.mps` file) and compares it with the stored optimum. It flags a pair with
+  no usable stored value, a value marked `*` (best found, not proven; #112), a start worse than the stored
+  value by more than 1e-4 (start not optimal, or stored value too good, which would stop runs early), a
+  start better than the stored value by more than 1e-6 (stored value is not the optimum), and a start that
+  is partial or names variables the model does not have. It notes values that look rounded (the rules of
+  `scripts/ip_obj/build_list.py`, or the #112 list) but agree with the start: those change nothing. Note
+  that `scripts/ip_obj/merge_optima.py` updates the original rows of `data/ip_obj.csv`, not the
+  `_presolved` rows this setup reads; the check notes when the two differ. If it flags a pair, fix the row
+  (or the solution file), or pass `-F` to write the job list anyway.
+- Checks after: `analyze_rerun.py --setup solgiven` notes, per pair and arm, runs that stopped with a gap
+  above 1e-4 (the stored optimum is too good), runs that found a better solution after 1 s and 1% of the
+  run (the start was not used or was not optimal), and finished runs whose objective value differs from
+  `IP OBJ`. It also checks that the cut count matches the primary run.
+- Compare: `compare_setups.py` puts the two results tables side by side: speedups, Holm p-values, timeouts,
+  how much the start alone sped up each arm, and a category per pair: `both`, `primary` (significant
+  without the start only), `solgiven` (with the start only) or `neither`.
+- Compute: at most about the primary run's B&B time, that is up to about 160 to 190 core-hours and 31 to
+  35 h of wall time on 6 jobs (neos-911970 and neos-911880 keep their 7200 s limits), with no cut
+  generation. Probably much less, since Gurobi no longer has to find the solution, and no-cut runs that hit
+  the limit in the primary run may finish. Running both setups one after the other takes up to about 2.5 to
+  3 days of wall time on 6 P-cores.
+
 ## Setup and running
 
 ### Build
@@ -261,6 +326,10 @@ the logs; and runs `analyze_rerun.py` on the output. It should end with `Test pa
 2 seeds mean nothing; the point is that times, cut counts and generation times are filled in. Results go
 to `$VPC_DIR/results/rerun28-test` (`-o` to change).
 
+A second part then runs the same 5 jobs in the [second setup](#second-setup-optimal-solution-given), loading
+the cuts the first part saved; it needs the `.mst` files of prod1, seymour1, mik-250-1-100-1 and lrn under
+the solution directory (`-s`). The two parts get separate verdicts; `-P` skips the second part.
+
 ### Baseline check
 
 ```
@@ -305,7 +374,7 @@ nohup $VPC_DIR/scripts/rerun28/run_rerun.sh -c 0,2,4,6,8,10 job_list_rerun28.txt
 ```
 Each job writes `vpc-rerun28.csv` and `log.out` under `<results_dir>/<date>/rerun28/NN_<instance>_d<d>/`
 (default `<results_dir>` is `$VPC_DIR/results`). GNU parallel keeps a job log in
-`job_list_rerun28.txt.joblog`. If the machine stops partway, rerun the same command with `-r`: it skips the
+`job_list_rerun28.txt.joblog`; each job also saves its cuts there as `vpc-rerun28.cuts.gz`. If the machine stops partway, rerun the same command with `-r`: it skips the
 jobs that finished successfully and reruns the others from the start. A rerun job first renames its old
 `vpc-rerun28.csv` (which holds a partial row, since the code writes the row's parameters when it starts and
 the results when it ends) to `vpc-rerun28.csv.prev.<time>`, and the analysis reads only `vpc-rerun28.csv`. `prepare_rerun.sh` uses the date it was run
@@ -319,3 +388,19 @@ python3 $VPC_DIR/scripts/rerun28/analyze_rerun.py <results_dir>/<date>/rerun28 [
 It prints one row per pair, writes the full table to `rerun28_results.csv`, and ends with how many pairs
 each set confirms. It needs `numpy`, `pandas` and `scipy` (listed in `requirements.txt`; `compare_baseline.py`
 needs `numpy` and `pandas`). `run_test.sh` checks for them before its analysis step.
+
+### Second setup
+
+After the primary run has finished (every job folder has its `vpc-rerun28.cuts.gz`):
+```
+cd /where/the/job/list/should/go
+$VPC_DIR/scripts/rerun28/prepare_rerun.sh -S solgiven -p <results_dir>/<date>/rerun28 [-o results_dir] [-i instance_dir] [-s solution_dir]
+nohup $VPC_DIR/scripts/rerun28/run_rerun.sh -c 0,2,4,6,8,10 job_list_rerun28-solgiven.txt > run_solgiven.out 2>&1 &
+python3 $VPC_DIR/scripts/rerun28/analyze_rerun.py <results_dir>/<date2>/rerun28-solgiven --setup solgiven \
+    --primary <results_dir>/<date>/rerun28                  # writes rerun28-solgiven_results.csv
+python3 $VPC_DIR/scripts/rerun28/compare_setups.py rerun28_results.csv rerun28-solgiven_results.csv   # writes rerun28_compare.csv
+```
+Results go to `<results_dir>/<date2>/rerun28-solgiven/NN_<instance>_d<d>/`. `prepare_rerun.sh` prints the
+`check_solgiven.py` table first; it writes the job list only if no pair is flagged (or with `-F`, flags
+only; a missing file always stops it). To run the check alone:
+`python3 $VPC_DIR/scripts/rerun28/check_solgiven.py --instance-dir ~/instances --solution-dir ~/solutions`.
