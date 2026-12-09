@@ -38,7 +38,7 @@ Output columns: instance, path, objective (%.17g), best_bound (%.17g), status (G
 mip_gap, runtime, node_count, gurobi_version, timestamp, threads, time_limit, cpus, hostname, backend,
 file, note, then (added after the first version; merge_optima.py flags rows without them)
 max_vio, constr_vio, bound_vio, int_vio (the solution's largest violations), obj_bound_c,
-model_sense (1 min, -1 max), is_mip, params, instance_dir, file_variant, found_as, mip_start,
+model_sense (1 min, -1 max; for gurobi_cl read from the MPS file's OBJSENSE), is_mip, params, instance_dir, file_variant, found_as, mip_start,
 mip_start_result.
 
 Resume: an instance already in the output CSV is skipped (unless its status is listed in --retry).
@@ -86,6 +86,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from instance_paths import file_variant, find_instance, set_folder  # noqa: E402
+from solu import mps_sense  # noqa: E402
 
 BASE_COLS = ['instance', 'path', 'objective', 'best_bound', 'status', 'mip_gap', 'runtime',
              'node_count', 'gurobi_version', 'timestamp', 'threads', 'time_limit', 'cpus',
@@ -520,21 +521,29 @@ def run_one(item, args, version, cpus):
     except Exception as e:  # noqa: BLE001 -- record any solver error and go on
         res = {'status': 'ERROR', 'note': '%s: %s' % (type(e).__name__, e), 'runtime': time.time() - t0}
     res_note = res.pop('note', '')
+    if res.get('model_sense') is None:
+        # gurobi_cl's JSON result has no model sense: read OBJSENSE from the MPS file
+        res['model_sense'] = mps_sense(f)
     row.update(res)
     row['note'] = '; '.join(x for x in (note, res_note) if x)
     row['timestamp'] = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
     return row
 
 
-def worker(wid, queue, lock, args, version, cpus):
-    if cpus:
-        os.sched_setaffinity(0, set(cpus))
+def worker(wid, queue, lock, args, version, cpus, stop_ev, ready):
     # SIGTERM/SIGHUP sent to the whole group (kill -- -PGID) end the worker at once (default action).
-    # The parent stops workers with SIGINT, which Gurobi turns into an INTERRUPTED solve.
+    # The parent stops a run by setting stop_ev, which the worker checks before each instance, and by
+    # sending SIGINT to the workers marked ready, which Gurobi turns into an INTERRUPTED solve. A
+    # worker that is still starting gets no SIGINT (Python's start-up could swallow it) and sees stop_ev.
     try:
+        ready[wid - 1] = 1
+        if cpus:
+            os.sched_setaffinity(0, set(cpus))
         while True:
+            if stop_ev.is_set():
+                return
             item = queue.get()
-            if item is None:
+            if item is None or stop_ev.is_set():
                 return
             row = run_one(item, args, version, cpus)
             if row['status'] in NOT_WRITTEN:
@@ -606,15 +615,25 @@ class StopRun(Exception):
         self.signum = signum
 
 
-def _raise_stop(signum, frame):
-    raise StopRun(signum)
+# SIGTERM/SIGHUP: installed before the workers start. While they are being started the handler only
+# records the signal (the start loop checks it, so no worker is left half-started); once all are
+# started it raises StopRun.
+_STOP = {'signum': None, 'raise': False}
 
 
-def stop_workers(procs, send_sigint, grace=30.0):
-    """Interrupt the workers' solves (SIGINT), wait up to grace seconds, then terminate/kill."""
+def _on_stop_signal(signum, frame):
+    _STOP['signum'] = signum
+    if _STOP['raise']:
+        raise StopRun(signum)
+
+
+def stop_workers(procs, send_sigint, stop_ev, ready, grace=30.0):
+    """Tell the workers to stop (stop_ev), interrupt the running solves (SIGINT to the workers that are
+    ready), wait up to grace seconds, then terminate/kill."""
+    stop_ev.set()
     if send_sigint:
-        for p in procs:
-            if p.is_alive():
+        for k, p in enumerate(procs):
+            if ready[k] and p.is_alive():
                 try:
                     os.kill(p.pid, signal.SIGINT)
                 except ProcessLookupError:
@@ -794,17 +813,28 @@ def main():
         queue.put(it)
     for _ in range(args.jobs):
         queue.put(None)
-    procs = [ctx.Process(target=worker, args=(k + 1, queue, lock, args, version, groups[k]), daemon=False)
+    stop_ev = ctx.Event()
+    ready = ctx.RawArray('b', args.jobs)
+    procs = [ctx.Process(target=worker, args=(k + 1, queue, lock, args, version, groups[k], stop_ev, ready),
+                         daemon=False)
              for k in range(args.jobs)]
-    for p in procs:
-        p.start()
-    signal.signal(signal.SIGTERM, _raise_stop)
+    signal.signal(signal.SIGTERM, _on_stop_signal)
     if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:  # keep nohup's protection
-        signal.signal(signal.SIGHUP, _raise_stop)
+        signal.signal(signal.SIGHUP, _on_stop_signal)
+    started = []
     try:
         for p in procs:
+            if _STOP['signum'] is not None:
+                break
+            p.start()
+            started.append(p)
+        _STOP['raise'] = True
+        if _STOP['signum'] is not None:
+            raise StopRun(_STOP['signum'])
+        for p in started:
             p.join()
     except (KeyboardInterrupt, StopRun) as e:
+        procs = started
         for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             signal.signal(s, signal.SIG_IGN)
         stop = isinstance(e, StopRun)
@@ -812,7 +842,7 @@ def main():
         print('%s received; stopping the workers (running solves are not written).' % name, flush=True)
         # On Ctrl-C the whole process group already got SIGINT; on SIGTERM/SIGHUP to the parent only,
         # pass SIGINT on to the workers, so Gurobi stops each solve with status INTERRUPTED.
-        stop_workers(procs, send_sigint=stop)
+        stop_workers(procs, stop, stop_ev, ready)
         sys.exit(128 + (e.signum if stop else signal.SIGINT))
     bad = [p.exitcode for p in procs if p.exitcode]
     if bad:

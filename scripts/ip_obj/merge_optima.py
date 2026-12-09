@@ -5,7 +5,7 @@ Standard library only. See scripts/ip_obj/README.md.
 Usage (from the repository root):
   python3 scripts/ip_obj/merge_optima.py SOLVES.csv [SOLVES2.csv ...] [--ip-obj data/ip_obj.csv]
       [--list scripts/ip_obj/rounded_instances.csv] [--dry-run] [--accept-flagged NAME,...]
-      [--out FILE] [--solu FILE | --no-solu] [--solu-rule weaker|solu] [--instance-dir DIR ...]
+      [--out FILE] [--solu FILE | --no-solu]
 
 _presolved rows are never written: the presolved models will be presolved again with Gurobi 14
 for the rerun, so their values are redone then; the report lists them as "not re-solved". Any other
@@ -30,22 +30,25 @@ A proven row is flagged and not written (and the summary says why) when:
      IntFeasTol <= 1e-9 and FeasibilityTol <= 1e-9 (solve_optima.py's defaults). A tolerance-level
      solution can sit just below the exact optimum (e.g., 46.74999866786624 for 46.75), and the
      1e-7 cutoff would then cut off the exact optimum; a looser value is harmless.
+  6. the new value tightens the cutoff by more than 1e-7 but lies within 1e-3 of a unit in the
+     stored value's last digit (e.g., 46.74999866786624 for 46.75), even with tight tolerances:
+     with large objective coefficients, violations within 1e-9 can move the objective by more
+     than 1e-7, so a round stored value is more likely the exact optimum.
 A new value within 1e-12 (relative) of the stored one is not written (float noise such as
 788.263 -> 788.2629999999999). Rows whose proven values disagree with each other (more than 1e-9
-relative) are flagged. --accept-flagged NAME,... writes named flagged rows anyway, after a look.
+relative) are flagged.
 
-The .solu file (default data/miplib2017-v38.solu; --solu FILE, --no-solu) settles the rows that
-solu.py classifies as solu_opt: an =opt= value with more digits than the stored value and agreeing
-with it within rounding (rule 4), for the original rows that build_list.py selects (the same rule,
-from solu.py, drops them from the solve list). --solu-rule weaker (the default) writes the value
-that is weaker as a cutoff, the larger of the stored and the .solu value for a minimization model
-and the smaller for a maximization model, with the sense read from the MPS file found under
---instance-dir (default ~/instances and data/instances; minimization is assumed, and reported, if
-no file is found); --solu-rule solu writes the .solu value. The report lists each such row with
-both values, the sense and the result. A proven solve of the
-same row takes precedence, and is flagged if it differs from the solu value by more than
-max(1e-7, 1e-12 * |value|) (the cutoff tolerance, or float noise for large values). solu values are never used for _presolved rows. Rows whose =opt= value disagrees
-beyond rounding (solu_mismatch) are listed for information and not written.
+The .solu file (default data/miplib2017-v38.solu; --solu FILE, --no-solu) is used only as a
+cross-check; its values are never written. Every proven solve of an original row that has an =opt=
+entry is compared with it, and flagged if they differ by more than max(1e-7, one unit in the .solu
+value's last digit, 1e-12 * |value|) (the .solu values are printed decimals with their own
+rounding). Rows whose =opt= value disagrees with the stored value beyond rounding (solu_mismatch)
+are listed for information. .solu values are never used for _presolved rows.
+
+--accept-flagged NAME,... writes named flagged rows anyway, after a look, but only for the flags
+that judge the value: rule 4 (rounding), rule 6 (near-round tightening), solves that disagree, and
+a solve that disagrees with the .solu file. Rules 1, 2, 3 and 5 concern how the row was solved and
+cannot be accepted: solve it again. The report marks each flag "can accept" or "solve again".
 """
 import argparse
 import csv
@@ -54,19 +57,19 @@ import os
 import sys
 import tempfile
 import shutil
+from decimal import Decimal, InvalidOperation
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from solu import (DEFAULT_SOLU, RULES, classify_solu, consistent_with_stored, mps_sense,  # noqa: E402
-                  parse_solu, source_name, weaker_value)
-from instance_paths import find_instance  # noqa: E402
+from solu import (DEFAULT_SOLU, classify_solu, consistent_with_stored, parse_solu,  # noqa: E402
+                  solu_disagrees, source_name)
 
 BOM = b'\xef\xbb\xbf'
 REL_TOL = 1e-9     # proven: |objective - bound| <= REL_TOL * max(1, |objective|)
 NOOP_REL = 1e-12   # new value within this (relative) of the stored one: leave the row as it is
 VIO_TOL = 1e-9     # largest violation accepted (MaxVio)
 TIGHT_TOL = 1e-9   # IntFeasTol and FeasibilityTol at most this count as tight
-SOLU_ABS = 1e-7    # a solve and a .solu =opt= value disagree if they differ by more than this
-                   # (the cutoff tolerance), or by more than NOOP_REL relative for large values
+CUTOFF_TOL = 1e-7  # vpc's cutoff tolerance around the stored value
+NEAR_ROUND = 1e-3  # rule 6: a tightening within this fraction of a unit in the stored value's last digit
 PRES_SUFFIX = '_presolved'
 
 
@@ -137,29 +140,50 @@ def is_new_format(row):
     return all(row.get(c) for c in ('params', 'file_variant', 'model_sense'))
 
 
+def near_round_tightening(new, stored, stored_num, sense):
+    """Rule 6: new tightens the cutoff by more than 1e-7, yet sits within 1e-3 of a unit in the stored
+    value's last digit (e.g., 46.74999866786624 for 46.75): with large objective coefficients, a
+    violation within the 1e-9 tolerances can still move the objective by more than 1e-7."""
+    if stored_num is None or not tightens(new, stored_num, sense):
+        return False
+    gap = abs(new - stored_num)
+    if gap <= CUTOFF_TOL:
+        return False
+    try:
+        unit = 10.0 ** Decimal(stored.rstrip('*').strip()).as_tuple().exponent
+    except (InvalidOperation, TypeError):
+        return False
+    return gap < NEAR_ROUND * unit
+
+
 def check_row(name, new, stored, stored_num, row):
-    """Reason to flag a proven row instead of writing it, or '' to write it."""
+    """(reason, acceptable): why to flag a proven row instead of writing it ('' to write it), and
+    whether --accept-flagged may override it. Only rules 4 and 6 (judgments about the value) can be
+    accepted; rules 1-3 and 5 (how the row was solved) cannot."""
     if not is_new_format(row):
-        return 'older solve_optima.py output (no violations, tolerances or file variant recorded); solve again'
+        return 'older solve_optima.py output (no violations, tolerances or file variant recorded); solve again', False
     variant = row.get('file_variant') or ''
     if variant != listed_variant(name):
         return 'solved file %s is the %s variant, not the listed %s one' % (
-            row.get('file') or '?', variant or 'unknown', listed_variant(name))
+            row.get('file') or '?', variant or 'unknown', listed_variant(name)), False
     vio = fnum(row.get('max_vio'))
     if vio is None:
-        return 'no violation recorded'
+        return 'no violation recorded', False
     if vio > VIO_TOL:
-        return 'solution violates constraints, bounds or integrality by %.3g (> %g)' % (vio, VIO_TOL)
-    if not consistent_with_stored(new, stored):
-        return 'disagrees with the stored value beyond rounding'
+        return 'solution violates constraints, bounds or integrality by %.3g (> %g)' % (vio, VIO_TOL), False
     try:
         sense = int(float(row.get('model_sense')))
     except (TypeError, ValueError):
         sense = 0
     if tightens(new, stored_num, sense) and not tight_tolerances(row):
         return 'would tighten the cutoff, but IntFeasTol/FeasibilityTol were not <= %g (%s)' % (
-            TIGHT_TOL, row.get('params') or 'no params recorded')
-    return ''
+            TIGHT_TOL, row.get('params') or 'no params recorded'), False
+    soft = []
+    if not consistent_with_stored(new, stored):
+        soft.append('disagrees with the stored value beyond rounding')
+    if near_round_tightening(new, stored, stored_num, sense):
+        soft.append('tightens the cutoff by %.3g, just below the stored value' % abs(new - stored_num))
+    return '; '.join(soft), True
 
 
 def split_line(line):
@@ -176,34 +200,24 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     vpc = os.path.abspath(os.path.join(here, '..', '..'))
     ap = argparse.ArgumentParser(description='Merge proven optima into data/ip_obj.csv (issue #112).')
-    ap.add_argument('solves', nargs='*', help='CSV file(s) written by solve_optima.py')
+    ap.add_argument('solves', nargs='+', help='CSV file(s) written by solve_optima.py')
     ap.add_argument('--solu', default=os.path.normpath(DEFAULT_SOLU),
-                    help='MIPLIB .solu file: also write its =opt= values that have more digits than the '
-                         'stored value and agree with it within rounding (the lines build_list.py drops '
-                         'from the solve list) (default: %(default)s)')
+                    help='MIPLIB .solu file, used only to cross-check proven solves against its =opt= values '
+                         '(never written) (default: %(default)s)')
     ap.add_argument('--no-solu', action='store_true', help='do not use a .solu file')
-    ap.add_argument('--solu-rule', choices=RULES, default='weaker',
-                    help='for those lines, write the value that is weaker as a cutoff (weaker: the larger '
-                         'of stored and .solu for a minimization model, the smaller for maximization) or '
-                         'the .solu value (solu) (default: %(default)s)')
-    ap.add_argument('--instance-dir', action='append', default=[],
-                    help='where to find the MPS files, to read the objective sense for --solu-rule weaker '
-                         '(repeatable; default: ~/instances and data/instances)')
     ap.add_argument('--ip-obj', default=os.path.join(vpc, 'data', 'ip_obj.csv'))
     ap.add_argument('--list', default=os.path.join(here, 'rounded_instances.csv'),
                     help='the list that was solved, to report lines with no solve (default: %(default)s)')
     ap.add_argument('--out', default=None, help='write here instead of overwriting --ip-obj')
     ap.add_argument('--dry-run', action='store_true', help='report only; write nothing')
-    ap.add_argument('--accept-flagged', default='', help='comma-separated names to write even if flagged')
+    ap.add_argument('--accept-flagged', default='',
+                    help='comma-separated names to write even if flagged, for the flags marked "can accept" '
+                         '(rounding, near-round tightening, solves or .solu disagree); other flags stay')
     ap.add_argument('--verbose', '-v', action='store_true', help='print every updated row')
     args = ap.parse_args()
     accept = set(s.strip() for s in args.accept_flagged.split(',') if s.strip())
     if args.no_solu or (args.solu == os.path.normpath(DEFAULT_SOLU) and not os.path.exists(args.solu)):
         args.solu = ''
-    if not args.solves and not args.solu:
-        ap.error('give solve CSV file(s), --solu, or both')
-    roots = [os.path.abspath(os.path.expanduser(d)) for d in
-             (args.instance_dir or ['~/instances', os.path.join(vpc, 'data', 'instances')])]
 
     # solves: all rows per instance
     solves = {}
@@ -227,7 +241,7 @@ def main():
     # solu: the same selection (build_list.py's rounding rule) and the same rule (solu.py) as build_list.py
     sys.path.insert(0, here)
     from build_list import classify
-    solu_opt, solu_mismatch, solu_src = {}, [], ''
+    solu_opt, solu_mismatch, solu_src = {}, [], ''  # solu_opt: name -> =opt= value (cross-check only)
     if args.solu:
         solu = parse_solu(args.solu)
         solu_src = source_name(args.solu)
@@ -235,15 +249,14 @@ def main():
             stored_ = split_line(lines[i])[1].decode('utf-8').strip()
             if name.endswith(PRES_SUFFIX) or not classify(stored_)[0]:
                 continue
-            set_ = (split_line(lines[i])[2] or b'').decode('utf-8').split(',')[0].strip()
             case, val, _ = classify_solu(name, stored_, solu)
-            if case == 'solu_opt':
-                solu_opt[name] = (val, set_)
-            elif case == 'solu_mismatch':
+            if case in ('solu_opt', 'solu_same', 'solu_mismatch'):
+                solu_opt[name] = val
+            if case == 'solu_mismatch':
                 solu_mismatch.append((name, stored_, val))
 
     updated, unchanged, flagged, not_proven, conflicts = [], [], [], [], []
-    pres_solved, solved_names, from_solu = [], set(), []
+    pres_solved, accept_ignored, n_checked = [], [], 0
     new_lines = list(lines)
     for name, rows in sorted(solves.items(), key=lambda kv: names_in_file.get(kv[0], 1 << 30)):
         if name not in names_in_file:
@@ -264,97 +277,66 @@ def main():
         if not good:
             not_proven.append((name, reasons[-1]))
             continue
-        solved_names.add(name)
         vals = [v for v, _ in good]
+        soft = []
         if max(vals) - min(vals) > REL_TOL * max(1.0, abs(vals[0])):
             conflicts.append((name, vals))
-            flagged.append((name, stored, ' '.join('%.17g' % g for g in vals), 'solves disagree'))
-            continue
+            soft.append('solves disagree: %s' % ' '.join('%.17g' % g for g in vals))
         new, row = good[-1]
-        if name in solu_opt and abs(new - float(solu_opt[name][0])) > max(SOLU_ABS, NOOP_REL * abs(new)):
-            flagged.append((name, stored, '%.17g' % new, 'disagrees with %s (=opt= %s)' % (solu_src, solu_opt[name][0])))
-            continue
+        if name in solu_opt:
+            n_checked += 1
+            if solu_disagrees(new, solu_opt[name]):
+                soft.append('disagrees with %s (=opt= %s)' % (solu_src, solu_opt[name]))
         star = '*' if stored.rstrip().endswith('*') else ''
         text = format_value(new) + star
         stored_num = fnum(stored.rstrip('*'))
+        if not soft and (text == stored or (stored_num is not None and
+                                            abs(new - stored_num) <= NOOP_REL * max(1.0, abs(stored_num)))):
+            unchanged.append(name)
+            continue
+        why, acceptable = check_row(name, new, stored, stored_num, row)
+        if not acceptable:
+            flagged.append((name, stored, '%.17g' % new, why, False))
+            if name in accept:
+                accept_ignored.append(name)
+            continue
+        why = '; '.join(x for x in soft + [why] if x)
+        if why and name not in accept:
+            flagged.append((name, stored, '%.17g' % new, why, True))
+            continue
         if text == stored or (stored_num is not None and
                               abs(new - stored_num) <= NOOP_REL * max(1.0, abs(stored_num))):
             unchanged.append(name)
             continue
-        why = check_row(name, new, stored, stored_num, row)
-        if why and name not in accept:
-            flagged.append((name, stored, '%.17g' % new, why))
-            continue
         new_lines[i] = nm + b',' + text.encode('utf-8') + (b',' + rest if rest is not None else b'') + eol
         updated.append((name, stored, text))
-
-    # solu values for rows with no proven solve
-    solu_report, solu_kept = [], []
-    for name, (val, set_) in sorted(solu_opt.items(), key=lambda kv: names_in_file[kv[0]]):
-        if name in solved_names:
-            continue
-        i = names_in_file[name]
-        nm, sval, rest, eol = split_line(lines[i])
-        stored = sval.decode('utf-8')
-        stored_num = fnum(stored.rstrip('*'))
-        new = float(val)
-        sense_note = ''
-        if args.solu_rule == 'weaker':
-            f = find_instance(roots, 'original/%s/%s' % (set_, name))[0] if set_ else None
-            if f is None:
-                f = find_instance(roots, 'original/x/%s' % name)[0]
-            sense = mps_sense(f) if f else None
-            if sense is None:
-                sense, sense_note = 1, 'min assumed (no MPS file found)'
-            else:
-                sense_note = '%s (MPS file)' % ('max' if sense == -1 else 'min')
-            if stored_num is not None:
-                new = weaker_value(stored_num, new, sense)
-        solu_report.append((name, stored, val, sense_note or 'not needed', format_value(new)))
-        star = '*' if stored.rstrip().endswith('*') else ''
-        text = format_value(new) + star
-        if text == stored or (stored_num is not None and
-                              abs(new - stored_num) <= NOOP_REL * max(1.0, abs(stored_num))):
-            solu_kept.append(name)  # stored value kept (weaker as a cutoff, or the same double)
-            continue
-        new_lines[i] = nm + b',' + text.encode('utf-8') + (b',' + rest if rest is not None else b'') + eol
-        updated.append((name, stored, text))
-        from_solu.append(name)
 
     listed = []
     if args.list and os.path.exists(args.list):
         with open(args.list, newline='') as fh:
             listed = [r['instance'] for r in csv.DictReader(fh) if r.get('instance')]
-    missing = [n for n in listed if n not in solves and n not in from_solu]
+    missing = [n for n in listed if n not in solves]
     unknown = sorted(n for n in solves if n not in names_in_file)
 
     print('Updated:        %d' % len(updated))
     if args.verbose:
         for n, a, b in updated:
             print('    %-40s %s -> %s' % (n, a, b))
-    if args.solu:
-        print('    of which from %s: %d (=opt= with more digits, agreeing within rounding; no solve)' % (
-            solu_src, len(from_solu)))
     print('Already exact:  %d (same text, or within 1e-12 relative)' % len(unchanged))
+    print('Flagged:        %d (not written; --accept-flagged NAME writes a row marked "can accept" after a '
+          'look; a row marked "solve again" cannot be accepted)' % len(flagged))
+    for n, a, b, why, ok in flagged:
+        print('    %-40s stored %s, solved %s: %s [%s]' % (n, a, b, why, 'can accept' if ok else 'solve again'))
+    if accept_ignored:
+        print('    --accept-flagged ignored for %s (flag cannot be accepted)' % ' '.join(accept_ignored))
     if args.solu:
-        print('Kept (solu):    %d (%s =opt= has more digits, but the stored value is kept: %s)' % (
-            len(solu_kept), solu_src, 'it is the weaker cutoff' if args.solu_rule == 'weaker' else 'within 1e-12 relative'))
-    print('Flagged:        %d (not written; the reason follows each; --accept-flagged NAME writes one after a look)' % len(flagged))
-    for n, a, b, why in flagged:
-        print('    %-40s stored %s, solved %s: %s' % (n, a, b, why))
+        print('Cross-checked:  %d proven solve(s) against %s =opt= values (disagreeing ones are flagged; '
+              '.solu values are never written)' % (n_checked, solu_src))
     print('Not proven:     %d (no OPTIMAL row with gap <= %g)' % (len(not_proven), REL_TOL))
     if args.verbose:
         for n, why in not_proven:
             print('    %-40s %s' % (n, why))
     print('Missing:        %d (in the list, no solve yet)' % len(missing))
-    if solu_report:
-        print('%s =opt= values with more digits (rule %s: %s); %d written, %d left as stored:' % (
-            solu_src, args.solu_rule,
-            'the value weaker as a cutoff, the larger of stored and .solu for min, the smaller for max'
-            if args.solu_rule == 'weaker' else 'the .solu value', len(from_solu), len(solu_kept)))
-        print('    %-32s %-18s %-22s %-34s %s' % ('instance', 'stored', 'solu', 'sense', 'result'))
-        for n, a, b, sn, res in solu_report:
-            print('    %-32s %-18s %-22s %-34s %s' % (n, a, b, sn, res + ('' if n in from_solu else ' (unchanged)')))
     if solu_mismatch:
         print('Note: %d row(s) whose %s =opt= value disagrees with the stored value beyond rounding '
               '(information; solve them, they stay on the list):' % (len(solu_mismatch), solu_src))

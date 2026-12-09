@@ -10,23 +10,25 @@ A .solu file (e.g. miplib2017-v38.solu) has one line per instance:
 
 classify_solu() compares a solu entry with a stored value of data/ip_obj.csv:
   solu_opt       =opt= with digits beyond the stored value's last digit, and agreeing with the
-                 stored value within its rounding (see consistent_with_stored): the solu value is
-                 the more precise optimum, so the line needs no solve and merge_optima.py --solu
-                 writes it
+                 stored value within its rounding (see consistent_with_stored)
   solu_same      =opt= with no digits beyond the stored value's last digit, and equal to it:
-                 "solu agrees, no extra digits"; the line stays on the solve list
-  solu_mismatch  =opt= that disagrees with the stored value beyond rounding; stays on the list
+                 "solu agrees, no extra digits"
+  solu_mismatch  =opt= that disagrees with the stored value beyond rounding
   solu_best, solu_inf, solu_unbd, solu_unkn
-                 the other kinds; the line stays on the list
+                 the other kinds
   ''             no entry for the name (or the stored value is not a number)
 Never apply it to a _presolved row: a presolved model's optimum can differ from the original's.
 
-A .solu value is solver output too, and can sit just below a round number (gr4x6: 202.3499999999979
-for the stored 202.35). So for solu_opt, merge_optima.py writes by default (--solu-rule weaker) the
-value that is weaker as a cutoff: for a minimization model the larger of the stored and the .solu
-value, for a maximization model the smaller (weaker_value()); --solu-rule solu writes the .solu
-value. The sense is read from the model's MPS file (mps_sense()); without the file, minimization
-is assumed and the report says so.
+.solu values are never written into data/ip_obj.csv. They are printed decimals with their own
+rounding (and solver output), and the true optimum can lie more than 1e-7 away (e.g.
+drayage-25-23: .solu 101282.647018, a Gurobi proof 101282.6470184326). They serve two purposes:
+  - build_list.py drops a solu_opt line from the solve list only when the stored value is already
+    the weaker cutoff for the whole interval the .solu value stands for (stored_is_weaker()): for a
+    minimization model stored >= solu + half a unit in the .solu value's last digit, for a
+    maximization model stored <= solu - that half unit, with the sense read from the MPS file
+    (mps_sense()). With the sense unknown, or when the .solu value is on the other side, the line
+    stays on the list;
+  - merge_optima.py cross-checks proven solves against =opt= values (solu_disagrees()).
 """
 import os
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
@@ -34,7 +36,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 KINDS = {'=opt=': 'opt', '=best=': 'best', '=inf=': 'inf', '=unbd=': 'unbd', '=unkn=': 'unkn'}
 DEFAULT_SOLU = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data',
                             'miplib2017-v38.solu')
-RULES = ('weaker', 'solu')
+
 
 
 def parse_solu(path):
@@ -117,9 +119,34 @@ def classify_solu(name, stored, solu):
     return 'solu_mismatch', val, 'solu disagrees beyond rounding'
 
 
-def weaker_value(stored, solu_val, sense):
-    """The value that is weaker as a cutoff (sense 1 min: the larger; -1 max: the smaller)."""
-    return max(stored, solu_val) if sense != -1 else min(stored, solu_val)
+def half_unit(text):
+    """Half a unit in the last digit of a decimal string (5e-7 for 101282.647018)."""
+    d = _dec(text)
+    if d is None:
+        return None
+    return Decimal(1).scaleb(d.as_tuple().exponent) / 2
+
+
+def stored_is_weaker(stored, solu_val, sense):
+    """True if the stored value is a weaker cutoff than every value the .solu text can stand for:
+    sense 1 (min): stored >= solu + half unit; -1 (max): stored <= solu - half unit. False if
+    the sense is unknown (None)."""
+    sd, vd, h = _dec(stored), _dec(solu_val), half_unit(solu_val)
+    if sd is None or vd is None or sense not in (1, -1):
+        return False
+    with localcontext() as ctx:
+        ctx.prec = 80
+        return sd >= vd + h if sense == 1 else sd <= vd - h
+
+
+def solu_disagrees(value, solu_val):
+    """True if a proven value differs from a .solu =opt= value by more than max(1e-7, one unit in
+    the .solu value's last digit, 1e-12 * |value|)."""
+    h = half_unit(solu_val)
+    if h is None:
+        return False
+    tol = max(1e-7, float(2 * h), 1e-12 * abs(value))
+    return abs(value - float(solu_val)) > tol
 
 
 def _open_text(path):

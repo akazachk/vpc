@@ -34,11 +34,14 @@ show presolved models whose optimum differs from the original's, e.g., ej_presol
 enlight*_presolved, flugpl_presolved: presolve solves the whole model and the objective constant
 is lost; rocI-3-11_presolved: -50303 vs -50403).
 
-MIPLIB 2017's data/miplib2017-v38.solu is read by default (--solu FILE, --no-solu; rule in solu.py):
-an original line whose =opt= value has more digits than the stored value and agrees with it within
-rounding is dropped (merge_optima.py writes its value), and the other cases are recorded in the
+MIPLIB 2017's data/miplib2017-v38.solu is read by default (--solu FILE, --no-solu; rule in solu.py).
+An original line whose =opt= value has more digits than the stored value and agrees with it within
+rounding is dropped only if the stored value is already the weaker cutoff (stored >= .solu + half a
+unit in its last digit for a minimization model, <= .solu - that for maximization), with the sense
+read from the MPS file (--instance-dir, then data/instances); the line stays when the sense is
+unknown. The .solu values are never written to data/ip_obj.csv. The case of every line is in the
 solu_case, solu_value and solu_note columns (solu_mismatch: the =opt= value disagrees beyond
-rounding; the line stays on the list).
+rounding).
 
 A line is tiered by the saved no-cut B&B runs of its own model. Where its own model has none, the
 runs of the other version (for an original line, the presolved model) are used as a fallback, and
@@ -55,7 +58,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from instance_paths import find_instance, set_folder  # noqa: E402
-from solu import DEFAULT_SOLU, classify_solu, parse_solu, source_name  # noqa: E402
+from solu import DEFAULT_SOLU, classify_solu, mps_sense, parse_solu, source_name, stored_is_weaker  # noqa: E402
 
 ORIG_PREFIX = 'original'
 PRES_PREFIX = 'presolved_gurobi'
@@ -346,8 +349,9 @@ def main():
                     help='also list the _presolved rows (default: original models only)')
     ap.add_argument('--solu', default=os.path.normpath(DEFAULT_SOLU),
                     help='MIPLIB .solu file: drop the lines whose =opt= value has more digits than the '
-                         'stored value and agrees with it within rounding (merge_optima.py writes those '
-                         'values); see solu.py (default: %(default)s)')
+                         'stored value and agrees with it within rounding, when the stored value is already '
+                         'the weaker cutoff (sense from the MPS file; kept if unknown); its values are never '
+                         'written; see solu.py (default: %(default)s)')
     ap.add_argument('--no-solu', action='store_true', help='do not use a .solu file')
     ap.add_argument('--verbose-solu', action='store_true', help='print every line dropped because of the .solu file')
     ap.add_argument('--missing-out', default=None,
@@ -365,6 +369,8 @@ def main():
     solu = parse_solu(args.solu) if args.solu else {}
     solu_src = source_name(args.solu) if args.solu else ''
     solu_cases, solu_dropped = {}, []
+    # MPS files to read the objective sense from (for the .solu rule): --instance-dir, then data/instances
+    sense_roots = roots + [os.path.join(vpc, 'data', 'instances')]
 
     lines = []
     n_pres_skipped = 0
@@ -375,12 +381,6 @@ def main():
         presolved = name.endswith(PRES_SUFFIX)
         if presolved and not args.include_presolved:
             n_pres_skipped += 1
-            continue
-        s_case, s_val, s_note = classify_solu(name, value, solu) if solu else ('', '', '')
-        if solu:
-            solu_cases[s_case or 'no entry'] = solu_cases.get(s_case or 'no entry', 0) + 1
-        if s_case == 'solu_opt':
-            solu_dropped.append((name, value, s_val))
             continue
         base = name[:-len(PRES_SUFFIX)] if presolved else name
         prefix = PRES_PREFIX if presolved else ORIG_PREFIX
@@ -400,6 +400,23 @@ def main():
                 path_status += ',found'
             else:
                 path_status += ',found:' + kind
+        s_case, s_val, s_note = classify_solu(name, value, solu) if solu else ('', '', '')
+        key = s_case or 'no entry'
+        if s_case == 'solu_opt':
+            # drop only if the stored value is already the weaker cutoff (needs the sense, from the MPS file)
+            sf = f or find_instance(sense_roots, path)[0]
+            sense = mps_sense(sf) if sf else None
+            if sense is None:
+                key, s_note = 'solu_opt/unknown', 'more digits; kept: objective sense unknown (no MPS file)'
+            elif stored_is_weaker(value, s_val, sense):
+                solu_cases['solu_opt/dropped'] = solu_cases.get('solu_opt/dropped', 0) + 1
+                solu_dropped.append((name, value, s_val, sense))
+                continue
+            else:
+                key, s_note = 'solu_opt/changes', ('more digits; kept: the stored value is not the weaker '
+                                                   'cutoff (%s)' % ('max' if sense == -1 else 'min'))
+        if solu:
+            solu_cases[key] = solu_cases.get(key, 0) + 1
         # difficulty: the same model first, then the other version of the instance as a proxy
         other = base if presolved else base + PRES_SUFFIX
         s = summarize(ev.get(name))
@@ -483,22 +500,21 @@ def main():
                     w.writerow([d['instance'], d['path'], set_folder(d['path'])])
             print('missing lines written to %s' % args.missing_out)
     if solu:
-        print('%s: %d entries; listed original lines by case:' % (solu_src, len(solu)))
-        for k in ('solu_opt', 'solu_same', 'solu_mismatch', 'solu_best', 'solu_inf', 'solu_unbd', 'solu_unkn',
-                  'no entry'):
-            what = {'solu_opt': 'more digits, agrees within rounding: dropped (merge_optima.py --solu writes them)',
-                    'solu_same': 'agrees, no extra digits: kept',
-                    'solu_mismatch': 'disagrees beyond rounding: kept',
-                    'solu_best': 'best known only: kept', 'solu_inf': 'infeasible: kept',
-                    'solu_unbd': 'unbounded: kept', 'solu_unkn': 'unknown: kept',
-                    'no entry': 'no entry: kept'}[k]
-            print('  %-14s %4d  %s' % (k, solu_cases.get(k, 0), what))
-        for k in sorted(set(solu_cases) - {'solu_opt', 'solu_same', 'solu_mismatch', 'solu_best',
-                                           'solu_inf', 'solu_unbd', 'solu_unkn', 'no entry'}):
-            print('  %-14s %4d' % (k, solu_cases[k]))
+        print('%s: %d entries; selected original lines by case:' % (solu_src, len(solu)))
+        rows_ = [('solu_opt/dropped', 'more digits, agrees within rounding, stored is the weaker cutoff (sense from the MPS file): dropped'),
+                 ('solu_opt/unknown', 'more digits, agrees within rounding, sense unknown (no MPS file): kept'),
+                 ('solu_opt/changes', 'more digits, agrees within rounding, .solu is the weaker cutoff: kept'),
+                 ('solu_same', 'agrees, no extra digits: kept'),
+                 ('solu_mismatch', 'disagrees beyond rounding: kept'),
+                 ('solu_best', 'best known only: kept'), ('solu_inf', 'infeasible: kept'),
+                 ('solu_unbd', 'unbounded: kept'), ('solu_unkn', 'unknown: kept'), ('no entry', 'no entry: kept')]
+        for k, what in rows_:
+            print('  %-17s %4d  %s' % (k, solu_cases.get(k, 0), what))
+        for k in sorted(set(solu_cases) - set(k for k, _ in rows_)):
+            print('  %-17s %4d' % (k, solu_cases[k]))
         if args.verbose_solu:
-            for n, a, b in solu_dropped:
-                print('    dropped %-36s stored %s, solu %s' % (n, a, b))
+            for n, a, b, sense in solu_dropped:
+                print('    dropped %-36s stored %s, solu %s, %s' % (n, a, b, 'max' if sense == -1 else 'min'))
         for d in lines:
             if d['solu_case'] == 'solu_mismatch':
                 print('    mismatch %-35s stored %s, solu %s' % (d['instance'], d['stored_value'], d['solu_value']))

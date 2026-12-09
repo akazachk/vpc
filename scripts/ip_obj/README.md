@@ -6,17 +6,18 @@ optimum is 2666.69924677...), and a value rounded down cuts off the true optimum
 list those rows, solve them to gap 0 with Gurobi, and write the proven values back.
 
 Only the **original** models are solved. The `_presolved` rows are left as they are: the presolved
-models will be presolved again with Gurobi 14 for the rerun, and their values redone then. Rows
-whose MIPLIB 2017 optimum (`data/miplib2017-v38.solu`) settles the value are not solved either; see
+models will be presolved again with Gurobi 14 for the rerun, and their values redone then. A row is
+also left out when the MIPLIB 2017 optimum (`data/miplib2017-v38.solu`) shows that its stored value
+is already the weaker, safe cutoff (2 rows now); the .solu values themselves are never written; see
 [MIPLIB 2017 .solu values](#miplib-2017-solu-values).
 
 | File | What it is |
 | --- | --- |
-| `rounded_instances.csv` | the list: one line per original-model row of `data/ip_obj.csv` to recompute (189 lines), easiest first |
-| `build_list.py` | rebuilds the list from the repository, and with `--instance-dir` checks which files are on disk |
+| `rounded_instances.csv` | the list: one line per original-model row of `data/ip_obj.csv` to recompute (354 lines), easiest first |
+| `build_list.py` | rebuilds the list from the repository, and with `--instance-dir` checks which files are on disk and reads each model's objective sense |
 | `solve_optima.py` | solves the list with Gurobi to gap 0 with tight tolerances, appending to a CSV; resumable, parallel, pinned |
-| `merge_optima.py` | writes the proven optima, and the values settled by the .solu file, into `data/ip_obj.csv` (standard library only) |
-| `solu.py` | reads a MIPLIB .solu file; the rule that compares its values with the stored ones (used by both scripts) |
+| `merge_optima.py` | writes the proven optima into `data/ip_obj.csv`, cross-checking them against the .solu file (standard library only) |
+| `solu.py` | reads a MIPLIB .solu file and an MPS file's objective sense; the rules that compare .solu values with stored and solved ones (used by all three scripts) |
 | `../../data/miplib2017-v38.solu` | MIPLIB 2017's solution file, v38 (1065 instances) |
 | `instance_paths.py` | the file lookup shared by `build_list.py` and `solve_optima.py` |
 
@@ -64,30 +65,37 @@ not use it.
 cd ~/repos/vpc            # or wherever the vpc clone is
 git fetch origin && git checkout claude/ip-obj-precision-112
 python3 scripts/ip_obj/build_list.py --instance-dir ~/instances --instance-dir data/instances \
-  --missing-out ~/ip_obj_missing.csv
+  --out ~/rounded_instances.csv --missing-out ~/ip_obj_missing.csv
 ```
 
 This prints how many list files were found and how many are missing, per set folder, and writes the
-missing ones to `--missing-out`. It also rewrites `rounded_instances.csv` in place: each
-`path_status` gets `found`, `found:<layout>` or `missing`, and lines with no saved time move from
-tier T6 to T5, sorted by the nonzeros read from their MPS files. Do this before step 3 so you know
-how much of the list will run; `solve_optima.py` does the same lookup on its own if you skip it.
+missing ones to `--missing-out`. It writes the list to `~/rounded_instances.csv` (without `--out` it
+would rewrite the committed `scripts/ip_obj/rounded_instances.csv` in place): each `path_status`
+gets `found`, `found:<layout>` or `missing`, and lines with no saved time move from tier T6 to T5,
+sorted by the nonzeros read from their MPS files. With the MPS files at hand it also reads each
+model's objective sense, so it can drop more of the lines whose stored value the .solu file shows to
+be the weaker cutoff (see [MIPLIB 2017 .solu values](#miplib-2017-solu-values)); the line count and
+the tier table it prints then differ from the committed list's. Steps 3-6 pass
+`--list ~/rounded_instances.csv` to use this list; leave it out to use the committed one.
+`solve_optima.py` does the same file lookup on its own if you skip this step.
 
 ### 3. Sanity test on 3 lines
 
 ```bash
-python3 scripts/ip_obj/solve_optima.py --instance-dir ~/instances --instance-dir data/instances \
+python3 scripts/ip_obj/solve_optima.py --list ~/rounded_instances.csv \
+  --instance-dir ~/instances --instance-dir data/instances \
   --max-lines 3 --dry-run       # shows the files it would read and the MIP starts it found
-python3 scripts/ip_obj/solve_optima.py --instance-dir ~/instances --instance-dir data/instances \
+python3 scripts/ip_obj/solve_optima.py --list ~/rounded_instances.csv \
+  --instance-dir ~/instances --instance-dir data/instances \
   --max-lines 3 --time-limit 60 --out ~/ip_obj_test.csv
 column -s, -t < ~/ip_obj_test.csv | less -S
-python3 scripts/ip_obj/merge_optima.py ~/ip_obj_test.csv --dry-run -v
+python3 scripts/ip_obj/merge_optima.py ~/ip_obj_test.csv --list ~/rounded_instances.csv --dry-run -v
 ```
 
 ### 4. The run: 8 P-cores, 300 s per instance
 
 ```bash
-nohup python3 scripts/ip_obj/solve_optima.py \
+nohup python3 scripts/ip_obj/solve_optima.py --list ~/rounded_instances.csv \
   --instance-dir ~/instances --instance-dir data/instances \
   --jobs 8 --cpus 0,2,4,6,8,10,12,14 --threads 1 --time-limit 300 --mem-limit-gb 12 \
   --out ~/ip_obj_solves.csv --log-dir ~/ip_obj_logs > ~/ip_obj_solves.out 2>&1 &
@@ -109,9 +117,10 @@ tail -f ~/ip_obj_solves.out
   hardware thread on each P-core (`lscpu -e=CPU,CORE,MAXMHZ`), as in `scripts/rerun28/run_rerun.sh`.
   Timing does not matter here, only the values, so you may add E-cores for throughput (e.g.,
   `--jobs 24 --cpus 0,2,4,6,8,10,12,14,16,17,...,31`) if memory allows.
-- **Slices.** The list is sorted easiest first, so a slice gets the most instances per hour:
-  `--max-lines 102` covers tiers T1-T3 (saved time under 600 s), `--max-lines 107` T1-T4 (every
-  line with a saved time); `--start 108` the rest.
+- **Slices.** The list is sorted easiest first, so a slice gets the most instances per hour. In the
+  committed list, `--max-lines 162` covers tiers T1-T3 (saved time under 600 s), `--max-lines 179`
+  T1-T4 (every line with a saved time); `--start 180` the rest. For a list rebuilt in step 2, read
+  the line numbers from the tier table it printed (or the `line` and `tier` columns).
 - **MIP starts.** For an original model, `<sol-dir>/<set>/<name>_gurobi.mst.gz`, then
   `<sol-dir>/<name>_gurobi.mst.gz` (`--sol-dir`, default `~/solutions`; plain `.mst` is taken too) is
   loaded after the model is read and before the solve. `<set>` is the set in the list path
@@ -141,7 +150,8 @@ another `--instance-dir` picks them up. To try again the ones that hit the time 
 longer limit:
 
 ```bash
-python3 scripts/ip_obj/solve_optima.py --instance-dir ~/instances --instance-dir data/instances \
+python3 scripts/ip_obj/solve_optima.py --list ~/rounded_instances.csv \
+  --instance-dir ~/instances --instance-dir data/instances \
   --jobs 8 --cpus 0,2,4,6,8,10,12,14 --time-limit 3600 --mem-limit-gb 12 \
   --retry TIME_LIMIT --out ~/ip_obj_solves.csv --log-dir ~/ip_obj_logs
 ```
@@ -157,8 +167,8 @@ tolerances (the merge does not use the old rows; see step 6).
 ### 6. Merge into `data/ip_obj.csv` (dry run first)
 
 ```bash
-python3 scripts/ip_obj/merge_optima.py ~/ip_obj_solves.csv --dry-run -v
-python3 scripts/ip_obj/merge_optima.py ~/ip_obj_solves.csv
+python3 scripts/ip_obj/merge_optima.py ~/ip_obj_solves.csv --list ~/rounded_instances.csv --dry-run -v
+python3 scripts/ip_obj/merge_optima.py ~/ip_obj_solves.csv --list ~/rounded_instances.csv
 git diff --stat data/ip_obj.csv && git diff data/ip_obj.csv | less
 ```
 
@@ -173,64 +183,80 @@ write it) when:
    value, give or take one unit in that place;
 5. the new value would tighten the cutoff (lower for a minimization model, higher for a
    maximization model, any change if the sense is unknown) and the solve did not use
-   IntFeasTol ≤ 1e-9 and FeasibilityTol ≤ 1e-9 (a looser value is harmless).
+   IntFeasTol ≤ 1e-9 and FeasibilityTol ≤ 1e-9 (a looser value is harmless);
+6. the new value tightens the cutoff by more than 1e-7 but lies within 1e-3 of a unit in the stored
+   value's last digit (e.g., 46.74999866786624 for 46.75), even with the tight tolerances: with
+   large objective coefficients, violations within 1e-9 can still move the objective by more than
+   1e-7, so a round stored value is then more likely the exact optimum;
+7. solves of the same instance disagree (proven values more than 1e-9 relative apart);
+8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section).
 
-A new value within 1e-12 (relative) of the stored one counts as already exact and is not written
-(e.g., 788.263 vs 788.2629999999999). Solves of one instance whose proven values differ by more
-than 1e-9 are flagged. `_presolved` rows are never written; the summary counts them as "not
-re-solved (presolved; redo after Gurobi 14 presolve)".
+The objective sense comes from the backend (gurobipy's ModelSense); for `gurobi_cl` rows it is read
+from the MPS file's `OBJSENSE` section. A new value within 1e-12 (relative) of the stored one counts
+as already exact and is not written (e.g., 788.263 vs 788.2629999999999). `_presolved` rows are
+never written; the summary counts them as "not re-solved (presolved; redo after Gurobi 14 presolve)".
 
-Rule 4 always flags the `near_int` lines (2 on the list, e.g. noswot stores -41.00000885 and the optimum is
--41): their stored value is a solver's tolerance-level output, not a rounding of the optimum, so
-the new value is meant to differ. It also flags real errors in the stored values (in a test on the
-models in `data/instances`, bell4 stores 18541484.24 and Gurobi 14 proves 18541484.198). Look at
-each flagged row; if its row in the solve file is OPTIMAL with gap 0, `max_vio` ≤ 1e-9 and the tight
-`params`, and the stored value is plausibly a tolerance artifact or a typo, write it with
-`--accept-flagged name1,name2`. Do not accept rows flagged for rules 1-3 or 5; solve them again
-instead.
+Rule 4 always flags the `near_int` lines (14 on the list, e.g. noswot stores -41.00000885 and the
+optimum is -41): their stored value is a solver's tolerance-level output, not a rounding of the
+optimum, so the new value is meant to differ. It also flags real errors in the stored values (in a
+test on the models in `data/instances`, bell4 stores 18541484.24 and Gurobi 14 proves 18541484.198).
+
+**`--accept-flagged name1,name2`** writes flagged rows after a look, but only for the flags that
+judge the value: rules 4, 6, 7 and 8 (the report marks them `[can accept]`). Accept one if its row
+in the solve file is OPTIMAL with gap 0, `max_vio` ≤ 1e-9 and the tight `params`, and the stored
+value is plausibly a tolerance artifact or a typo; for rule 7 the last proven row is written. Rules
+1, 2, 3 and 5 are about how the row was solved and cannot be accepted (`[solve again]`;
+`--accept-flagged` is ignored for them, and the report says so): solve those again.
 
 The merge changes only the value field of the rows it updates, written with `repr()` (the shortest
 text that reads back as the same double; an integral value as an integer), keeps a trailing `*`, and
 keeps every other byte: the UTF-8 BOM, the CRLF line endings, row order, the SET column. With
-several solve files, pass them all. The summary counts rows updated, already exact, flagged, not
-proven, missing (no solve yet), and not re-solved.
-
-The merge also writes the values settled by `data/miplib2017-v38.solu` (next section); `--no-solu`
-leaves them out, and `--instance-dir` tells it where the MPS files are (default `~/instances` and
-`data/instances`), to read each model's objective sense.
+several solve files, pass them all. The summary counts rows updated, already exact, flagged,
+cross-checked against the .solu file, not proven, missing (no solve yet), and not re-solved.
 
 ## MIPLIB 2017 .solu values
 
 `data/miplib2017-v38.solu` lists MIPLIB 2017's optimal (`=opt=`), best known (`=best=`),
-infeasible, unbounded and unknown instances. Both `build_list.py` and `merge_optima.py` read it by
-default (`--solu FILE` for another file, `--no-solu` for none), with one rule, in `solu.py`, for each
-listed original row whose name is in the file (never a `_presolved` row):
+infeasible, unbounded and unknown instances. `build_list.py` and `merge_optima.py` read it by
+default (`--solu FILE` for another file, `--no-solu` for none), for the listed original rows whose
+name is in the file (never a `_presolved` row). **Its values are never written into
+`data/ip_obj.csv`**: they are printed decimals with their own rounding (drayage-25-23: .solu
+101282.647018, a Gurobi proof 101282.6470184326; neos-3761878-oglio: 422769.02254 vs 422769.0225447;
+h80x6320d: 6382.099048245999 vs 6382.09904999), so written as is, a .solu value could put the cutoff
+below the true optimum. The file is used in two ways only.
 
-| case | when | lines | what happens |
+**Dropping a line from the solve list (`build_list.py`).** A line is dropped only when the stored
+value is already the weaker cutoff, so that the merge would keep it anyway: the `=opt=` value has
+more digits than the stored value and agrees with it within rounding (rule 4 above), the objective
+sense is known, and the stored value is at least the .solu value plus half a unit in the .solu
+value's last digit for a minimization model (at most the .solu value minus that for maximization).
+The half unit covers the .solu value's own rounding. The sense is read from the model's MPS file
+(`OBJSENSE`), looked up under the `--instance-dir` directories and `data/instances`; when no file is
+found, the sense is unknown and the line stays. The committed list was built without
+`--instance-dir`, so the sense is known only for the models in `data/instances`; rerunning
+`build_list.py --instance-dir ...` on rupert (step 2) reads more senses and can drop more lines.
+
+| case | when | lines | on the list? |
 | --- | --- | --- | --- |
-| `solu_opt` | `=opt=` with digits beyond the stored value's last digit, agreeing with it within rounding (rule 4 above) | 167 | dropped from the solve list; the merge writes a value |
-| `solu_same` | `=opt=` equal to the stored value, no extra digits | 81 | stays on the list ("solu agrees, no extra digits") |
-| `solu_mismatch` | `=opt=` that disagrees beyond rounding | 3 | stays on the list, flagged |
-| `solu_best` | `=best=` (also `=inf=`, `=unbd=`, `=unkn=`) | 26 | stays on the list |
-| (none) | no entry: the older sets, and 2 miplib2017 rows | 79 | stays on the list |
+| `solu_opt` | `=opt=` with more digits, agreeing within rounding, and the stored value is the weaker cutoff | 2 (dsbmip, irp; min) | dropped |
+| `solu_opt` | the same, but the sense is unknown (no MPS file) | 162 | kept |
+| `solu_opt` | the same, but the .solu value is the weaker cutoff (gen, rentacar, qiu; min) | 3 | kept |
+| `solu_same` | `=opt=` equal to the stored value, no extra digits | 81 | kept |
+| `solu_mismatch` | `=opt=` that disagrees beyond rounding | 3 | kept |
+| `solu_best` | `=best=` (also `=inf=`, `=unbd=`, `=unkn=`) | 26 | kept |
+| (none) | no entry: the older sets, and 2 miplib2017 rows | 79 | kept |
 
 The 3 mismatches: binkar10_1 (stored 6742.199884, .solu 6741.38002393972), neos-3754480-nidda
 (12941.73839 vs 12939.7540104743) and maxgasflow (-44565819.158 vs -44565819.31886). The list's
-`solu_case`, `solu_value` and `solu_note` columns record the case of each line.
+`solu_case`, `solu_value` and `solu_note` columns record the case of each line; `--verbose-solu`
+prints the dropped lines.
 
-**Which value the merge writes for `solu_opt`** (`--solu-rule`, default `weaker`). The .solu values
-are solver output too, and many sit just below a round number (gr4x6: 202.3499999999979 for the
-stored 202.35; neos-1425699: 3179698976.996124 for 3179698977); written as is, such a value could
-put the cutoff below the true optimum. With `weaker`, the merge writes the value that is weaker as a
-cutoff: for a minimization model the larger of the stored and the .solu value, for a maximization
-model the smaller. The sense is read from the model's MPS file (`OBJSENSE`); if no file is found,
-minimization is assumed and the report says so on that row (on rupert, pass the instance
-directories so that every sense is read). With `--solu-rule solu` the .solu value is written. The
-report lists each of these rows with the stored value, the .solu value, the sense and its source,
-and the result. A proven solve of the same row takes precedence, and is flagged if it differs from
-the .solu value by more than max(1e-7, 1e-12 · |value|). With the repository's files and no MPS
-files for the MIPLIB 2017 models, `weaker` writes 59 of the 167 values and keeps the stored value
-for 108; `solu` writes 141 (the other 26 are within 1e-12 of the stored value).
+**Cross-checking the solves (`merge_optima.py`).** Every proven solve of a row with an `=opt=` entry
+(`solu_opt`, `solu_same` or `solu_mismatch`) is compared with it, and flagged (rule 8, can be
+accepted) if they differ by more than max(1e-7, one unit in the .solu value's last digit,
+1e-12 · |value|). So drayage-25-23's proof is not flagged (it is within the .solu value's last digit),
+and a solve that confirms a mismatched stored value is. The 3 mismatches are also listed at the end
+of the report.
 
 ## Missing instances
 
@@ -256,14 +282,14 @@ an original line never resolves to a presolved model. The row records the file u
 `instance_dir`, and the layout (`found_as`).
 
 **Where to put the downloads.** Unpack each set to `~/instances/original/<set>/`: the MIPLIB 2017
-collection to `~/instances/original/miplib2017/` (112 lines), and likewise `coral` (33),
+collection to `~/instances/original/miplib2017/` (277 lines), and likewise `coral` (33),
 `miplib2010` (20) and `miplib2003` (5). A set unpacked flat elsewhere also works if you pass that
 folder as an `--instance-dir` (the `flat` layout). Where one set has an instance of the same name as
 a line of another set, the `other_set` layout finds it.
 
 **The repository's own instances.** `data/instances` (79 files: `original/miplib2`,
 `original/miplib3`, `original/neos`) covers the miplib2 (10 lines), miplib3 (7) and neos (2) lines;
-pass it as a second directory: `--instance-dir ~/instances --instance-dir data/instances` (21 list
+pass it as a second directory: `--instance-dir ~/instances --instance-dir data/instances` (24 list
 lines are found there).
 
 **A different layout, or not on disk?** For a name from `<out>.missing.txt`:
@@ -279,16 +305,16 @@ folders): pass its folder as another `--instance-dir`. If it prints nothing, the
 
 `python3 scripts/ip_obj/build_list.py` (no arguments) reproduces `rounded_instances.csv` from
 `data/ip_obj.csv`, the instance lists, `results/saved/` and `data/miplib2017-v38.solu`.
-`--no-solu` gives the 356 lines before the .solu file is applied; `--include-presolved` also lists
-the 356 `_presolved` rows.
+`--no-solu` gives the 356 lines before the .solu file is applied (the 2 lines it drops are added
+back); `--include-presolved` also lists the 356 `_presolved` rows.
 
 **Which rows (reasons in the `reasons` column).** A numeric row of an original model is selected
-if (counts are of the 356 selected rows, before the 167 `solu_opt` rows are dropped):
+if (counts are of the 354 lines on the list):
 
 | reason | rule | lines |
 | --- | --- | --- |
 | `dec<=4` | non-integer with 1-4 decimals (the criterion in issue #112) | 221 |
-| `dec5-6` | non-integer with 5 or 6 decimals and fewer than 13 significant digits: rounding at the last digit can be off by 5e-6 or 5e-7, more than the 1e-7 tolerance. Many fill exactly 11 characters, the width of Excel's "General" format (the file is an Excel export: BOM, CRLF), e.g. a1c1s1's 11503.44413. With 13 or more digits (e.g., 13796452423.08137) the value is full precision | 99 |
+| `dec5-6` | non-integer with 5 or 6 decimals and fewer than 13 significant digits: rounding at the last digit can be off by 5e-6 or 5e-7, more than the 1e-7 tolerance. Many fill exactly 11 characters, the width of Excel's "General" format (the file is an Excel export: BOM, CRLF), e.g. a1c1s1's 11503.44413. With 13 or more digits (e.g., 13796452423.08137) the value is full precision | 97 |
 | `enotation` | E notation (e.g., bmocbd's -3.2041E+13), i.e., Excel cut it to 5-6 significant digits | 9 |
 | `wide_int` | integer with 10 or more digits, which in 11 characters cannot show a fraction (neos-1225589 stores 1231065192; Gurobi 10 found 1231065191.85) | 19 |
 | `near_int` | non-integer within 1e-4 of an integer, at most 11 digits: a solver's tolerance-level output (noswot stores -41.00000885; the optimum is -41, so the stored value is below the optimum) | 14 |
@@ -299,11 +325,11 @@ listed. Integers, `?`, `Infeasible`, `Unbounded`, and empty values are not liste
 (best known, not proven optimal) that meet a rule are listed (26 lines), in the last tier.
 
 **Paths.** `path` is relative to the instance root, as in `scripts/rerun28/prepare_rerun.sh`
-(`<instance_dir>/<path>.mps[.gz|.bz2]`). `verified` (136 of the 189 lines) means the path appears in
+(`<instance_dir>/<path>.mps[.gz|.bz2]`). `verified` (255 of the 354 lines) means the path appears in
 `data/batches/*.instances`, `data/batches/{original,presolved}/*.batch`, `data/experiments/*.test`,
 `data/instances/`, `scripts/rerun28/pairs.csv`, or the `filename` column of `results/saved/*.csv`
 (run on rupert); where several set directories appear, the one matching the SET column is used.
-`derived` (53 lines) means `original/<SET>/<name>`, not seen in the repository.
+`derived` (99 lines) means `original/<SET>/<name>`, not seen in the repository.
 
 **Why the presolved rows are separate.** The stored values of X and X_presolved are equal for all
 1,466 pairs in the file, but the presolved model does not always have the original's optimum. In the
@@ -332,25 +358,25 @@ Gurobi 14 presolve.
 
 | tier | signal | lines | last line |
 | --- | --- | --- | --- |
-| T1 | saved median time < 10 s | 64 | 64 |
-| T2 | saved median time 10-60 s | 18 | 82 |
-| T3 | saved median time 60-600 s | 20 | 102 |
-| T4 | saved median time ≥ 600 s | 5 | 107 |
+| T1 | saved median time < 10 s | 93 | 93 |
+| T2 | saved median time 10-60 s | 36 | 129 |
+| T3 | saved median time 60-600 s | 33 | 162 |
+| T4 | saved median time ≥ 600 s | 17 | 179 |
 | T5 | no saved time; nonzeros from the MPS file (empty until step 2) | 0 | |
-| T6 | no signal (mostly MIPLIB 2017 instances outside the saved experiments) | 40 | 147 |
-| T7 | median saved run hit the time limit (3600/7200 s); sorted by the smallest final gap | 16 | 163 |
-| T8 | best known only (`*`); within it, the same order (all 26 are T6 now) | 26 | 189 |
+| T6 | no signal (mostly MIPLIB 2017 instances outside the saved experiments) | 110 | 289 |
+| T7 | median saved run hit the time limit (3600/7200 s); sorted by the smallest final gap | 39 | 328 |
+| T8 | best known only (`*`); within it, the same order (all 26 are T6 now) | 26 | 354 |
 
 T7 comes after T6 on purpose: Gurobi 10 did not solve those models in one to two hours, so they
 are unlikely to finish in a few minutes, while a line with no signal might.
 
 **Rough estimate** (one thread each; the saved times are Gurobi 10 with presolve off and gap 1e-4,
 and closing the gap to exactly 0 with tight tolerances can take longer, so this is only a guess):
-- under 1 minute: about 65-80 lines (64 have a saved time under 10 s, 82 under 60 s);
-- under 10 minutes: about 100-125 lines (102 have a saved time under 600 s, plus some of the 40
+- under 1 minute: about 95-130 lines (93 have a saved time under 10 s, 129 under 60 s);
+- under 10 minutes: about 160-200 lines (162 have a saved time under 600 s, plus some of the 110
   lines without a signal).
-With `--time-limit 300` on 8 CPUs, the whole list takes at most 189 × 300 s / 8 ≈ 2 h, and in
-practice less, since the first ~80 lines take seconds.
+With `--time-limit 300` on 8 CPUs, the whole list takes at most 354 × 300 s / 8 ≈ 3.7 h, and in
+practice less, since the first ~100 lines take seconds.
 
 The list also carries `saved_grb10_obj`: a saved Gurobi 10 objective whose saved bound equals it, if
 any, for comparison with the new value (it is not used by the merge).
