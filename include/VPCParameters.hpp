@@ -220,13 +220,20 @@ enum class BB_Strategy_Options {
   gurobi              = ENUM_OPTION_3,  ///< use Gurobi as the branch-and-bound solver
   user_cuts           = ENUM_OPTION_4,  ///< tell solver that user cuts may be used
   all_cuts_off        = ENUM_OPTION_5,  ///< in b&b, do not use any cuts
-  all_cuts_on         = ENUM_OPTION_6,  ///< in b&b, use all possible (default) cuts
+  /// @brief In b&b, use the solver's default cuts. Cbc (trunk 21cb7079 or later): the cut generators, with their settings,
+  /// and the cut-pass settings of the default run of the Cbc trunk cbc executable (`cbc file.mps -solve`),
+  /// added after the generator with the VPCs; ignored otherwise.
+  /// If all_cuts_off is also set, all_cuts_off is used (main.cpp never sets both; a bb_strategy given as a number can).
+  all_cuts_on         = ENUM_OPTION_6,
   gmics_off           = ENUM_OPTION_7,  ///< in b&b, turn off gomory cuts
   gmics_on            = ENUM_OPTION_8,  ///< in b&b, turn on gomory cuts
   presolve_off        = ENUM_OPTION_9,  ///< in b&b, turn off presolve
   presolve_on         = ENUM_OPTION_10, ///< in b&b, turn on presolve
   heuristics_off      = ENUM_OPTION_11, ///< in b&b, turn off heuristics for finding primal-feasible solutions
-  heuristics_on       = ENUM_OPTION_12, ///< in b&b, turn on heuristics for finding primal-feasible solutions
+  /// @brief In b&b, turn on heuristics for finding primal-feasible solutions. Cbc (trunk 21cb7079 or later):
+  /// the heuristics, with their settings, of the default run of the Cbc trunk cbc executable; ignored otherwise.
+  /// If heuristics_off is also set, heuristics_on is ignored.
+  heuristics_on       = ENUM_OPTION_12,
   use_best_bound      = ENUM_OPTION_13, ///< tell b&b solver to use best known obj value bound to prune subtrees
   strong_branching_on = ENUM_OPTION_14, ///< tell b&b solver to use strong branching
   /// @brief Add the given cuts (e.g., VPCs) to the b&b model as rows before b&b starts, instead of as cuts.

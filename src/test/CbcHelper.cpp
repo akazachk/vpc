@@ -28,18 +28,21 @@ using namespace VPCParametersNamespace;
 // General strategy
 #include <CbcStrategy.hpp>
 
-#ifdef CBC_TRUNK
-// The cbc executable's default cut generators and heuristics (all_cuts_on, heuristics_on)
+#ifdef CBC_TRUNK_EXECUTABLE_SETUP
+// The cbc executable's default cut generators and heuristics (all_cuts_on, heuristics_on).
+// The Makefile defines CBC_TRUNK_EXECUTABLE_SETUP for a Cbc trunk that exports the executable's setup code used here
+// (resolveRootCutSettings, CbcSolver::configureCutGenerators and configureHeuristics, adaptive cut skip settings):
+// Cbc trunk commit 21cb7079 (2026-10-11) or later.
 #include <algorithm> // std::max, std::min
 #include <csignal>
 #include <string>
 #include <CbcParam.hpp>
 #include <CbcSolver.hpp> // also CbcSolverCutSetup.hpp (resolveRootCutSettings)
-#endif // CBC_TRUNK
+#endif // CBC_TRUNK_EXECUTABLE_SETUP
 #endif // USE_CBC
 
 #ifdef USE_CBC
-#ifdef CBC_TRUNK
+#ifdef CBC_TRUNK_EXECUTABLE_SETUP
 /// @brief Initialize \p cbc as the Cbc trunk cbc executable does at startup,
 /// so that its parameters hold the executable's defaults
 /// @details CbcSolver::initialize() (formerly CbcMain0) sets the defaults of the executable on top of those of CbcParameters
@@ -138,8 +141,25 @@ static void addCbcExecutableCutGenerators(
   if (parameters[CbcParam::EXTRA1]->intVal() == -1 && both_flags >= 1) {
     cbc_model->setWhenCuts(999998);
   }
+
+  // Adaptive root cut-generator skip, on by default in the executable and off by default for a CbcModel
+  // (CbcModel::serialCuts, CbcModel.cpp:11617-11644): a generator that has produced no cut in several consecutive
+  // root passes is skipped for a growing number of passes; models with fewer than 500 columns are exempt.
+  // The executable sets its thresholds from the cutSkip* parameters (CbcSolver.cpp:8951-8959) and moreSpecialOptions2
+  // from moreMipOptions2 (CbcSolver.cpp:10813-10814), whose default 4194304 (CbcParameters.cpp:999) is the bit that turns it on.
+  // Only that bit is taken here; the other bits of moreSpecialOptions2 are not cut settings.
+  // The VPC generator is not affected: it is called in the first root pass only, and the skip puts a generator on hold
+  // only from root pass minTries (3) on, after missThreshold (3) consecutive passes without a cut.
+  CbcCutAdaptiveSkipSettings skip;
+  skip.minTries = parameters[CbcParam::CUTSKIPMINTRIES]->intVal();
+  skip.missThreshold = parameters[CbcParam::CUTSKIPMISSTHRESHOLD]->intVal();
+  skip.initialPeriod = parameters[CbcParam::CUTSKIPINITIALPERIOD]->intVal();
+  skip.maxPeriod = parameters[CbcParam::CUTSKIPMAXPERIOD]->intVal();
+  skip.minCols = parameters[CbcParam::CUTSKIPMINCOLS]->intVal();
+  cbc_model->setCutAdaptiveSkipSettings(skip);
+  cbc_model->setCutGeneratorAdaptiveSkip((parameters[CbcParam::MOREMOREMIPOPTIONS]->intVal() & 4194304) != 0);
 } /* addCbcExecutableCutGenerators */
-#endif // CBC_TRUNK
+#endif // CBC_TRUNK_EXECUTABLE_SETUP
 
 void setStrategyForBBTestCbc(
     const VPCParametersNamespace::VPCParameters& params,
@@ -190,14 +210,16 @@ void setStrategyForBBTestCbc(
       && !use_bb_option(strategy, BB_Strategy_Options::heuristics_off);
     if (use_bb_option(strategy, BB_Strategy_Options::all_cuts_on) && !add_cuts) {
       warning_msg(warnstring,
-          "Cbc: both all_cuts_off and all_cuts_on are set (strategy %d); all_cuts_off is used.\n", strategy);
+          "Cbc: both all_cuts_off and all_cuts_on are set (bb_strategy %d); all_cuts_off is used.\n",
+          params.get(intParam::BB_STRATEGY));
     }
     if (use_bb_option(strategy, BB_Strategy_Options::heuristics_on) && !add_heuristics) {
       warning_msg(warnstring,
-          "Cbc: both heuristics_off and heuristics_on are set (strategy %d); heuristics_on is ignored.\n", strategy);
+          "Cbc: both heuristics_off and heuristics_on are set (bb_strategy %d); heuristics_on is ignored.\n",
+          params.get(intParam::BB_STRATEGY));
     }
     if (add_cuts || add_heuristics) {
-#ifdef CBC_TRUNK
+#ifdef CBC_TRUNK_EXECUTABLE_SETUP
       OsiClpSolverInterface* const clp_solver = dynamic_cast<OsiClpSolverInterface*>(cbc_model->solver());
       if (!clp_solver) {
         warning_msg(warnstring,
@@ -218,8 +240,8 @@ void setStrategyForBBTestCbc(
 #else
       warning_msg(warnstring,
           "Cbc: all_cuts_on and heuristics_on add the cut generators and heuristics of the Cbc trunk cbc executable; "
-          "this build is not with Cbc trunk (CBC_TRUNK), so they are ignored.\n");
-#endif // CBC_TRUNK
+          "this build's Cbc is not trunk commit 21cb7079 (2026-10-11) or later, so they are ignored.\n");
+#endif // CBC_TRUNK_EXECUTABLE_SETUP
     }
 
     // Presolve
@@ -548,6 +570,12 @@ void doBranchAndBoundWithUserCutsCbc(
       model.addCutGenerator(&stored, -99, "VPCs (CglStored)"); // Cbc keeps a clone
       vpc_generator_index = model.numberCutGenerators() - 1;
       model.cutGenerator(vpc_generator_index)->setMaximumTries(1);
+      // Caution: this relies on Cbc never restarting the root search. If specialOptions bit 512 ("try reduced model",
+      // which the cbc executable sets) were ever set on this model, root restarts would become reachable
+      // (CbcModel.cpp:4313, 1516-1545 at Cbc trunk 4ef9eb6). The restart, CbcHeuristic::smallBranchAndBound(.., -1),
+      // calls gutsOfCopy(*model_, 2) (CbcHeuristic.cpp:1431), which rebuilds this generator from its copy as added
+      // (howOften -99) with maximumTries already spent (0, i.e., no limit), so it would hand over the VPCs in every
+      // root pass of a preprocessed model whose column indices differ from those of the VPCs.
     }
   }
 

@@ -310,6 +310,13 @@ ifeq ($(USE_COIN),1)
 		CBCinc = $(CBC)/include/coin
 	endif
 	APPLINCLS += -isystem $(CBCinc)
+	# all_cuts_on and heuristics_on in Cbc (src/test/CbcHelper.cpp) call the cbc executable's own setup code,
+	# which Cbc trunk exports from commit 21cb7079 (2026-10-11) on; with an older Cbc, they are ignored with a warning
+	ifeq ($(COIN_VERSION),trunk)
+		ifneq ($(shell grep -s -l resolveRootCutSettings $(CBCinc)/CbcSolverCutSetup.hpp),)
+			DEFS += -DCBC_TRUNK_EXECUTABLE_SETUP
+		endif
+	endif
 	APPLLIB += -L$(CBClib)
   CXXLINKFLAGS += -Wl,-rpath $(CBClib)
 	ifeq ($(USE_CBC),1)
