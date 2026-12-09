@@ -238,6 +238,28 @@ whose cutoff excludes a proof is never kept as float noise; accepting its flag w
 value, which may then be a tightening within float noise (judged by rule 6, not exempt), so check the
 value. Names given to `--accept-flagged` that match no flagged row are listed.
 
+**Unproven solves (time limit, ...).** Solvers often find the optimum long before they prove it,
+so an instance that no solve proved can still be refined from the best solution its unproven solves
+found. Only solves that pass rules 1-3, used the tight tolerances, recorded the model sense and found
+a solution count (not values read from a `gurobi_cl` log), and the best of their values v is used
+(the lowest for a minimization model; everything below mirrors for maximization). A feasible
+solution is never better than the optimum, so v's cutoff (v + 1e-7) never cuts the optimum off.
+With stored value s:
+- v below s beyond rule 4's rounding: flagged, solve again (s is not the optimum);
+- v within s's cutoff (v ≤ s + 1e-7 in double, or below s within its rounding): s is kept, since
+  its cutoff already admits a solution;
+- v above s + 1e-7 and v rounds to s at s's last digit (within half a unit, half to even): v is
+  written, listed under **Updated (best found, not proven)**, and a `*` on s is kept. Rounding to s
+  is stricter than rule 4's one unit: if the optimum also rounds to s, v errs by at most one unit,
+  and v's cutoff is safe either way. If v is above the optimum, the only harm is that BestBdStop
+  (bound ≥ v − 1e-7) does not fire early; a later proven solve writes the optimum;
+- v further above s: kept (the solve has not reached s's precision yet).
+
+The unproven solves' best bounds are evidence too: a bound above the cutoff that stays (s + 1e-7,
+or v + 1e-7 when v is written) means that cutoff excludes the optimum, or the solves disagree, and
+the row is flagged, solve again. The same bounds count like a weaker proof when a proven value is
+written or kept (rule 7). None of these flags can be accepted.
+
 The merge changes only the value field of the rows it updates, written with `repr()` (the shortest
 text that reads back as the same double; an integral value as an integer), keeps a trailing `*`, and
 keeps every other byte: the UTF-8 BOM, the CRLF line endings, row order, the SET column. With

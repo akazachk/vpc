@@ -60,6 +60,22 @@ model sense unknown, one more than 1e-7 away). An instance proven only in a guro
 in magnitude up, 13 digits cannot certify a 1e-7 cutoff. A stored value whose cutoff excludes a
 proof is never kept as float noise, so accepting a flag on it writes the solved value.
 
+Instances that no solve proved (time limit and so on) may still be refined from the best solution
+of their unproven solves (use_incumbent()): only solves that pass rules 1-3, used tight tolerances,
+recorded the model sense and have a solution (not one read from a gurobi_cl log) count, and the
+best of their solution values v is used (lowest for a minimization model). A feasible solution is
+never better than the optimum, so v's cutoff (v + 1e-7 for min) never excludes it. For a
+minimization model (mirrored for maximization), with stored value s:
+  - v < s beyond rule 4's rounding: flagged, solve again (s is not the optimum);
+  - v within s's cutoff (v <= s + 1e-7 in double, or below s within its rounding): s is kept;
+  - v > s + 1e-7 and v rounds to s at s's last digit (half a unit, half to even): v is written,
+    labeled "best found, not proven" in the report (a "*" on s is kept);
+  - v further above s: kept, the solve has not reached s's precision yet.
+The unproven solves' best bounds are checked too: a bound above the cutoff that stays (s + 1e-7, or
+v + 1e-7 when v is written) means that cutoff excludes the optimum (or the solves disagree): flagged,
+solve again. These bounds also count, like a weaker proof, when a proven value is written or kept.
+None of these flags can be accepted.
+
 The .solu file (default data/miplib2017-v38.solu; --solu FILE, --no-solu) is used only as a
 cross-check; its values are never written. Every proven solve of an original row that has an =opt=
 entry is compared with it, and flagged if they differ by more than max(1e-7, one unit in the .solu
@@ -264,6 +280,50 @@ def log_proof(row):
     return v
 
 
+def from_log(row):
+    return 'values from the log' in (row.get('note') or '')
+
+
+def finite_value(row, key):
+    """The row's value in column key, unless missing, infinite or Gurobi's 1e100 (no solution)."""
+    x = fnum(row.get(key))
+    return x if x is not None and abs(x) < 1e99 else None
+
+
+def rounds_to(v, stored):
+    """True if v rounded to the stored value's last digit (half to even; for E notation, its last
+    significant digit) gives exactly the stored value: v is within half a unit of it."""
+    try:
+        d = Decimal(stored.rstrip('*').strip())
+        nd = Decimal(repr(v))
+        return d.is_finite() and nd.quantize(Decimal(1).scaleb(d.as_tuple().exponent)) == d
+    except (InvalidOperation, ValueError, OverflowError):
+        return False
+
+
+def valid_incumbent(name, row):
+    """An unproven solve whose best solution may refine the stored value: rules 1-3 (current
+    format, listed variant, violation recorded and <= 1e-9), tight tolerances, a known sense, and a
+    solution value not read from a gurobi_cl log."""
+    return (proven(row)[0] is None and not from_log(row) and valid_solve(name, row)
+            and tight_tolerances(row) and row_sense(row) in (1, -1)
+            and finite_value(row, 'objective') is not None)
+
+
+def best_incumbent(name, rows):
+    """(value, sense, note): the best solution value among the valid unproven solves (the lowest
+    for a minimization model, the highest for a maximization model), or None with a reason."""
+    inc = [(finite_value(r, 'objective'), r) for r in rows if valid_incumbent(name, r)]
+    if not inc:
+        return None, 0, ''
+    senses = set(row_sense(r) for _, r in inc)
+    if len(senses) != 1:
+        return None, 0, 'best found solutions with differing model senses'
+    sense = senses.pop()
+    v = min(x for x, _ in inc) if sense == 1 else max(x for x, _ in inc)
+    return v, sense, ''
+
+
 def choose_solve(name, good):
     """(value, row, soft_flags, sense, proofs) from the proven rows of one instance.
 
@@ -384,6 +444,58 @@ def split_line(line):
     return parts[0], parts[1] if parts[1] is not None else b'', parts[2], eol
 
 
+def use_incumbent(name, stored, stored_num, rows, bounds):
+    """What to do with an instance that no solve proved, from the best solution of its unproven
+    solves (valid_incumbent) and their best bounds. A feasible solution's value v is never better
+    than the optimum (v >= opt for a minimization model), so v's cutoff (v + 1e-7) never excludes
+    the optimum. Returns ('write', text, v), ('flag', reason, value) or ('keep', note); stated for a
+    minimization model, mirrored for a maximization model:
+    - a best bound above the stored cutoff (stored + 1e-7): the stored cutoff excludes the optimum,
+      flag (solve again), unless v is written and its cutoff admits every bound;
+    - v below the stored value beyond its rounding (rule 4): the stored value is not the optimum,
+      flag (solve again);
+    - v within the stored cutoff (v <= stored + 1e-7, in double, or a tightening within its
+      rounding): the stored cutoff already admits a solution, so it cannot exclude the optimum;
+      keep the stored value;
+    - v above the stored cutoff and rounding to the stored value (within half a unit in its last
+      digit): write v ("best found, not proven"), since it makes the cutoff safe and differs from
+      the stored value only within its rounding;
+    - v above the stored value beyond half a unit: the solve has not found the optimum yet; keep."""
+    v, sense, note = best_incumbent(name, rows)
+    if stored_num is None:
+        return ('keep', note)
+    if v is None:
+        bad = sorted(set(b for b, sn in bounds if excluded(b, stored_num, sn)))
+        if bad:
+            return ('flag', 'the best bound of an unproven solve (%s) shows that the stored value\'s cutoff '
+                    'excludes the optimum; solve again' % ' '.join('%.17g' % b for b in bad), '%.17g' % bad[0])
+        return ('keep', note)
+    vb = [b for b, sn in bounds if sn == sense]
+    if tightens(v, stored_num, sense) and not consistent_with_stored(v, stored):
+        return ('flag', 'a solution of an unproven solve (best found %.17g) is better than the stored value '
+                'beyond its rounding, so the stored value is not the optimum; solve again' % v, '%.17g' % v)
+    if covered(v, stored_num, sense):
+        bad = sorted(set(b for b in vb if excluded(b, stored_num, sense)))
+        if bad:
+            return ('flag', 'the stored value\'s cutoff admits a solution (best found %.17g), yet the best bound '
+                    'of an unproven solve (%s) excludes it: the solves disagree; solve again'
+                    % (v, ' '.join('%.17g' % b for b in bad)), '%.17g' % v)
+        return ('keep', 'best found %.17g, which the stored value\'s cutoff admits' % v)
+    if not rounds_to(v, stored):
+        bad = sorted(set(b for b in vb if excluded(b, stored_num, sense)))
+        if bad:
+            return ('flag', 'the best bound of an unproven solve (%s) shows that the stored value\'s cutoff '
+                    'excludes the optimum; solve again' % ' '.join('%.17g' % b for b in bad), '%.17g' % bad[0])
+        return ('keep', 'best found %.17g, not yet within half a unit of the stored value' % v)
+    bad = sorted(set(b for b in vb if excluded(b, v, sense)))
+    if bad:
+        return ('flag', 'the best bound of an unproven solve (%s) is beyond the cutoff of the best found '
+                'solution (%.17g): the solves disagree; solve again'
+                % (' '.join('%.17g' % b for b in bad), v), '%.17g' % v)
+    star = '*' if stored.rstrip().endswith('*') else ''
+    return ('write', format_value(v) + star, v)
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     vpc = os.path.abspath(os.path.join(here, '..', '..'))
@@ -445,6 +557,7 @@ def main():
 
     updated, unchanged, flagged, not_proven = [], [], [], []
     pres_solved, accept_ignored, accepted, n_checked = [], [], [], 0
+    updated_inc = []  # written from the best solution of unproven solves
     new_lines = list(lines)
     for name, rows in sorted(solves.items(), key=lambda kv: names_in_file.get(kv[0], 1 << 30)):
         if name not in names_in_file:
@@ -463,6 +576,13 @@ def main():
         log_rows = [(log_proof(r), r) for r in rows if plausible(name, r)]
         log_rows = [(v, r) for v, r in log_rows if v is not None]
         log_vals = [v for v, _ in log_rows]
+        # best bounds of the unproven solves (not read from a log): the optimum is at least this
+        # for a minimization model (at most, for a maximization model), so a cutoff below it
+        # excludes the optimum
+        bounds = [(finite_value(r, 'best_bound'), row_sense(r)) for r in rows
+                  if proven(r)[0] is None and not from_log(r) and plausible(name, r)
+                  and row_sense(r) in (1, -1)]
+        bounds = [(b, sn) for b, sn in bounds if b is not None]
         if not good:
             # only a gurobi_cl log may prove an optimum: never written, but flag a stored value
             # whose cutoff would exclude it
@@ -485,8 +605,21 @@ def main():
                 if name in accept:
                     accept_ignored.append(name)
                 continue
-            not_proven.append((name, 'OPTIMAL but read from the gurobi_cl log (about 13 digits only)'
-                               if log_vals else reasons[-1]))
+            # the best solution found by solves that did not prove optimality (time limit, ...)
+            res = use_incumbent(name, stored, stored_num, rows, bounds)
+            if res[0] == 'write':
+                _, text, v = res
+                new_lines[i] = nm + b',' + text.encode('utf-8') + (b',' + rest if rest is not None else b'') + eol
+                updated_inc.append((name, stored, text))
+                continue
+            if res[0] == 'flag':
+                flagged.append((name, stored, res[2], res[1], False))
+                if name in accept:
+                    accept_ignored.append(name)
+                continue
+            why = ('OPTIMAL but read from the gurobi_cl log (about 13 digits only)'
+                   if log_vals else reasons[-1])
+            not_proven.append((name, '; '.join(x for x in (why, res[1]) if x)))
             continue
         new, row, soft, sense, proofs = choose_solve(name, good)
         if name in solu_opt:
@@ -497,8 +630,9 @@ def main():
         text = format_value(new) + star
         # never keep a stored value whose cutoff excludes a proof, even as float noise: the solved
         # value (whose cutoff may admit it) is then written, or flagged
+        bound_vals = [b for b, sn in bounds if sn == sense]
         stored_excl = (stored_num is not None and sense in (1, -1)
-                       and (any(excluded(v, stored_num, sense) for v in proofs)
+                       and (any(excluded(v, stored_num, sense) for v in proofs + bound_vals)
                             or any(excluded(v, stored_num, sense, log_slack(v)) for v in log_vals)))
         keep = (valid_solve(name, row) and sense in (1, -1) and not stored_excl
                 and already_exact(new, text, stored, stored_num, sense))
@@ -513,25 +647,38 @@ def main():
             soft.append('another solve (loose tolerances, an older or incomplete record, or a gurobi_cl log) '
                         'proves a weaker value (%s), so the solved value may be too strong'
                         % ' '.join('%.17g' % g for g, _ in weak))
+        # the best bound of an unproven solve beyond the cutoff of the value that stays: the solves
+        # disagree (a bound is never beyond the optimum); this cannot be accepted
+        bound_bad = sorted(set(b for b in bound_vals if excluded(b, base, sense)))
+        # (a kept stored value admits every bound: stored_excl)
+        bound_note = ('the best bound of an unproven solve (%s) is beyond the cutoff of the solved value: the '
+                      'solves disagree; solve again' % ' '.join('%.17g' % b for b in bound_bad)) if bound_bad else ''
+
         if not soft and keep:
             unchanged.append(name)
             continue
         # if this row is flagged, the stored value stays: say so when its cutoff excludes a proof
-        stays = []
+        stays, bstays = [], []
         if not keep and stored_num is not None:
             if sense in (1, -1):
                 stays = ([v for v in proofs if excluded(v, stored_num, sense)]
                          + [v for v in log_vals if excluded(v, stored_num, sense, log_slack(v))])
+                bstays = [b for b in bound_vals if excluded(b, stored_num, sense)]
             else:  # sense unknown: either side of the stored value may be cut off
+                bstays = []
                 stays = ([v for v in proofs if abs(v - stored_num) > CUTOFF_TOL]
                          + [v for v in log_vals if abs(v - stored_num) - log_slack(v) > CUTOFF_TOL])
         stays_note = ('until a value is written, the stored value stays, and its cutoff %s proven value(s) %s'
                       % ('excludes' if sense in (1, -1) else 'may exclude (model sense unknown)',
                          ' '.join('%.17g' % g for g in sorted(set(stays))))) if stays else ''
+        if bstays:
+            stays_note = '; '.join(x for x in (stays_note, 'until a value is written, the stored value stays, '
+                                   'and its cutoff excludes the best bound(s) %s of unproven solves'
+                                   % ' '.join('%.17g' % g for g in sorted(set(bstays)))) if x)
         why, acceptable = check_row(name, new, stored, stored_num, row, sense, kept=keep)
-        if not acceptable:
+        if not acceptable or bound_bad:
             flagged.append((name, stored, '%.17g' % new,
-                            '; '.join(x for x in [why] + soft + [stays_note] if x), False))
+                            '; '.join(x for x in [why] + soft + [bound_note, stays_note] if x), False))
             if name in accept:
                 accept_ignored.append(name)
             continue
@@ -560,6 +707,10 @@ def main():
     if args.verbose:
         for n, a, b in updated:
             print('    %-40s %s -> %s' % (n, a, b))
+    print('Updated (best found, not proven): %d (the best solution of a solve that stopped before proving '
+          'optimality; it rounds to the stored value, which its cutoff did not cover)' % len(updated_inc))
+    for n, a, b in updated_inc:
+        print('    %-40s %s -> %s' % (n, a, b))
     print('Already exact:  %d (same text, float noise the cutoff covers, or a tightening within 1e-12 relative)'
           % len(unchanged))
     print('Flagged:        %d (not written; --accept-flagged NAME writes a row marked "can accept" after a '
@@ -617,7 +768,7 @@ def main():
         print('Dry run: nothing written.')
         return
     out = args.out or args.ip_obj
-    if not updated and out == args.ip_obj:
+    if not updated and not updated_inc and out == args.ip_obj:
         print('Nothing to write.')
         return
     payload = (BOM if has_bom else b'') + b''.join(new_lines)
