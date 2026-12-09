@@ -171,7 +171,9 @@ git diff --stat data/ip_obj.csv && git diff data/ip_obj.csv | less
 ```
 
 A row is proven if its status is OPTIMAL, |objective − bound| ≤ 1e-9 · max(1, |objective|), and it
-was not read from a gurobi_cl log. The merge then **flags** it (prints it with the reason and does not
+was not read from a gurobi_cl log (an instance proven only by such a log is never written, but it is
+flagged, solve again, when the stored value's cutoff may exclude the log's value, with 1e-12 relative
+slack for its 13 digits). The merge then **flags** it (prints it with the reason and does not
 write it) when:
 1. it comes from the first version of `solve_optima.py` (no violations or tolerances recorded);
 2. the solved file is not an original model (by its name or folders);

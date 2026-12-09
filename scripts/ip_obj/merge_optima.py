@@ -10,7 +10,9 @@ Usage (from the repository root):
 _presolved rows are never written: the presolved models will be presolved again with Gurobi 14
 for the rerun, so their values are redone then; the report lists them as "not re-solved". Any other
 row of data/ip_obj.csv is updated only from a solve of that same instance with status OPTIMAL and |objective - best_bound| <= 1e-9 *
-max(1, |objective|), and not read from a gurobi_cl log (which prints only about 13 digits). The new value is written with repr() (the shortest text that reads back as
+max(1, |objective|), and not read from a gurobi_cl log (which prints only about 13 digits; an
+instance proven only by such a log is flagged, solve again, if the stored value's cutoff may
+exclude the log's value, with 1e-12 relative slack). The new value is written with repr() (the shortest text that reads back as
 the same double), or as an integer when the value is integral, and a trailing "*" on the stored
 value is kept. Every other byte of the file is kept: the UTF-8 BOM, the CRLF line endings, the row
 order, the SET column, and the text of every row that is not updated.
@@ -265,12 +267,13 @@ def choose_solve(name, good):
     violation above 1e-9 rules a row out), for main() to check against the cutoff of the value
     that stays."""
     every = good
+    proofs = [v for v, r in every if plausible(name, r)]
     if any(is_new_format(r) for _, r in good):
         good = [(v, r) for v, r in good if is_new_format(r)]
     valid = [(v, r) for v, r in good if valid_solve(name, r)]
     if not valid:
         v, r = good[-1]
-        return v, r, [], row_sense(r), []
+        return v, r, [], row_sense(r), proofs
     tight = [(v, r) for v, r in valid if tight_tolerances(r)]
     pool = tight or valid
     senses = set(row_sense(r) for _, r in valid)
@@ -287,7 +290,6 @@ def choose_solve(name, good):
         new, row = min(pool, key=lambda vr: vr[0])
     else:
         new, row = pool[-1]
-    proofs = [v for v, r in every if plausible(name, r)]
     return new, row, soft, sense, proofs
 
 
@@ -442,23 +444,46 @@ def main():
         for r in rows:
             v, why = proven(r)
             (good.append((v, r)) if v is not None else reasons.append(why))
+        stored_num = fnum(stored.rstrip('*'))
+        log_rows = [(log_proof(r), r) for r in rows if plausible(name, r)]
+        log_rows = [(v, r) for v, r in log_rows if v is not None]
+        log_vals = [v for v, _ in log_rows]
         if not good:
-            not_proven.append((name, reasons[-1]))
+            # only a gurobi_cl log may prove an optimum: never written, but flag a stored value
+            # whose cutoff would exclude it
+            log_senses = set(row_sense(r) for _, r in log_rows)
+            lsense = log_senses.pop() if len(log_senses) == 1 else 0
+            if lsense in (1, -1):
+                bad = [v for v in log_vals if stored_num is not None and excluded(v, stored_num, lsense, LOG_REL)]
+            else:
+                bad = [v for v in log_vals if stored_num is not None and
+                       abs(v - stored_num) > CUTOFF_TOL + LOG_REL * max(1.0, abs(v))]
+            if bad:
+                flagged.append((name, stored, '%.17g' % bad[0],
+                                'proven only in a gurobi_cl log (about 13 digits, never written)%s, and the '
+                                'stored value\'s cutoff may exclude %s; solve again'
+                                % ('' if lsense in (1, -1) else ' with the model sense unknown',
+                                   ' '.join('%.17g' % g for g in bad)), False))
+                if name in accept:
+                    accept_ignored.append(name)
+                continue
+            not_proven.append((name, 'OPTIMAL but read from the gurobi_cl log (about 13 digits only)'
+                               if log_vals else reasons[-1]))
             continue
         new, row, soft, sense, proofs = choose_solve(name, good)
-        log_vals = [v for v in (log_proof(r) for r in rows if plausible(name, r)) if v is not None]
         if name in solu_opt:
             n_checked += 1
             if solu_disagrees(new, solu_opt[name]):
                 soft.append('disagrees with %s (=opt= %s)' % (solu_src, solu_opt[name]))
         star = '*' if stored.rstrip().endswith('*') else ''
         text = format_value(new) + star
-        stored_num = fnum(stored.rstrip('*'))
         keep = (valid_solve(name, row) and sense in (1, -1)
                 and already_exact(new, text, stored, stored_num, sense))
         base = stored_num if keep else new
-        weak = (weaker_proofs(proofs, new, base, sense)
-                + weaker_proofs(log_vals, new, base, sense, LOG_REL))
+        weak = []
+        if valid_solve(name, row):  # otherwise nothing is written; the note below covers the stored value
+            weak = (weaker_proofs(proofs, new, base, sense)
+                    + weaker_proofs(log_vals, new, base, sense, LOG_REL))
         if weak:
             soft.append('another solve (loose tolerances, an older or incomplete record, or a gurobi_cl log) '
                         'proves a weaker value (%s), so the %s value may be too strong'
