@@ -456,6 +456,12 @@ unit_test_cutio: FORCE
 	$(PROJ_DIR)/test/test_cut_io
 	@rm -f $(PROJ_DIR)/test/test_cut_io
 
+# Unit test for the finiteness check of cuts (isCutFinite in CutHelper.hpp, used by the Gurobi user cut callback);
+# header-only, built with the flags of this BUILD_CONFIG (including -ffast-math)
+unit_test_cut_finite: FORCE
+	$(CC) $(CXXFLAGS) -I$(PROJ_DIR)/include/common $(PROJ_DIR)/test/test_cut_finite.cpp -o $(PROJ_DIR)/test/test_cut_finite
+	$(PROJ_DIR)/test/test_cut_finite; status=$$?; rm -f $(PROJ_DIR)/test/test_cut_finite $(PROJ_DIR)/test/test_cut_finite.d; exit $$status
+
 # Check that VPCs on instances with ranged rows (miplib2/cracpb1, test/bm23_negL) are valid (issue #104)
 # Needs the vpc executable of this BUILD_CONFIG to be built first, e.g., make release, then make unit_test_cut_validity BUILD_CONFIG=release
 unit_test_cut_validity: FORCE
