@@ -240,25 +240,36 @@ value. Names given to `--accept-flagged` that match no flagged row are listed.
 
 **Unproven solves (time limit, ...).** Solvers often find the optimum long before they prove it,
 so an instance that no solve proved can still be refined from the best solution its unproven solves
-found. Only solves that pass rules 1-3, used the tight tolerances, recorded the model sense and found
-a solution count (not values read from a `gurobi_cl` log), and the best of their values v is used
-(the lowest for a minimization model; everything below mirrors for maximization). A feasible
-solution is never better than the optimum, so v's cutoff (v + 1e-7) never cuts the optimum off.
-With stored value s:
-- v below s beyond rule 4's rounding: flagged, solve again (s is not the optimum);
+found. A solve counts if it passes rules 1-3, used the tight tolerances, recorded the model sense and
+found a solution that was not read from a `gurobi_cl` log. The best of those values v is used (the
+lowest for a minimization model; everything below mirrors for maximization). A feasible solution is
+not better than the optimum, up to the 1e-9 tolerances, so v's cutoff (v + 1e-7) does not cut the
+optimum off. With stored value s:
+- v below s beyond rule 4's rounding: flagged, solve again (s is not the optimum). If s has a `*`
+  (best known, not proven), a better solution is no contradiction: s is kept, since its cutoff
+  admits v;
 - v within s's cutoff (v ≤ s + 1e-7 in double, or below s within its rounding): s is kept, since
   its cutoff already admits a solution;
-- v above s + 1e-7 and v rounds to s at s's last digit (within half a unit, half to even): v is
-  written, listed under **Updated (best found, not proven)**, and a `*` on s is kept. Rounding to s
-  is stricter than rule 4's one unit: if the optimum also rounds to s, v errs by at most one unit,
-  and v's cutoff is safe either way. If v is above the optimum, the only harm is that BestBdStop
-  (bound ≥ v − 1e-7) does not fire early; a later proven solve writes the optimum;
-- v further above s: kept (the solve has not reached s's precision yet).
+- v above s + 1e-7 and v rounds to s at s's last digit (within half a unit, half to even, of the
+  exact double): v is written **with a `*`** and listed under **Updated (best found, not
+  proven)**. Rounding to s is stricter than rule 4's one unit, and v's cutoff is safe either way.
+  If v is above the optimum, it differs from s by less than half a unit of s's last digit, so it
+  distorts measures such as the gap closed by no more than the stored rounding already did, and
+  BestBdStop (bound ≥ v − 1e-7) fires a little later. The `*` keeps it apart from proven values,
+  and a later proven solve replaces it: rule 4 does not flag a proven value that beats a `*` value.
+  Keep such instances on the list you solve;
+- v further above s: s is kept, and the report says that s's cutoff excludes v: either the solve
+  has not reached the optimum or s is too strong (as for near-integer values like noswot's
+  -41.00000885); only a proof decides.
 
-The unproven solves' best bounds are evidence too: a bound above the cutoff that stays (s + 1e-7,
-or v + 1e-7 when v is written) means that cutoff excludes the optimum, or the solves disagree, and
-the row is flagged, solve again. The same bounds count like a weaker proof when a proven value is
-written or kept (rule 7). None of these flags can be accepted.
+The best bounds of unproven solves with the tight tolerances are evidence too: a bound above the
+cutoff that stays (s + 1e-7, or v + 1e-7 when v is written) means that cutoff excludes the optimum,
+or the solves disagree, and the row is flagged, solve again. Solves that disagree on the model sense
+are flagged too. For a proven row, a bound beyond the cutoff of the value that stays is flagged,
+solve again, and an unproven solution better than the proven value (beyond the tolerance within
+which proofs agree) is flagged like rule 7 (can accept). Apart from that rule-7 case, none of these
+flags can be accepted. In the report, these flags name the value they are about ("best found",
+"bound") in place of "solved".
 
 The merge changes only the value field of the rows it updates, written with `repr()` (the shortest
 text that reads back as the same double; an integral value as an integer), keeps a trailing `*`, and

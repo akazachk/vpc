@@ -62,19 +62,23 @@ proof is never kept as float noise, so accepting a flag on it writes the solved 
 
 Instances that no solve proved (time limit and so on) may still be refined from the best solution
 of their unproven solves (use_incumbent()): only solves that pass rules 1-3, used tight tolerances,
-recorded the model sense and have a solution (not one read from a gurobi_cl log) count, and the
+recorded the model sense and found a solution (not one read from a gurobi_cl log) count, and the
 best of their solution values v is used (lowest for a minimization model). A feasible solution is
-never better than the optimum, so v's cutoff (v + 1e-7 for min) never excludes it. For a
-minimization model (mirrored for maximization), with stored value s:
-  - v < s beyond rule 4's rounding: flagged, solve again (s is not the optimum);
+not better than the optimum (up to the 1e-9 tolerances), so v's cutoff (v + 1e-7 for min) does
+not exclude it. For a minimization model (mirrored for maximization), with stored value s:
+  - v < s beyond rule 4's rounding: flagged, solve again (s is not the optimum), unless s has a
+    "*" (best known, not proven), which a better solution may beat: s is kept;
   - v within s's cutoff (v <= s + 1e-7 in double, or below s within its rounding): s is kept;
-  - v > s + 1e-7 and v rounds to s at s's last digit (half a unit, half to even): v is written,
-    labeled "best found, not proven" in the report (a "*" on s is kept);
-  - v further above s: kept, the solve has not reached s's precision yet.
-The unproven solves' best bounds are checked too: a bound above the cutoff that stays (s + 1e-7, or
-v + 1e-7 when v is written) means that cutoff excludes the optimum (or the solves disagree): flagged,
-solve again. These bounds also count, like a weaker proof, when a proven value is written or kept.
-None of these flags can be accepted.
+  - v > s + 1e-7 and v rounds to s at s's last digit (half a unit, half to even, of the exact
+    double): v is written with a "*" (best found, not proven), listed separately in the report;
+  - v further above s: s is kept, and the note says that s's cutoff excludes v.
+The best bounds of unproven solves with tight tolerances are checked too: a bound above the cutoff
+that stays (s + 1e-7, or v + 1e-7 when v is written) means that cutoff excludes the optimum (or the
+solves disagree): flagged, solve again; so are solves that disagree on the model sense. None of
+these flags can be accepted. For proven rows, such a bound beyond the cutoff of the value that stays
+is flagged (solve again), and an unproven solution better than the proven value is flagged like
+rule 7 (can accept). Rule 4 does not flag a proven value that beats a stored value with a "*":
+a best known value is not a claim that nothing better exists.
 
 The .solu file (default data/miplib2017-v38.solu; --solu FILE, --no-solu) is used only as a
 cross-check; its values are never written. Every proven solve of an original row that has an =opt=
@@ -95,7 +99,7 @@ import os
 import sys
 import tempfile
 import shutil
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from solu import (DEFAULT_SOLU, classify_solu, consistent_with_stored, parse_solu,  # noqa: E402
@@ -294,11 +298,18 @@ def rounds_to(v, stored):
     """True if v rounded to the stored value's last digit (half to even; for E notation, its last
     significant digit) gives exactly the stored value: v is within half a unit of it."""
     try:
-        d = Decimal(stored.rstrip('*').strip())
-        nd = Decimal(repr(v))
-        return d.is_finite() and nd.quantize(Decimal(1).scaleb(d.as_tuple().exponent)) == d
-    except (InvalidOperation, ValueError, OverflowError):
+        with localcontext() as ctx:
+            ctx.prec = 80
+            d = Decimal(stored.rstrip('*').strip())
+            nd = Decimal(v)  # the exact double
+            return (d.is_finite() and nd.is_finite()
+                    and nd.quantize(Decimal(1).scaleb(d.as_tuple().exponent), rounding=ROUND_HALF_EVEN) == d)
+    except (InvalidOperation, ValueError, OverflowError, TypeError):
         return False
+
+
+def starred(stored):
+    return stored.rstrip().endswith('*')
 
 
 def valid_incumbent(name, row):
@@ -426,7 +437,8 @@ def check_row(name, new, stored, stored_num, row, sense, kept=True):
         return 'would tighten the cutoff, but IntFeasTol/FeasibilityTol were not <= %g (%s)' % (
             TIGHT_TOL, row.get('params') or 'no params recorded'), False
     soft = []
-    if not consistent_with_stored(new, stored):
+    # a trailing "*" marks a best known (found, not proven) value: a proof may beat it
+    if not consistent_with_stored(new, stored) and not (starred(stored) and tightens(new, stored_num, sense)):
         soft.append('disagrees with the stored value beyond rounding')
     if near_round_tightening(new, stored, stored_num, sense, noise_exempt=kept):
         soft.append('tightens the cutoff by %.3g, just %s the stored value' % (
@@ -446,54 +458,68 @@ def split_line(line):
 
 def use_incumbent(name, stored, stored_num, rows, bounds):
     """What to do with an instance that no solve proved, from the best solution of its unproven
-    solves (valid_incumbent) and their best bounds. A feasible solution's value v is never better
-    than the optimum (v >= opt for a minimization model), so v's cutoff (v + 1e-7) never excludes
-    the optimum. Returns ('write', text, v), ('flag', reason, value) or ('keep', note); stated for a
-    minimization model, mirrored for a maximization model:
-    - a best bound above the stored cutoff (stored + 1e-7): the stored cutoff excludes the optimum,
-      flag (solve again), unless v is written and its cutoff admits every bound;
-    - v below the stored value beyond its rounding (rule 4): the stored value is not the optimum,
-      flag (solve again);
-    - v within the stored cutoff (v <= stored + 1e-7, in double, or a tightening within its
-      rounding): the stored cutoff already admits a solution, so it cannot exclude the optimum;
-      keep the stored value;
+    solves (valid_incumbent) and their best bounds (tight tolerances only). A feasible solution's
+    value v is not better than the optimum (v >= opt for a minimization model, up to the 1e-9
+    tolerances), so v's cutoff (v + 1e-7) does not exclude the optimum. Returns ('write', text, v),
+    ('flag', reason, shown) or ('keep', note), where shown labels the value the flag is about.
+    Stated for a minimization model, mirrored for a maximization model:
+    - solves that disagree on the model sense: flag (solve again);
+    - a best bound above the cutoff that stays (stored + 1e-7, or v + 1e-7 when v is written): that
+      cutoff excludes the optimum, or the solves disagree: flag (solve again);
+    - v below the stored value beyond its rounding (rule 4): the stored value is not the optimum:
+      flag (solve again), unless the stored value has a "*" (best known, not proven), which a
+      better solution may beat: keep it, its cutoff admits v;
+    - v within the stored cutoff (v <= stored + 1e-7, in double, or below the stored value within
+      its rounding): the stored cutoff already admits a solution, so it cannot exclude the optimum:
+      keep;
     - v above the stored cutoff and rounding to the stored value (within half a unit in its last
-      digit): write v ("best found, not proven"), since it makes the cutoff safe and differs from
-      the stored value only within its rounding;
-    - v above the stored value beyond half a unit: the solve has not found the optimum yet; keep."""
+      digit): write v with a "*" (best found, not proven), since its cutoff is safe and it differs
+      from the stored value only within the stored rounding;
+    - v above the stored value beyond half a unit: keep, and say that the stored cutoff excludes v
+      (the solve has not reached the optimum, or the stored value is too strong; a proof decides);
+    - a stored value that is not a number: "Infeasible" with a solution is flagged (solve again);
+      otherwise keep, with the best found value in the note."""
     v, sense, note = best_incumbent(name, rows)
+    senses = set(sn for _, sn in bounds) | ({sense} if v is not None else set())
+    if note or len(senses) > 1:
+        return ('flag', 'unproven solves disagree on the model sense; solve again', 'model senses differ')
     if stored_num is None:
-        return ('keep', note)
+        if v is not None and stored.rstrip('*').strip().lower().startswith('infeas'):
+            return ('flag', 'an unproven solve found a solution (best found %.17g), but the stored value says '
+                    'infeasible; solve again' % v, 'best found %.17g' % v)
+        return ('keep', 'best found %.17g; stored value is not a number' % v if v is not None else '')
+    vb = [b for b, sn in bounds if sn == sense] if v is not None else [b for b, _ in bounds]
+    bsense = sense if v is not None else (senses.pop() if senses else 0)
+
+    def bound_flag(base, what):
+        bad = sorted(set(b for b in vb if excluded(b, base, bsense)))
+        if not bad:
+            return None
+        return ('flag', 'the best bound of an unproven solve (%s) is beyond the cutoff of the %s: %s; solve again'
+                % (' '.join('%.17g' % b for b in bad), what,
+                   'the solves disagree' if what.startswith('best') else 'that cutoff excludes the optimum'),
+                'bound %.17g' % bad[0])
     if v is None:
-        bad = sorted(set(b for b, sn in bounds if excluded(b, stored_num, sn)))
-        if bad:
-            return ('flag', 'the best bound of an unproven solve (%s) shows that the stored value\'s cutoff '
-                    'excludes the optimum; solve again' % ' '.join('%.17g' % b for b in bad), '%.17g' % bad[0])
-        return ('keep', note)
-    vb = [b for b, sn in bounds if sn == sense]
+        return bound_flag(stored_num, 'stored value') or ('keep', '')
     if tightens(v, stored_num, sense) and not consistent_with_stored(v, stored):
-        return ('flag', 'a solution of an unproven solve (best found %.17g) is better than the stored value '
-                'beyond its rounding, so the stored value is not the optimum; solve again' % v, '%.17g' % v)
+        if not starred(stored):
+            return ('flag', 'a solution of an unproven solve (best found %.17g) is better than the stored value '
+                    'beyond its rounding, so the stored value is not the optimum; solve again' % v,
+                    'best found %.17g' % v)
+        return (bound_flag(stored_num, 'stored value')
+                or ('keep', 'best found %.17g, better than the stored best known value; its cutoff admits it' % v))
     if covered(v, stored_num, sense):
-        bad = sorted(set(b for b in vb if excluded(b, stored_num, sense)))
-        if bad:
-            return ('flag', 'the stored value\'s cutoff admits a solution (best found %.17g), yet the best bound '
-                    'of an unproven solve (%s) excludes it: the solves disagree; solve again'
-                    % (v, ' '.join('%.17g' % b for b in bad)), '%.17g' % v)
-        return ('keep', 'best found %.17g, which the stored value\'s cutoff admits' % v)
+        return (bound_flag(stored_num, 'stored value')
+                or ('keep', 'best found %.17g, which the stored value\'s cutoff admits' % v))
     if not rounds_to(v, stored):
-        bad = sorted(set(b for b in vb if excluded(b, stored_num, sense)))
-        if bad:
-            return ('flag', 'the best bound of an unproven solve (%s) shows that the stored value\'s cutoff '
-                    'excludes the optimum; solve again' % ' '.join('%.17g' % b for b in bad), '%.17g' % bad[0])
-        return ('keep', 'best found %.17g, not yet within half a unit of the stored value' % v)
-    bad = sorted(set(b for b in vb if excluded(b, v, sense)))
-    if bad:
-        return ('flag', 'the best bound of an unproven solve (%s) is beyond the cutoff of the best found '
-                'solution (%.17g): the solves disagree; solve again'
-                % (' '.join('%.17g' % b for b in bad), v), '%.17g' % v)
-    star = '*' if stored.rstrip().endswith('*') else ''
-    return ('write', format_value(v) + star, v)
+        return (bound_flag(stored_num, 'stored value')
+                or ('keep', 'best found %.17g is not within half a unit of the stored value, and the stored cutoff '
+                    'excludes it: the solve has not reached the optimum, or the stored value is too strong; '
+                    'a proof decides' % v))
+    res = bound_flag(v, 'best found solution (%.17g)' % v)
+    if res:
+        return res
+    return ('write', format_value(v) + '*', v)
 
 
 def main():
@@ -581,7 +607,7 @@ def main():
         # excludes the optimum
         bounds = [(finite_value(r, 'best_bound'), row_sense(r)) for r in rows
                   if proven(r)[0] is None and not from_log(r) and plausible(name, r)
-                  and row_sense(r) in (1, -1)]
+                  and tight_tolerances(r) and row_sense(r) in (1, -1)]
         bounds = [(b, sn) for b, sn in bounds if b is not None]
         if not good:
             # only a gurobi_cl log may prove an optimum: never written, but flag a stored value
@@ -641,6 +667,13 @@ def main():
         if valid_solve(name, row):  # otherwise nothing is written; the note below covers the stored value
             weak = ([(v, 0.0) for v in weaker_proofs(proofs, new, base, sense)]
                     + [(v, log_slack(v)) for v in weaker_proofs(log_vals, new, base, sense, True)])
+        # a valid unproven solve that found a solution better than the proven value (beyond the
+        # tolerance within which proofs agree): the solves disagree (rule 7)
+        inc_v, inc_sense, _ = best_incumbent(name, rows)
+        if (valid_solve(name, row) and inc_v is not None and inc_sense == sense
+                and tightens(inc_v, new + (-1 if sense == 1 else 1) * agree_tol(new), sense)):
+            soft.append('an unproven solve found a better solution (best found %.17g) than the proven value, so '
+                        'the solves disagree' % inc_v)
         if weak:
             # a kept stored value admits every proof (stored_excl), so it is the solved value that
             # may be too strong; the stays note says when the stored cutoff excludes a proof
@@ -708,15 +741,17 @@ def main():
         for n, a, b in updated:
             print('    %-40s %s -> %s' % (n, a, b))
     print('Updated (best found, not proven): %d (the best solution of a solve that stopped before proving '
-          'optimality; it rounds to the stored value, which its cutoff did not cover)' % len(updated_inc))
-    for n, a, b in updated_inc:
-        print('    %-40s %s -> %s' % (n, a, b))
+          'optimality; it rounds to the stored value, which its cutoff did not cover; marked "*")' % len(updated_inc))
+    if args.verbose:
+        for n, a, b in updated_inc:
+            print('    %-40s %s -> %s' % (n, a, b))
     print('Already exact:  %d (same text, float noise the cutoff covers, or a tightening within 1e-12 relative)'
           % len(unchanged))
     print('Flagged:        %d (not written; --accept-flagged NAME writes a row marked "can accept" after a '
           'look; a row marked "solve again" cannot be accepted)' % len(flagged))
     for n, a, b, why, ok in flagged:
-        print('    %-40s stored %s, solved %s: %s [%s]' % (n, a, b, why, 'can accept' if ok else 'solve again'))
+        shown = ('solved %s' % b) if b[:1] in '-+.0123456789' else b  # incumbent flags label their value
+        print('    %-40s stored %s, %s: %s [%s]' % (n, a, shown, why, 'can accept' if ok else 'solve again'))
     if accept_ignored:
         print('    --accept-flagged ignored for %s (flag cannot be accepted)' % ' '.join(accept_ignored))
     unused = sorted(accept - set(n for n, _, _ in accepted) - set(accept_ignored))
@@ -759,7 +794,7 @@ def main():
         print('    solves of _presolved models ignored: %s' % ' '.join(pres_solved))
     if unknown:
         print('Unknown:        %d (solved, but not in %s): %s' % (len(unknown), args.ip_obj, ' '.join(unknown)))
-    stars = [n for n, a, b in updated if b.endswith('*')]
+    stars = [n for n, a, b in updated if b.endswith('*')]  # incl. "*" added to a best found value
     if stars:
         print('Note: %d updated row(s) kept their "*" (best known, not proven) although the solve proved '
               'optimality: %s' % (len(stars), ' '.join(stars)))
