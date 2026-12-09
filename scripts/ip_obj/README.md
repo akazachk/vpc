@@ -191,12 +191,14 @@ write it) when:
    pass rules 1-3 supersede the rest, and among those the solves with tight tolerances decide: they
    are flagged if they differ by more than min(1e-7, 1e-9 · max(1, |v|)) (never below float noise),
    and the weakest cutoff among them is the value written (with no tight solve, the weakest valid
-   one). Any other solve (loose, first-version, or with no `max_vio`, unless the wrong variant or a
+   one). Any other solve (loose, first-version, with no `max_vio`, or an OPTIMAL value read from a
+   `gurobi_cl` log, given 1e-12 relative slack for its 13 digits; unless the wrong variant or a
    violation above 1e-9 rules it out) is flagged too if it proves a weaker value than that, or a
    value that the cutoff of the value that stays (stored or written, ± 1e-7 in double) would
    exclude; above about 1e8 in magnitude, float noise alone can exceed that 1e-7. Loose tolerances
    can make a value too strong, never too weak, so such a proof points to an error in the value that
-   stays;
+   stays. Whenever a row is flagged, the report also says if the stored value, which then stays, has
+   a cutoff that excludes a proven value;
 8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section).
 
 The objective sense comes from the backend (gurobipy's ModelSense); for `gurobi_cl` rows it is read

@@ -47,10 +47,12 @@ With several proven solves of one row (choose_solve()): current-format rows supe
 rows, rows that pass rules 1-3 supersede the rest, and among those the solves with tight tolerances
 decide; the weakest cutoff among them is written (with no tight solve, the weakest valid one).
 Flagged (can be accepted): tight solves that disagree with each other by more than min(1e-7, 1e-9 *
-max(1, |v|)) (never below float noise), and any other solve (loose, first-version, or with no
-max_vio, unless the wrong variant or a violation above 1e-9 rules it out) that proves a weaker value
-than the one written, or a value that the cutoff of the value that stays (stored or written, +/-
-1e-7 in double) would exclude, since loose tolerances can make a value too strong but not too weak.
+max(1, |v|)) (never below float noise), and any other solve (loose, first-version, with no max_vio,
+or an OPTIMAL value read from a gurobi_cl log, given 1e-12 relative slack; unless the wrong variant
+or a violation above 1e-9 rules it out) that proves a weaker value than the one written, or a value
+that the cutoff of the value that stays (stored or written, +/- 1e-7 in double) would exclude, since
+loose tolerances can make a value too strong but not too weak. Whenever a row is flagged, the report
+also says if the stored value, which then stays, has a cutoff that excludes a proven value.
 
 The .solu file (default data/miplib2017-v38.solu; --solu FILE, --no-solu) is used only as a
 cross-check; its values are never written. Every proven solve of an original row that has an =opt=
@@ -204,6 +206,7 @@ def weaker(a, b, sense):
     return abs(a - b) > tol
 
 
+LOG_REL = 1e-12  # a value read from a gurobi_cl log (about 13 digits) is uncertain by this (relative)
 FLOAT_ULPS = 2  # two doubles at most this many units in the last place apart count as the same value
 
 
@@ -228,6 +231,22 @@ def already_exact(new, text, stored, stored_num, sense):
     covered_max = new >= stored_num - CUTOFF_TOL
     covered = covered_min if sense == 1 else covered_max if sense == -1 else (covered_min and covered_max)
     return noise and covered
+
+
+def plausible(name, row):
+    """Not ruled out by rules 2-3 (a first-version row records neither the variant nor max_vio)."""
+    vio = fnum(row.get('max_vio'))
+    return (row.get('file_variant') in (None, '', listed_variant(name))
+            and (vio is None or vio <= VIO_TOL))
+
+
+def log_proof(row):
+    """The objective of an OPTIMAL row read from the gurobi_cl log (about 13 digits, so never written,
+    but still evidence that a value is too strong), else None."""
+    if 'values from the log' not in (row.get('note') or ''):
+        return None
+    v, _ = proven(dict(row, note=''))
+    return v
 
 
 def choose_solve(name, good):
@@ -268,11 +287,7 @@ def choose_solve(name, good):
         new, row = min(pool, key=lambda vr: vr[0])
     else:
         new, row = pool[-1]
-    def plausible(r):  # not ruled out by rules 2-3 (a first-version row records neither)
-        vio = fnum(r.get('max_vio'))
-        return (r.get('file_variant') in (None, '', listed_variant(name))
-                and (vio is None or vio <= VIO_TOL))
-    proofs = [v for v, r in every if plausible(r)]
+    proofs = [v for v, r in every if plausible(name, r)]
     return new, row, soft, sense, proofs
 
 
@@ -286,13 +301,30 @@ def covered(v, base, sense):
     return False
 
 
-def weaker_proofs(proofs, new, base, sense):
+def excluded(v, base, sense, extra_rel=0.0):
+    """True if the cutoff built from base would exclude a solution of value v, by more than
+    extra_rel * max(1, |v|) (for values read from a log, which carry about 13 digits)."""
+    e = extra_rel * max(1.0, abs(v))
+    if sense == 1:
+        return v > base + CUTOFF_TOL + e
+    if sense == -1:
+        return v < base - CUTOFF_TOL - e
+    return False
+
+
+def weaker_proofs(proofs, new, base, sense, extra_rel=0.0):
     """The proofs weaker than new by more than agree_tol (new is the weakest of the deciding rows, so
     only a loose, superseded or incomplete row can be), or not admitted by the cutoff of base, the
     value that stays (above about 1e8 in magnitude float noise alone can exceed the 1e-7 slack)."""
     if sense not in (1, -1):
         return []
-    return [v for v in proofs if weaker(v, new, sense) or not covered(v, base, sense)]
+    out = []
+    for v in proofs:
+        e = extra_rel * max(1.0, abs(v))
+        beyond = v > new + agree_tol(new) + e if sense == 1 else v < new - agree_tol(new) - e
+        if beyond or excluded(v, base, sense, extra_rel):
+            out.append(v)
+    return out
 
 
 def check_row(name, new, stored, stored_num, row, sense):
@@ -414,6 +446,7 @@ def main():
             not_proven.append((name, reasons[-1]))
             continue
         new, row, soft, sense, proofs = choose_solve(name, good)
+        log_vals = [v for v in (log_proof(r) for r in rows if plausible(name, r)) if v is not None]
         if name in solu_opt:
             n_checked += 1
             if solu_disagrees(new, solu_opt[name]):
@@ -423,25 +456,35 @@ def main():
         stored_num = fnum(stored.rstrip('*'))
         keep = (valid_solve(name, row) and sense in (1, -1)
                 and already_exact(new, text, stored, stored_num, sense))
-        weak = weaker_proofs(proofs, new, stored_num if keep else new, sense)
+        base = stored_num if keep else new
+        weak = (weaker_proofs(proofs, new, base, sense)
+                + weaker_proofs(log_vals, new, base, sense, LOG_REL))
         if weak:
-            soft.append('another solve (loose tolerances, or an older or incomplete record) proves a weaker '
-                        'value (%s), so the value %s may be too strong'
-                        % (' '.join('%.17g' % g for g in weak), 'stored' if keep else 'written'))
+            soft.append('another solve (loose tolerances, an older or incomplete record, or a gurobi_cl log) '
+                        'proves a weaker value (%s), so the %s value may be too strong'
+                        % (' '.join('%.17g' % g for g in weak), 'stored' if keep else 'solved'))
         if not soft and keep:
             unchanged.append(name)
             continue
+        # if this row is flagged, the stored value stays: say so when its cutoff excludes a proof
+        stays = []
+        if not keep and stored_num is not None and sense in (1, -1):
+            stays = ([v for v in proofs if excluded(v, stored_num, sense)]
+                     + [v for v in log_vals if excluded(v, stored_num, sense, LOG_REL)])
+        stays_note = ('until a value is written, the stored value stays, and its cutoff excludes '
+                      'proven value(s) %s' % ' '.join('%.17g' % g for g in stays)) if stays else ''
         why, acceptable = check_row(name, new, stored, stored_num, row, sense)
         if not acceptable:
-            flagged.append((name, stored, '%.17g' % new, why, False))
+            flagged.append((name, stored, '%.17g' % new,
+                            '; '.join(x for x in [why] + soft + [stays_note] if x), False))
             if name in accept:
                 accept_ignored.append(name)
             continue
         why = '; '.join(x for x in soft + [why] if x)
         if why and name not in accept:
-            flagged.append((name, stored, '%.17g' % new, why, True))
+            flagged.append((name, stored, '%.17g' % new, '; '.join(x for x in [why, stays_note] if x), True))
             continue
-        if text == stored or (not soft and already_exact(new, text, stored, stored_num, sense)):
+        if already_exact(new, text, stored, stored_num, sense):
             unchanged.append(name)
             continue
         new_lines[i] = nm + b',' + text.encode('utf-8') + (b',' + rest if rest is not None else b'') + eol
