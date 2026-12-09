@@ -180,7 +180,7 @@ write it) when:
    stored value's last digit (for E notation, its last significant digit) must give the stored
    value, give or take one unit in that place;
 5. the new value would tighten the cutoff (lower for a minimization model, higher for a
-   maximization model, any change if the sense is unknown) and the solve did not use
+   maximization model) and the solve did not use
    IntFeasTol ≤ 1e-9 and FeasibilityTol ≤ 1e-9 (a looser value is harmless);
 6. the new value tightens the cutoff, by any amount, but lies within 1e-3 of a unit in the stored
    value's last digit (e.g., 46.74999866786624 for 46.75, or 2984.4999999 for 2984.5), even with
@@ -189,16 +189,23 @@ write it) when:
    round stored value, which is then more likely the exact optimum;
 7. solves of the same instance disagree. Current-format rows supersede first-version rows, rows
    that pass rules 1-3 supersede the rest, and among those the solves with tight tolerances decide:
-   they are flagged if they differ by more than min(1e-7, 1e-9 relative) (never below float noise),
-   and the weakest cutoff among them is the value written. A loose-tolerance solve that proves a
-   weaker value than that is flagged too: loose tolerances can make a value too strong, never too
-   weak, so it points to an error in the tight solve;
+   they are flagged if they differ by more than min(1e-7, 1e-9 · max(1, |v|)) (never below float
+   noise), and the weakest cutoff among them is the value written (with no tight solve, the
+   weakest valid one). A loose-tolerance solve that proves a weaker value than that is flagged too,
+   first-version rows included unless the wrong variant or a violation above 1e-9 rules them out:
+   loose tolerances can make a value too strong, never too weak, so it points to an error in the
+   tight solve;
 8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section).
 
 The objective sense comes from the backend (gurobipy's ModelSense); for `gurobi_cl` rows it is read
-from the MPS file's `OBJSENSE` section. A new value within 1e-12 (relative) of the stored one counts
-as already exact and is not written (e.g., 788.263 vs 788.2629999999999). `_presolved` rows are
-never written; the summary counts them as "not re-solved (presolved; redo after Gurobi 14 presolve)".
+from the MPS file's `OBJSENSE` section. "Weakest" needs the sense, so a row whose sense is unknown,
+or whose valid solves disagree on it, is flagged and cannot be accepted (solve again). A new value
+counts as already exact and is not written when its text equals the stored one, when it differs only
+by float noise (two units in the last place of a double, e.g., 788.263 vs 788.2629999999999), or
+when it tightens the cutoff by at most 1e-12 relative. A loosening beyond float noise is always
+written: on a large objective, 1e-12 relative can exceed the 1e-7 cutoff tolerance and cut off the
+optimum. `_presolved` rows are never written; the summary counts them as "not re-solved (presolved;
+redo after Gurobi 14 presolve)".
 
 Rule 4 always flags the `near_int` lines (14 on the list, e.g. noswot stores -41.00000885 and the
 optimum is -41): their stored value is a solver's tolerance-level output, not a rounding of the
@@ -208,7 +215,8 @@ test on the models in `data/instances`, bell4 stores 18541484.24 and Gurobi 14 p
 **`--accept-flagged name1,name2`** writes flagged rows after a look, but only for the flags that
 judge the value: rules 4, 6, 7 and 8 (the report marks them `[can accept]`). Accept one if its row
 in the solve file is OPTIMAL with gap 0, `max_vio` ≤ 1e-9 and the tight `params`, and the stored
-value is plausibly a tolerance artifact or a typo; for rule 7 the last proven row is written. Rules
+value is plausibly a tolerance artifact or a typo; for rule 7 the weakest tight row (as above) is
+written. Rules
 1, 2, 3 and 5 are about how the row was solved and cannot be accepted (`[solve again]`;
 `--accept-flagged` is ignored for them, and the report says so): solve those again.
 

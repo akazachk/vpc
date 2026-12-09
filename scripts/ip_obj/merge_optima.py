@@ -17,7 +17,7 @@ order, the SET column, and the text of every row that is not updated.
 
 A proven row is flagged and not written (and the summary says why) when:
   1. it comes from the first version of solve_optima.py, which did not record violations,
-     tolerances and the file used (columns max_vio, params, file_variant, model_sense missing);
+     tolerances and the file used (columns max_vio, params, file_variant missing);
   2. the solved file is not the listed variant (an original row solved from a file that is, by its
      name or folders, a presolved model; see instance_paths.py);
   3. the solution's largest violation (MaxVio) is missing or above 1e-9;
@@ -26,7 +26,7 @@ A proven row is flagged and not written (and the summary says why) when:
      value, allowing one unit in that place (near-integer values such as noswot's -41.00000885 are
      therefore always flagged);
   5. the new value would tighten the cutoff (below the stored value for a minimization model, above
-     it for a maximization model, any change if the sense is unknown) and the solve did not use
+     it for a maximization model) and the solve did not use
      IntFeasTol <= 1e-9 and FeasibilityTol <= 1e-9 (solve_optima.py's defaults). A tolerance-level
      solution can sit just below the exact optimum (e.g., 46.74999866786624 for 46.75), and the
      1e-7 cutoff would then cut off the exact optimum; a looser value is harmless.
@@ -35,15 +35,20 @@ A proven row is flagged and not written (and the summary says why) when:
      even with tight tolerances: with large objective coefficients, violations within 1e-9 can move
      the objective by more than 1e-7, and a tightening of less than 1e-7 leaves almost no slack
      below a round stored value that is more likely the exact optimum.
-A new value within 1e-12 (relative) of the stored one is not written (float noise such as
-788.263 -> 788.2629999999999).
+A row whose model sense is unknown, or whose valid solves disagree on the sense, is flagged (solve
+again). A new value is not written when its text equals the stored one, when it differs only by
+float noise (two units in the last place of a double, e.g. 788.263 -> 788.2629999999999), or when it
+tightens the cutoff by at most 1e-12 (relative); a loosening beyond float noise is always written,
+since 1e-12 relative of a large objective can exceed the 1e-7 cutoff tolerance.
 
 With several proven solves of one row (choose_solve()): current-format rows supersede first-version
 rows, rows that pass rules 1-3 supersede the rest, and among those the solves with tight tolerances
-decide; the weakest cutoff among them is written. Flagged (can be accepted): tight solves that
-disagree with each other by more than min(1e-7, 1e-9 relative) (never below float noise), and a
-loose-tolerance solve that proves a weaker value than the one written, since loose tolerances can
-make a value too strong but not too weak.
+decide; the weakest cutoff among them is written (with no tight solve, the weakest valid one).
+Flagged (can be accepted): tight solves that disagree with each other by more than
+min(1e-7, 1e-9 * max(1, |v|)) (never below float noise), and a loose-tolerance solve (first-version
+rows included, unless the wrong variant or a violation above 1e-9 rules them out) that proves a
+weaker value than the one written, since loose tolerances can make a value too strong but not too
+weak.
 
 The .solu file (default data/miplib2017-v38.solu; --solu FILE, --no-solu) is used only as a
 cross-check; its values are never written. Every proven solve of an original row that has an =opt=
@@ -144,7 +149,8 @@ def listed_variant(name):
 
 
 def is_new_format(row):
-    return all(row.get(c) for c in ('params', 'file_variant', 'model_sense'))
+    """Current solve_optima.py output (a missing model sense is caught by choose_solve())."""
+    return all(row.get(c) for c in ('params', 'file_variant'))
 
 
 def near_round_tightening(new, stored, stored_num, sense):
@@ -167,7 +173,7 @@ def near_round_tightening(new, stored, stored_num, sense):
 def row_sense(row):
     try:
         return int(float(row.get('model_sense')))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -196,26 +202,51 @@ def weaker(a, b, sense):
     return abs(a - b) > tol
 
 
+FLOAT_ULPS = 2  # two doubles at most this many units in the last place apart count as the same value
+
+
+def already_exact(new, text, stored, stored_num, sense):
+    """True if the stored text can stay: the same text, a difference of at most two units in the
+    last place of a double (float noise), or a tightening within 1e-12 (relative). A loosening
+    beyond float noise is always written, since with a large objective even 1e-12 relative can
+    exceed the 1e-7 cutoff tolerance and cut off the optimum."""
+    if text == stored:
+        return True
+    if stored_num is None:
+        return False
+    gap = abs(new - stored_num)
+    if gap <= FLOAT_ULPS * math.ulp(max(abs(new), abs(stored_num))):
+        return True
+    return (sense in (1, -1) and tightens(new, stored_num, sense)
+            and gap <= NOOP_REL * max(1.0, abs(stored_num)))
+
+
 def choose_solve(name, good):
-    """(value, row, soft_flags) from the proven rows of one instance.
+    """(value, row, soft_flags, sense) from the proven rows of one instance.
 
     Current-format rows supersede first-version rows, and rows that pass rules 1-3 supersede the
-    rest (if none passes, the last row is returned and check_row flags it). Among the remaining
-    rows, those with tight tolerances decide the value, and the weakest cutoff among them is
-    written; with none, the weakest of all (rule 5 then flags it if it tightens). Flagged, can be
-    accepted: tight solves that disagree with each other, and any loose solve that proves a weaker
-    value than the one written (loose tolerances can make a value too strong, never too weak, so
-    that points to an error in the tight solve)."""
+    rest (if none passes, the last row is returned and check_row flags it). sense is the model
+    sense (1 min, -1 max) the valid rows agree on, or 0 if any is unknown or they differ (check_row
+    then flags the row, solve again). Among the valid rows, those with tight tolerances decide
+    the value, and the weakest cutoff among them is written; with none, the weakest valid row
+    (rule 5 then flags it if it tightens). Flagged, can be accepted: tight solves that disagree
+    with each other by more than min(1e-7, 1e-9 * max(1, |v|)), and any loose solve (including a
+    first-version row that is not the wrong variant and has no violation above 1e-9) that proves
+    a weaker value than the one written (loose tolerances can make a value too strong, never too
+    weak, so that points to an error in the tight solve)."""
+    every = good
     if any(is_new_format(r) for _, r in good):
         good = [(v, r) for v, r in good if is_new_format(r)]
     valid = [(v, r) for v, r in good if valid_solve(name, r)]
     if not valid:
         v, r = good[-1]
-        return v, r, []
+        return v, r, [], row_sense(r)
     tight = [(v, r) for v, r in valid if tight_tolerances(r)]
     pool = tight or valid
     senses = set(row_sense(r) for _, r in valid)
     sense = senses.pop() if len(senses) == 1 else 0
+    if sense not in (1, -1):
+        sense = 0
     soft = []
     vals = [v for v, _ in pool]
     if max(vals) - min(vals) > agree_tol(max(vals, key=abs)):
@@ -227,14 +258,18 @@ def choose_solve(name, good):
     else:
         new, row = pool[-1]
     if tight:
-        loose = [v for v, r in valid if not tight_tolerances(r) and weaker(v, new, sense)]
+        def plausible(r):  # not ruled out by rules 2-3 (a first-version row records neither)
+            vio = fnum(r.get('max_vio'))
+            return (r.get('file_variant') in (None, '', listed_variant(name))
+                    and (vio is None or vio <= VIO_TOL))
+        loose = [v for v, r in every if not tight_tolerances(r) and plausible(r) and weaker(v, new, sense)]
         if loose:
             soft.append('a loose-tolerance solve proves a weaker value (%s), so the tight one may be wrong'
                         % ' '.join('%.17g' % g for g in loose))
-    return new, row, soft
+    return new, row, soft, sense
 
 
-def check_row(name, new, stored, stored_num, row):
+def check_row(name, new, stored, stored_num, row, sense):
     """(reason, acceptable): why to flag a proven row instead of writing it ('' to write it), and
     whether --accept-flagged may override it. Only rules 4 and 6 (judgments about the value) can be
     accepted; rules 1-3 and 5 (how the row was solved) cannot."""
@@ -249,7 +284,8 @@ def check_row(name, new, stored, stored_num, row):
         return 'no violation recorded', False
     if vio > VIO_TOL:
         return 'solution violates constraints, bounds or integrality by %.3g (> %g)' % (vio, VIO_TOL), False
-    sense = row_sense(row)
+    if sense not in (1, -1):
+        return 'model sense unknown or differs between solves; solve again', False
     if tightens(new, stored_num, sense) and not tight_tolerances(row):
         return 'would tighten the cutoff, but IntFeasTol/FeasibilityTol were not <= %g (%s)' % (
             TIGHT_TOL, row.get('params') or 'no params recorded'), False
@@ -257,12 +293,8 @@ def check_row(name, new, stored, stored_num, row):
     if not consistent_with_stored(new, stored):
         soft.append('disagrees with the stored value beyond rounding')
     if near_round_tightening(new, stored, stored_num, sense):
-        if sense in (1, -1):
-            soft.append('tightens the cutoff by %.3g, just %s the stored value' % (
-                abs(new - stored_num), 'below' if sense == 1 else 'above'))
-        else:
-            soft.append('differs from the stored value by %.3g (sense unknown, so it may tighten the cutoff)'
-                        % abs(new - stored_num))
+        soft.append('tightens the cutoff by %.3g, just %s the stored value' % (
+            abs(new - stored_num), 'below' if sense == 1 else 'above'))
     return '; '.join(soft), True
 
 
@@ -335,7 +367,7 @@ def main():
             if case == 'solu_mismatch':
                 solu_mismatch.append((name, stored_, val))
 
-    updated, unchanged, flagged, not_proven, conflicts = [], [], [], [], []
+    updated, unchanged, flagged, not_proven = [], [], [], []
     pres_solved, accept_ignored, n_checked = [], [], 0
     new_lines = list(lines)
     for name, rows in sorted(solves.items(), key=lambda kv: names_in_file.get(kv[0], 1 << 30)):
@@ -354,9 +386,7 @@ def main():
         if not good:
             not_proven.append((name, reasons[-1]))
             continue
-        new, row, soft = choose_solve(name, good)
-        if soft:
-            conflicts.append((name, [v for v, _ in good]))
+        new, row, soft, sense = choose_solve(name, good)
         if name in solu_opt:
             n_checked += 1
             if solu_disagrees(new, solu_opt[name]):
@@ -364,11 +394,10 @@ def main():
         star = '*' if stored.rstrip().endswith('*') else ''
         text = format_value(new) + star
         stored_num = fnum(stored.rstrip('*'))
-        if not soft and (text == stored or (stored_num is not None and
-                                            abs(new - stored_num) <= NOOP_REL * max(1.0, abs(stored_num)))):
+        if not soft and already_exact(new, text, stored, stored_num, sense):
             unchanged.append(name)
             continue
-        why, acceptable = check_row(name, new, stored, stored_num, row)
+        why, acceptable = check_row(name, new, stored, stored_num, row, sense)
         if not acceptable:
             flagged.append((name, stored, '%.17g' % new, why, False))
             if name in accept:
@@ -378,8 +407,7 @@ def main():
         if why and name not in accept:
             flagged.append((name, stored, '%.17g' % new, why, True))
             continue
-        if text == stored or (stored_num is not None and
-                              abs(new - stored_num) <= NOOP_REL * max(1.0, abs(stored_num))):
+        if already_exact(new, text, stored, stored_num, sense):
             unchanged.append(name)
             continue
         new_lines[i] = nm + b',' + text.encode('utf-8') + (b',' + rest if rest is not None else b'') + eol
@@ -396,7 +424,8 @@ def main():
     if args.verbose:
         for n, a, b in updated:
             print('    %-40s %s -> %s' % (n, a, b))
-    print('Already exact:  %d (same text, or within 1e-12 relative)' % len(unchanged))
+    print('Already exact:  %d (same text, float noise, or a tightening within 1e-12 relative)'
+          % len(unchanged))
     print('Flagged:        %d (not written; --accept-flagged NAME writes a row marked "can accept" after a '
           'look; a row marked "solve again" cannot be accepted)' % len(flagged))
     for n, a, b, why, ok in flagged:
