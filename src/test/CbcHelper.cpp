@@ -28,22 +28,41 @@ using namespace VPCParametersNamespace;
 // General strategy
 #include <CbcStrategy.hpp>
 
-#ifdef CBC_TRUNK_EXECUTABLE_SETUP
 // The cbc executable's default cut generators and heuristics (all_cuts_on, heuristics_on).
-// The Makefile defines CBC_TRUNK_EXECUTABLE_SETUP for a Cbc trunk that exports the executable's setup code used here
-// (resolveRootCutSettings, CbcSolver::configureCutGenerators and configureHeuristics, adaptive cut skip settings,
-// stopCutsDepth, the newest of them):
-// Cbc trunk commit 6ea8f548 (2026-11-12) or later.
+// The Makefile defines CBC_TRUNK_6EA8F548PLUS for Cbc trunk commit 6ea8f548 (2026-11-12) or later, which exports
+// the executable's setup code used here (resolveRootCutSettings, CbcSolver::configureCutGenerators and configureHeuristics,
+// adaptive cut skip settings, and stopCutsDepth, the newest of them): the trunk executable's defaults then come from that code.
+// With any other Cbc (2.10.x, or a trunk older than 6ea8f548), the Cbc 2.10.12 executable's defaults are set below, written out.
+#ifdef CBC_TRUNK_6EA8F548PLUS
 #include <algorithm> // std::max, std::min
 #include <csignal>
 #include <string>
 #include <CbcParam.hpp>
 #include <CbcSolver.hpp> // also CbcSolverCutSetup.hpp (resolveRootCutSettings)
-#endif // CBC_TRUNK_EXECUTABLE_SETUP
+#define CBC_EXECUTABLE_DEFAULTS_NAME "Cbc trunk executable defaults (>= 6ea8f548)"
+#else
+#include <algorithm> // std::min
+#include <cmath> // std::fabs
+#include <vector>
+#include <CbcHeuristic.hpp> // CbcRounding
+#include <CbcHeuristicDiveCoefficient.hpp>
+#include <CbcHeuristicFPump.hpp>
+#include <CbcHeuristicGreedy.hpp>
+#include <CbcHeuristicRINS.hpp>
+#include <CglClique.hpp> // CglFakeClique
+#include <CglFlowCover.hpp>
+#include <CglGomory.hpp>
+#include <CglKnapsackCover.hpp>
+#include <CglMixedIntegerRounding2.hpp>
+#include <CglProbing.hpp>
+#include <CglTwomir.hpp>
+#include <CglZeroHalf.hpp>
+#define CBC_EXECUTABLE_DEFAULTS_NAME "Cbc 2.10.12 executable defaults"
+#endif // CBC_TRUNK_6EA8F548PLUS
 #endif // USE_CBC
 
 #ifdef USE_CBC
-#ifdef CBC_TRUNK_EXECUTABLE_SETUP
+#ifdef CBC_TRUNK_6EA8F548PLUS
 /// @brief Initialize \p cbc as the Cbc trunk cbc executable does at startup,
 /// so that its parameters hold the executable's defaults
 /// @details CbcSolver::initialize() (formerly CbcMain0) sets the defaults of the executable on top of those of CbcParameters
@@ -160,7 +179,146 @@ static void addCbcExecutableCutGenerators(
   cbc_model->setCutAdaptiveSkipSettings(skip);
   cbc_model->setCutGeneratorAdaptiveSkip((parameters[CbcParam::MOREMOREMIPOPTIONS]->intVal() & 4194304) != 0);
 } /* addCbcExecutableCutGenerators */
-#endif // CBC_TRUNK_EXECUTABLE_SETUP
+#else // not CBC_TRUNK_6EA8F548PLUS: the Cbc 2.10.12 executable's defaults, written out
+// Read from CbcSolver.cpp and CbcSolverHeuristics.cpp at Cbc tag releases/2.10.12 (782d275a), for `cbc file.mps -solve`
+// (CoinSolve.cpp: CbcMain0, then CbcMain1). Line numbers below refer to that tag.
+// Every class and setter used here exists in Cbc 2.10.12 and in Cbc trunk from the 2.10 branch point (2019) on, with its Cgl,
+// so no version macro is needed inside this block.
+
+/// @brief Add to \p cbc_model the cut generators that the Cbc 2.10.12 cbc executable adds by default,
+/// after the generators already in \p cbc_model, and set the executable's default numbers of cut passes
+/// @details The executable's generators and their settings (CbcSolver.cpp:1775-1860 and 1890-1892), added at ifmove (howOften -98)
+/// in the order of CbcSolver.cpp:5253-5531, then tuned as in CbcSolver.cpp:5536-5556 (switch-off threshold, inaccuracy, timing).
+/// The VPC generator, if any, comes first and is left unchanged.
+static void addCbc21012ExecutableCutGenerators(CbcModel* const cbc_model) {
+  const int num_cols = cbc_model->getNumCols();
+  const int if_move = -98; // translate[3], action "ifmove", the default of all eight
+  const int first = cbc_model->numberCutGenerators();
+  std::vector<int> switch_off; // setSwitchOffIfLessThan
+  std::vector<int> inaccuracy; // setInaccuracy
+
+  CglProbing probing;
+  probing.setUsingObjective(1);
+  probing.setMaxPass(1);
+  probing.setMaxPassRoot(1);
+  probing.setMaxProbe(123); // 10 (:1787), then 123 (:5261)
+  probing.setMaxProbeRoot(123); // 50 (:1788), then 123 (:5260)
+  probing.setMaxLook(10);
+  probing.setMaxLookRoot(20); // 50 and 10 (:1791-1792), then 20 (:5262)
+  probing.setMaxElements(200);
+  probing.setMaxElementsRoot(300);
+  probing.setRowCuts(3);
+  cbc_model->addCutGenerator(&probing, if_move, "Probing");
+  switch_off.push_back(0); inaccuracy.push_back(5);
+
+  CglGomory gomory;
+  gomory.setLimitAtRoot(num_cols > 5000 ? 2000 : 1000); // :1776, :5304
+  gomory.setLimit(50);
+  gomory.setAwayAtRoot(0.005); // :1890
+  cbc_model->addCutGenerator(&gomory, if_move, "Gomory");
+  switch_off.push_back(0); inaccuracy.push_back(3);
+
+  CglKnapsackCover knapsack;
+  cbc_model->addCutGenerator(&knapsack, if_move, "Knapsack");
+  switch_off.push_back(-2); inaccuracy.push_back(1);
+
+  CglFakeClique clique(NULL, false);
+  clique.setStarCliqueReport(false);
+  clique.setRowCliqueReport(false);
+  clique.setMinViolation(0.1);
+  cbc_model->addCutGenerator(&clique, if_move, "Clique");
+  switch_off.push_back(0); inaccuracy.push_back(0);
+
+  CglMixedIntegerRounding2 mir(1, true, 1);
+  mir.setDoPreproc(1);
+  cbc_model->addCutGenerator(&mir, if_move, "MixedIntegerRounding2");
+  switch_off.push_back(0); inaccuracy.push_back(2);
+
+  CglFlowCover flow_cover;
+  cbc_model->addCutGenerator(&flow_cover, if_move, "FlowCover");
+  switch_off.push_back(0); inaccuracy.push_back(2);
+
+  CglTwomir twomir;
+  twomir.setMaxElements(250);
+  twomir.setAwayAtRoot(0.005); // :1891-1892
+  twomir.setAway(0.01);
+  cbc_model->addCutGenerator(&twomir, if_move, "TwoMirCuts");
+  switch_off.push_back(1); inaccuracy.push_back(4);
+
+  CglZeroHalf zero_half;
+  cbc_model->addCutGenerator(&zero_half, if_move, "ZeroHalf");
+  cbc_model->cutGenerator(cbc_model->numberCutGenerators() - 1)->setNeedsRefresh(true);
+  switch_off.push_back(2); inaccuracy.push_back(5);
+
+  // Tuning of the generators just added (CbcSolver.cpp:5536-5556); each is at -98, so its switch-off threshold is set.
+  // The copies Cbc keeps of the generators as added (used if a search is restarted) are not tuned, as in the executable.
+  for (int i = 0; i < static_cast<int>(switch_off.size()); i++) {
+    CbcCutGenerator* const generator = cbc_model->cutGenerator(first + i);
+    generator->setSwitchOffIfLessThan(switch_off[i]);
+    generator->setInaccuracy(inaccuracy[i]);
+    generator->setTiming(true);
+  }
+
+  // Cut passes (CbcSolver.cpp:5558-5575): at the root, always 100 below 500 columns, else up to 100 (below 5000 columns)
+  // or 50 while the objective moves by the minimum drop; 4 in the tree
+  cbc_model->setMinimumDrop(std::min(5.0e-2, std::fabs(cbc_model->solver()->getObjValue()) * 1.0e-5 + 1.0e-5));
+  if (num_cols < 500) {
+    cbc_model->setMaximumCutPassesAtRoot(-100);
+  } else if (num_cols < 5000) {
+    cbc_model->setMaximumCutPassesAtRoot(100);
+  } else {
+    cbc_model->setMaximumCutPassesAtRoot(50);
+  }
+  cbc_model->setMaximumCutPasses(4);
+
+  // Where cuts are generated in the tree (CbcSolver.cpp:5754-5775): with the defaults extra1 -1, experiment 0 and strategy 1,
+  // whenCuts is 999998, which CbcModel replaces after the root by a depth chosen from how useful the root cuts were
+  cbc_model->setWhenCuts(999998);
+} /* addCbc21012ExecutableCutGenerators */
+
+/// @brief Add to \p cbc_model the heuristics that the Cbc 2.10.12 cbc executable adds by default
+/// @details doHeuristics(model, 1, ...) (CbcSolverHeuristics.cpp:1166-1705, called at CbcSolver.cpp:5229) with the executable's
+/// defaults: feasibility pump, rounding, greedy cover and greedy equality (CbcMain0, CbcSolver.cpp:10853-10855),
+/// DiveCoefficient and RINS (CbcSolver.cpp:1912-1915); the pump's tuning 1005043, 30 passes and dive option 2 (CbcSolver.cpp:1902-1907).
+/// Combine solutions and all other heuristics are off.
+static void addCbc21012ExecutableHeuristics(CbcModel* const cbc_model) {
+  // Feasibility pump (CbcSolverHeuristics.cpp:1199-1376). Its tuning 1005043 decodes as accumulate 1, 5 + 1 retries
+  // with absolute increment 0, options 40 (moreTune is 0), and fixing 3 (when 13); fractionSmall is smallBaB (0.5)
+  CbcHeuristicFPump pump(*cbc_model);
+  pump.setFractionSmall(0.5);
+  pump.setMaximumPasses(30);
+  pump.setAccumulate(1);
+  pump.setAbsoluteIncrement(0.0);
+  pump.setMaximumRetries(6);
+  pump.setFeasibilityPumpOptions(40);
+  pump.setWhen(13);
+  pump.setHeuristicName("feasibility pump");
+  cbc_model->addHeuristic(&pump);
+
+  CbcRounding rounding(*cbc_model); // :1379-1383
+  rounding.setHeuristicName("rounding");
+  cbc_model->addHeuristic(&rounding);
+
+  CbcHeuristicGreedyCover greedy_cover(*cbc_model); // :1385-1392
+  greedy_cover.setHeuristicName("greedy cover");
+  CbcHeuristicGreedyEquality greedy_equality(*cbc_model);
+  greedy_equality.setHeuristicName("greedy equality");
+  cbc_model->addHeuristic(&greedy_cover);
+  cbc_model->addHeuristic(&greedy_equality);
+
+  CbcHeuristicDiveCoefficient dive_coefficient(*cbc_model); // :1551-1561, diveOpt 2 and diveSolves 100
+  dive_coefficient.setHeuristicName("DiveCoefficient");
+  dive_coefficient.setWhen(2);
+  dive_coefficient.setMaxIterations(100);
+  cbc_model->addHeuristic(&dive_coefficient);
+
+  CbcHeuristicRINS rins(*cbc_model); // :1624-1635
+  rins.setHeuristicName("RINS");
+  rins.setFractionSmall(0.5);
+  rins.setDecayFactor(5.0);
+  cbc_model->addHeuristic(&rins);
+} /* addCbc21012ExecutableHeuristics */
+#endif // CBC_TRUNK_6EA8F548PLUS
 
 void setStrategyForBBTestCbc(
     const VPCParametersNamespace::VPCParameters& params,
@@ -202,8 +360,9 @@ void setStrategyForBBTestCbc(
     }
 
     // Cbc adds no cut generators or heuristics of its own when no CbcStrategy is set (strategy > 0).
-    // all_cuts_on and heuristics_on add those that the Cbc trunk cbc executable adds by default
-    // (`cbc file.mps -solve`), with the executable's own code and default parameters.
+    // all_cuts_on and heuristics_on add those that the cbc executable adds by default (`cbc file.mps -solve`):
+    // with Cbc trunk 6ea8f548 or later, those of the trunk executable, with its own code and default parameters;
+    // with any other Cbc, those of the Cbc 2.10.12 executable, written out above.
     // Each is ignored when its "off" counterpart is also set (main.cpp never sets both; a strategy given as a number can).
     const bool add_cuts = use_bb_option(strategy, BB_Strategy_Options::all_cuts_on)
       && !use_bb_option(strategy, BB_Strategy_Options::all_cuts_off);
@@ -220,7 +379,12 @@ void setStrategyForBBTestCbc(
           params.get(intParam::BB_STRATEGY));
     }
     if (add_cuts || add_heuristics) {
-#ifdef CBC_TRUNK_EXECUTABLE_SETUP
+      static bool reported = false;
+      if (!reported) {
+        printf("Cbc: bb_strategy all_cuts_on and heuristics_on use the %s.\n", CBC_EXECUTABLE_DEFAULTS_NAME);
+        reported = true;
+      }
+#ifdef CBC_TRUNK_6EA8F548PLUS
       OsiClpSolverInterface* const clp_solver = dynamic_cast<OsiClpSolverInterface*>(cbc_model->solver());
       if (!clp_solver) {
         warning_msg(warnstring,
@@ -239,10 +403,14 @@ void setStrategyForBBTestCbc(
         }
       }
 #else
-      warning_msg(warnstring,
-          "Cbc: all_cuts_on and heuristics_on add the cut generators and heuristics of the Cbc trunk cbc executable; "
-          "this build's Cbc is not trunk commit 6ea8f548 (2026-11-12) or later, so they are ignored.\n");
-#endif // CBC_TRUNK_EXECUTABLE_SETUP
+      if (add_cuts) {
+        // After the CglStored generator holding the VPCs, if any, as above
+        addCbc21012ExecutableCutGenerators(cbc_model);
+      }
+      if (add_heuristics) {
+        addCbc21012ExecutableHeuristics(cbc_model);
+      }
+#endif // CBC_TRUNK_6EA8F548PLUS
     }
 
     // Presolve
