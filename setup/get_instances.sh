@@ -118,6 +118,45 @@ mps_gzip_files() {
   ) || FAILED="${FAILED} ${INSTANCES}"
 }
 
+# move_up <dest> <src_dir> [find tests...]: move what find lists under <src_dir> into <dest>,
+# never replacing a file already in <dest> (that one is kept and the duplicate is reported).
+# Uses no mv -n (GNU coreutils warns that -n is non-portable).
+move_up() {
+  local dest="$1" src="$2" f t
+  shift 2
+  if [ -n "$DEBUG" ]; then
+    echo "find ${src} $* | move each into ${dest} unless ${dest} already has that name"
+    return 0
+  fi
+  [ -d "$src" ] || return 0
+  while IFS= read -r -d '' f; do
+    t="${dest}/$(basename "$f")"
+    if [ -e "$t" ] || [ -L "$t" ]; then
+      echo "  ${t} already exists; not replaced by ${f}"
+    else
+      mv -- "$f" "$t" || FAILED="${FAILED} ${INSTANCES}"
+    fi
+  done < <(find "$src" "$@" -print0)
+}
+
+# copy_alias <dir> <name>:<alias> ...: copy <dir>/<name>.mps.gz to <dir>/<alias>.mps.gz unless the
+# alias is already there (names the repository's lists and data/ip_obj.csv use)
+copy_alias() {
+  local dir="$1" p src dst
+  shift
+  for p in "$@"; do
+    src="${dir}/${p%%:*}.mps.gz"
+    dst="${dir}/${p##*:}.mps.gz"
+    if [ -e "$dst" ]; then
+      continue
+    elif [ -n "$DEBUG" ]; then
+      $DEBUG cp "$src" "$dst"
+    elif [ -f "$src" ]; then
+      cp -- "$src" "$dst" || FAILED="${FAILED} ${INSTANCES}"
+    fi
+  done
+}
+
 if [ "$SETS" == "all" ] || [ "$SETS" == "miplib2017" ]; then
   INSTANCES=miplib2017
   ARCHIVE="${DATA_DIR}/${INSTANCES}.zip"
@@ -130,17 +169,11 @@ if [ "$SETS" == "all" ] || [ "$SETS" == "miplib2017" ]; then
     if $DEBUG unzip -q -o "${ARCHIVE}" -d "${DATA_DIR}/${INSTANCES}"; then
       # Older archives nest the files under revised-submissions/*/instances/; current ones are flat
       if [ -d "${DATA_DIR}/${INSTANCES}/revised-submissions" ]; then
-        $DEBUG find "${DATA_DIR}/${INSTANCES}/revised-submissions" -name '*.mps.gz' -type f -exec mv -n {} "${DATA_DIR}/${INSTANCES}/" \;
+        move_up "${DATA_DIR}/${INSTANCES}" "${DATA_DIR}/${INSTANCES}/revised-submissions" -name '*.mps.gz' -type f
         $DEBUG rm -r "${DATA_DIR}/${INSTANCES}/revised-submissions"
       fi
       # data/ip_obj.csv also lists mas74 and mas76 as mas074 and mas076
-      for p in mas74:mas074 mas76:mas076; do
-        src="${DATA_DIR}/${INSTANCES}/${p%%:*}.mps.gz"
-        dst="${DATA_DIR}/${INSTANCES}/${p##*:}.mps.gz"
-        if [ -n "$DEBUG" ] || [ -f "$src" ]; then
-          [ -e "$dst" ] || $DEBUG cp "$src" "$dst"
-        fi
-      done
+      copy_alias "${DATA_DIR}/${INSTANCES}" mas74:mas074 mas76:mas076
     else
       echo "*** Unpacking ${ARCHIVE} failed."
       FAILED="${FAILED} ${INSTANCES}"
@@ -165,12 +198,12 @@ if [ "$SETS" == "all" ] || [ "$SETS" == "miplib2010" ]; then
     if $DEBUG unzip -q -o "${ARCHIVE}" '*.mps.gz' -d "${DATA_DIR}/${INSTANCES}"; then
       if [ ${TYPE} == "complete" ]; then
         if [ -n "$DEBUG" ] || [ -d "${DATA_DIR}/${INSTANCES}/${INSTANCES}" ]; then
-          $DEBUG find "${DATA_DIR}/${INSTANCES}/${INSTANCES}" -name '*.mps.gz' -type f -exec mv -n {} "${DATA_DIR}/${INSTANCES}/" \;
+          move_up "${DATA_DIR}/${INSTANCES}" "${DATA_DIR}/${INSTANCES}/${INSTANCES}" -name '*.mps.gz' -type f
           $DEBUG rm -r "${DATA_DIR}/${INSTANCES}/${INSTANCES}"
         fi
       else
         # Did not test below
-        $DEBUG find "${DATA_DIR}/${INSTANCES}" -mindepth 2 -path '*/instances/*' -name '*.mps.gz' -type f -exec mv -n {} "${DATA_DIR}/${INSTANCES}/" \;
+        move_up "${DATA_DIR}/${INSTANCES}" "${DATA_DIR}/${INSTANCES}" -mindepth 2 -path '*/instances/*' -name '*.mps.gz' -type f
         $DEBUG rm -r "${DATA_DIR}/${INSTANCES}"/miplib2010-*
       fi
     else
@@ -232,11 +265,13 @@ if [ "$SETS" == "all" ] || [ "$SETS" == "miplib2" ]; then
     # The archive unpacks into a miplib folder, moved up into miplib2
     if $DEBUG tar -xf "${ARCHIVE}" --directory "${DATA_DIR}/${INSTANCES}"; then
       if [ -n "$DEBUG" ] || [ -d "${DATA_DIR}/${INSTANCES}/miplib" ]; then
-        $DEBUG find "${DATA_DIR}/${INSTANCES}/miplib" -mindepth 1 -maxdepth 1 -exec mv -n {} "${DATA_DIR}/${INSTANCES}/" \;
+        move_up "${DATA_DIR}/${INSTANCES}" "${DATA_DIR}/${INSTANCES}/miplib" -mindepth 1 -maxdepth 1
         $DEBUG rm -r "${DATA_DIR}/${INSTANCES}/miplib"
       fi
       $DEBUG rm -f "${DATA_DIR}/${INSTANCES}/miplib.cat" "${DATA_DIR}/${INSTANCES}/mps_format" "${DATA_DIR}/${INSTANCES}/references"
       mps_gzip_files "${DATA_DIR}/${INSTANCES}"
+      # the repository's lists and data/ip_obj.csv name MIPLIB 2's stein9 stein09
+      copy_alias "${DATA_DIR}/${INSTANCES}" stein9:stein09
       #cp ${DATA_DIR}/miplib2/stein27_nocard.mps.gz ${DATA_DIR}/miplib3/
       #cp ${DATA_DIR}/miplib2/stein45_nocard.mps.gz ${DATA_DIR}/miplib3/
     else
