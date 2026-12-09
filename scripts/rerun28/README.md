@@ -238,21 +238,24 @@ primary setup by the search.
   output is labeled secondary, and its "confirmed" column only means Holm p < 0.05.
 - The stored optimum matters less than it seems. With the optimal start, Gurobi stops on its own once the
   relative gap is at most 1e-4 (the default `MIPGap`, which the code does not change), and that comes before
-  `BestBdStop` unless the stored value is below the true optimum by more than about 1e-4 (relative). Then
-  runs would stop before optimality is proven. A stored value that is rounded by less than that, or rounded
-  up, changes nothing. For a maximization model, `BestBdStop` as the code sets it never fires.
+  `BestBdStop` unless the stored value is better than the true optimum (lower, for a minimization model) by
+  more than about 1e-4 (relative). Then runs would stop before optimality is proven. A stored value off by
+  less than that, or worse than the optimum (then `BestBdStop` never fires), changes nothing.
 - Checks before it runs: `prepare_rerun.sh -S solgiven` fails, and writes no job list, if a pair's `.mst`
   file or saved cut file is missing; each job checks both files again when it starts and fails with the
   reason in its `log.out`. It also runs `check_solgiven.py`, which computes the objective value of each start
-  on the presolved model (from the `.mps` file) and compares it with the stored optimum. It flags a pair with
-  no usable stored value, a value marked `*` (best found, not proven; #112), a start worse than the stored
-  value by more than 1e-4 (start not optimal, or stored value too good, which would stop runs early), a
-  start better than the stored value by more than 1e-6 (stored value is not the optimum), and a start that
-  is partial or names variables the model does not have. It notes values that look rounded (the rules of
-  `scripts/ip_obj/build_list.py`, or the #112 list) but agree with the start: those change nothing. Note
-  that `scripts/ip_obj/merge_optima.py` updates the original rows of `data/ip_obj.csv`, not the
-  `_presolved` rows this setup reads; the check notes when the two differ. If it flags a pair, fix the row
-  (or the solution file), or pass `-F` to write the job list anyway.
+  on the presolved model (from the `.mps` file) and compares it with the stored optimum. Its flags stop
+  `prepare_rerun.sh`: no usable stored value, a value marked `*` (best found, not proven; #112), a start
+  worse than the stored value by more than 1e-4 (start not optimal, or stored value too good, which would
+  stop runs early), a start naming variables the model does not have, and a stored value that looks rounded
+  (the rules of `scripts/ip_obj/build_list.py`, or the #112 list) when the start's value cannot be computed.
+  Its warnings are printed but do not stop it, because they cannot change the runs: a value that looks
+  rounded but agrees with the start, a start better than the stored value (the stored value is not the
+  optimum, but `BestBdStop` then never fires), and a start whose value cannot be computed because it leaves
+  out variables with objective coefficients (a `.mst` file may hold only the integer variables). Note that
+  `scripts/ip_obj/merge_optima.py` updates the original rows of `data/ip_obj.csv`, not the `_presolved` rows
+  this setup reads; the check notes when the two differ. If it flags a pair, fix the row (or the solution
+  file), or pass `-F` to write the job list anyway (it overrides every flag, so read them first).
 - Checks after: `analyze_rerun.py --setup solgiven` notes, per pair and arm, runs that stopped with a gap
   above 1e-4 (the stored optimum is too good), runs that found a better solution after 1 s and 1% of the
   run (the start was not used or was not optimal), and finished runs whose objective value differs from
@@ -374,7 +377,7 @@ nohup $VPC_DIR/scripts/rerun28/run_rerun.sh -c 0,2,4,6,8,10 job_list_rerun28.txt
 ```
 Each job writes `vpc-rerun28.csv` and `log.out` under `<results_dir>/<date>/rerun28/NN_<instance>_d<d>/`
 (default `<results_dir>` is `$VPC_DIR/results`). GNU parallel keeps a job log in
-`job_list_rerun28.txt.joblog`; each job also saves its cuts there as `vpc-rerun28.cuts.gz`. If the machine stops partway, rerun the same command with `-r`: it skips the
+`job_list_rerun28.txt.joblog`; each job also saves its cuts as `vpc-rerun28.cuts.gz` in its own folder. If the machine stops partway, rerun the same command with `-r`: it skips the
 jobs that finished successfully and reruns the others from the start. A rerun job first renames its old
 `vpc-rerun28.csv` (which holds a partial row, since the code writes the row's parameters when it starts and
 the results when it ends) to `vpc-rerun28.csv.prev.<time>`, and the analysis reads only `vpc-rerun28.csv`. `prepare_rerun.sh` uses the date it was run
@@ -401,6 +404,6 @@ python3 $VPC_DIR/scripts/rerun28/analyze_rerun.py <results_dir>/<date2>/rerun28-
 python3 $VPC_DIR/scripts/rerun28/compare_setups.py rerun28_results.csv rerun28-solgiven_results.csv   # writes rerun28_compare.csv
 ```
 Results go to `<results_dir>/<date2>/rerun28-solgiven/NN_<instance>_d<d>/`. `prepare_rerun.sh` prints the
-`check_solgiven.py` table first; it writes the job list only if no pair is flagged (or with `-F`, flags
-only; a missing file always stops it). To run the check alone:
+`check_solgiven.py` table first; it writes the job list only if no pair is flagged (warnings are fine; `-F`
+overrides flags; a missing file always stops it). To run the check alone:
 `python3 $VPC_DIR/scripts/rerun28/check_solgiven.py --instance-dir ~/instances --solution-dir ~/solutions`.

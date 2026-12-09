@@ -133,14 +133,14 @@ def run_checks(r, setup, ok, lim):
       continue
     obj = obj[:len(fin)]
     if np.isfinite(ip):
-      off = fin & np.isfinite(obj) & (np.abs(obj - ip) > GAP_TOL * np.maximum(1., np.abs(ip)))
+      off = fin & np.isfinite(obj) & (np.abs(obj - ip) > GAP_TOL * max(abs(ip), 1e-10))
       if off.any():
         notes += f'{name}: {int(off.sum())} finished runs end at an objective value other than IP OBJ; '
     if setup != 'solgiven':
       continue
     if bnd is not None and len(bnd) >= len(fin):
       bnd = bnd[:len(fin)]
-      gap = np.abs(obj - bnd) / np.maximum(1., np.abs(obj))
+      gap = np.abs(obj - bnd) / np.maximum(np.abs(obj), 1e-10)  # Gurobi's relative gap
       early = fin & np.isfinite(obj) & np.isfinite(bnd) & (gap > GAP_TOL)
       counts[f'{name}_early_stops'] = int(early.sum())
       if early.any():
@@ -246,7 +246,12 @@ def main():
       rec['notes'] += f"Gurobi {rec['gurobi_version']} (expected {GUROBI_MAJOR}.x); "
     rec['vpc_version'] = r.get('vpc_version', '')
 
-    num_vpc = float(r.get('NUM VPC', 0) or 0)
+    num_vpc = pd.to_numeric(r.get('NUM VPC', 0), errors='coerce')
+    if not np.isfinite(num_vpc):
+      # partial row: the job wrote its parameters but was cut off before writing its results
+      rec.update(p=1.0, n=0, status='incomplete row')
+      rows.append(rec)
+      continue
     gen = float(r.get('VPC_GEN_TIME', np.nan))
     if args.setup == 'solgiven':
       gen = np.nan  # VPC_GEN_TIME here is only the time to load the primary job's cuts
@@ -257,8 +262,10 @@ def main():
         else:
           pr_row = psub.iloc[-1]
           gen = float(pr_row.get('VPC_GEN_TIME', np.nan))
-          p_num = float(pr_row.get('NUM VPC', 0) or 0)
-          if p_num != num_vpc:
+          p_num = pd.to_numeric(pr_row.get('NUM VPC', 0), errors='coerce')
+          if not np.isfinite(p_num):
+            rec['notes'] += 'primary row incomplete (no NUM VPC); '
+          elif p_num != num_vpc:
             rec['notes'] += f'NUM VPC {int(num_vpc)} here, {int(p_num)} in the primary run (not the same cuts); '
     rec.update(num_vpc=int(num_vpc), screen_num_vpc=pr.screen_num_vpc, gen_time=gen, screen_gen_time=pr.screen_gen_time)
     a = parse_times(r.get('ALL REF TIME'))

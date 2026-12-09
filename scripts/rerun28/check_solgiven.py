@@ -2,7 +2,7 @@
 """
 Check, before the solgiven setup runs, the two things it gives Gurobi for each pair: the stored optimum
 (data/ip_obj.csv, row <instance>_presolved) and the MIP start (<instance>_presolved_gurobi.mst.gz).
-Standard library only. prepare_rerun.sh -S solgiven runs it and stops if it flags anything.
+Standard library only. prepare_rerun.sh -S solgiven runs it and stops on errors and flags (not on warnings).
 
 Usage:
   python3 check_solgiven.py [--pairs pairs.csv] [--ip-obj data/ip_obj.csv]
@@ -11,27 +11,27 @@ Usage:
 What strategy 8728 does with them (src/test/GurobiHelper.cpp, use_best_bound): Gurobi reads the .mst file
 as a MIP start, and BestBdStop is set to (stored optimum - 1e-7), so a run stops once its dual bound
 reaches the stored value. With an optimal start, Gurobi also stops on its own once the relative gap is
-at most MIPGap = 1e-4. So, for a minimization model:
-  - a stored value below the optimum by more than about 1e-4 (relative) stops runs before optimality is
-    proven, at a bound the stored value allows;
-  - a stored value below the optimum by less than that, or above it, changes nothing: the gap stop comes
-    first, or BestBdStop never fires;
+at most MIPGap = 1e-4 (relative to |objective value|). So, in the model's sense (minimize or maximize):
+  - a stored value better than the optimum by more than about 1e-4 (relative) stops runs before optimality
+    is proven, at a bound the stored value allows;
+  - a stored value better than the optimum by less than that, or worse than it, changes nothing: the gap
+    stop comes first, or BestBdStop never fires;
   - a start that is not optimal brings the primal side back into the runs.
 The check computes the objective value of the MIP start on the presolved model (objective row of the MPS
-file, with its constant) and compares it with the stored value:
-  FLAG  start_worse:  the start's value is worse than the stored value by more than 1e-4 (relative).
-        Either the start is not optimal, or the stored value is too good (e.g., rounded down) and runs
-        would stop early. Find out which before running.
-  FLAG  start_better: the start's value is better than the stored value by more than 1e-6 (relative).
-        The stored value is not the optimum. BestBdStop then never fires (harmless for the stop), but
-        the stored value is wrong; fix it, or accept that only the gap stop applies.
-  FLAG  no_ip_obj, starred (best found, not proven), partial or unreadable start, missing objective
-        coefficients for variables the start leaves out.
-  note  rounded: the stored value looks rounded (the rules of scripts/ip_obj/build_list.py, or the pair is
-        on the #112 list and its value is unchanged) but agrees with the start within 1e-4, so it does not
-        change the runs.
-  ERROR missing instance or solution file.
-Exit status: 0 nothing flagged, 3 flags only (prepare_rerun.sh -F writes the job list anyway), 1 errors.
+file, with its constant) and compares it with the stored value.
+  ERROR missing instance or solution file.                                    (always stops prepare_rerun.sh)
+  FLAG  start_worse: the start's value is worse than the stored value by more than 1e-4 (relative): the
+        start is not optimal, or the stored value is too good and runs would stop early. Find out which.
+        no_ip_obj, starred (best found, not proven; #112), unreadable start, start naming variables the
+        model does not have, or a stored value that looks rounded when the start's value cannot be
+        computed (unverified).                         (stops prepare_rerun.sh unless -F is given)
+  WARN  start_better: the start's value is better than the stored value by more than 1e-6 (relative): the
+        stored value is not the optimum, but BestBdStop then never fires, so the runs are not affected.
+        rounded: the value looks rounded (the rules of scripts/ip_obj/build_list.py, or the #112 list) but
+        agrees with the start. unverified: the start leaves out variables with objective coefficients (a
+        .mst file may hold only the integer variables), so its value cannot be computed; the stored value
+        does not look rounded.                         (printed; does not stop prepare_rerun.sh)
+Exit status: 0 nothing flagged (warnings allowed), 3 flags but no errors, 1 errors.
 """
 import argparse
 import bz2
@@ -156,7 +156,7 @@ def check_pair(pr, ip_rows, rounded, inst_dir, sol_dir):
   orig = pr['instance']
   parts = pr['path'].split('/')
   rel = '/'.join(parts[1:])                     # as prepare_rerun.sh: drop the presolved_gurobi/ part
-  rec = dict(instance=orig, d=pr['disj_terms'], ip_obj_row=name, flags=[], notes=[], errors=[])
+  rec = dict(instance=orig, d=pr['disj_terms'], ip_obj_row=name, flags=[], warnings=[], notes=[], errors=[])
   text = ip_rows.get(name)
   rec['stored'] = text if text is not None else ''
   stored = num(text) if text is not None else None
@@ -193,35 +193,42 @@ def check_pair(pr, ip_rows, rounded, inst_dir, sol_dir):
     rec['flags'].append('unreadable: %s' % e)
     rec['status'] = 'flag'
     return rec
-  if sense < 0:
-    rec['notes'].append('maximization model: BestBdStop as set by the code never fires; only the gap stop applies')
   unknown = [v for v in start if v not in cols]
   missing = [c for c in cols if c not in start]
   if unknown:
     rec['flags'].append('start names %d variables that are not in the model (first: %s): wrong .mst file?'
         % (len(unknown), unknown[0]))
   missing_obj = [c for c in missing if coef.get(c, 0.) != 0.]
-  if missing:
-    rec['notes'].append('start gives %d of %d variables; Gurobi completes the rest' % (len(cols) - len(missing), len(cols)))
   if missing_obj:
-    rec['flags'].append('partial start: %d left-out variables have objective coefficients; cannot compute its value'
-        % len(missing_obj))
-  else:
+    # Gurobi may write only some variables (e.g., the integer ones) to a .mst file; the value of such a start
+    # cannot be computed without solving for the rest, so the stored value cannot be checked against it
+    msg = ('start gives %d of %d variables, and %d left-out variables have objective coefficients: '
+        'its value cannot be computed' % (len(cols) - len(missing), len(cols), len(missing_obj)))
+    if rec.get('rounded'):
+      rec['flags'].append('unverified: stored value looks rounded (%s) and %s; check it another way'
+          % (rec['rounded'], msg))
+    else:
+      rec['warnings'].append('unverified: ' + msg)
+  elif stored is not None:
     val = const + math.fsum(c * start.get(col, 0.) for col, c in coef.items())
     rec['start_obj'] = val
-    if stored is not None:
-      scale = max(1., abs(stored))
-      diff = sense * (val - stored)  # > 0: start worse than the stored value
-      rec['rel_diff'] = diff / scale
-      if diff > GAP_TOL * scale:
-        rec['flags'].append('start_worse: start value %.17g is worse than stored %s by %.3g (relative); '
-            'start not optimal, or stored value too good (runs would stop early)' % (val, text, diff / scale))
-      elif -diff > AGREE_TOL * scale:
-        rec['flags'].append('start_better: start value %.17g is better than stored %s by %.3g (relative); '
-            'stored value is not the optimum' % (val, text, -diff / scale))
-      elif rec.get('rounded'):
-        rec['notes'].append('rounded (%s), but agrees with the start within 1e-4: no effect on the runs' % rec['rounded'])
-  rec['status'] = 'flag' if rec['flags'] else 'ok'
+    # Gurobi's relative gap divides by |objective value| (MIPGapAbs 1e-10 covers values near 0)
+    scale = max(abs(stored), 1e-10)
+    diff = sense * (val - stored)  # > 0: the stored value is better than the start's (in the model's sense)
+    rec['rel_diff'] = diff / scale
+    if diff > GAP_TOL * scale:
+      rec['flags'].append('start_worse: start value %.17g is worse than stored %s by %.3g (relative); start not '
+          'optimal, or stored value too good, which would stop runs before optimality is proven' % (val, text, diff / scale))
+    elif -diff > AGREE_TOL * scale:
+      rec['warnings'].append('start_better: start value %.17g is better than stored %s by %.3g (relative); the stored '
+          'value is not the optimum, but it is worse than it, so BestBdStop never fires and only the gap stop '
+          'applies (no effect on the runs)' % (val, text, -diff / scale))
+    elif rec.get('rounded'):
+      rec['warnings'].append('rounded (%s), but agrees with the start (within 1e-4 one way, 1e-6 the other): no effect on the runs'
+          % rec['rounded'])
+  if (unknown or missing) and not missing_obj:
+    rec['notes'].append('start gives %d of %d variables' % (len(cols) - len(missing), len(cols)))
+  rec['status'] = 'flag' if rec['flags'] else ('warn' if rec['warnings'] else 'ok')
   return rec
 
 
@@ -245,18 +252,18 @@ def main():
   for r in recs:
     so = '%.12g' % r['start_obj'] if 'start_obj' in r else '-'
     print('%-5s %-18s d%-3s stored %-16s start %-18s %s' % (r['status'].upper(), r['instance'], r['d'],
-        r['stored'] or '-', so, '; '.join(r['errors'] + r['flags'] + r['notes'])))
-  n_err = sum(r['status'] == 'error' for r in recs)
-  n_flag = sum(r['status'] == 'flag' for r in recs)
-  print('%d pairs: %d ok, %d flagged, %d with errors.' % (len(recs), len(recs) - n_err - n_flag, n_flag, n_err))
+        r['stored'] or '-', so, '; '.join(r['errors'] + r['flags'] + r['warnings'] + r['notes'])))
+  n = {k: sum(r['status'] == k for r in recs) for k in ('ok', 'warn', 'flag', 'error')}
+  print('%d pairs: %d ok, %d with warnings only (no effect on the runs), %d flagged, %d with errors.'
+      % (len(recs), n['ok'], n['warn'], n['flag'], n['error']))
   if args.out:
     keys = ['instance', 'd', 'status', 'ip_obj_row', 'stored', 'start_obj', 'rel_diff', 'rounded', 'mst']
     with open(args.out, 'w', newline='') as f:
       w = csv.writer(f)
-      w.writerow(keys + ['errors', 'flags', 'notes'])
+      w.writerow(keys + ['errors', 'flags', 'warnings', 'notes'])
       for r in recs:
-        w.writerow([r.get(k, '') for k in keys] + ['; '.join(r[k]) for k in ('errors', 'flags', 'notes')])
-  sys.exit(1 if n_err else (3 if n_flag else 0))
+        w.writerow([r.get(k, '') for k in keys] + ['; '.join(r[k]) for k in ('errors', 'flags', 'warnings', 'notes')])
+  sys.exit(1 if n['error'] else (3 if n['flag'] else 0))
 
 
 if __name__ == '__main__':
