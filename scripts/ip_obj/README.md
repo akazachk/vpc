@@ -253,7 +253,10 @@ name is in the file (never a `_presolved` row). **Its values are never written i
 `data/ip_obj.csv`**: they are printed decimals with their own rounding (drayage-25-23: .solu
 101282.647018, a Gurobi proof 101282.6470184326; neos-3761878-oglio: 422769.02254 vs 422769.0225447;
 h80x6320d: 6382.099048245999 vs 6382.09904999), so written as is, a .solu value could put the cutoff
-below the true optimum. The file is used in two ways only.
+below the true optimum. The file is used in two ways only. One row is a deliberate exception, set
+by hand (issue #112): control20-5-10-5 was stored as Excel's 4.06206E+14 and now holds the .solu
+value 406205618311810, a numerics instance where no solve was run (at this magnitude the 1e-7
+tolerance is below the spacing of doubles, 0.0625).
 
 **Recording each line's case (`build_list.py`).** No line is dropped because of the .solu file. A
 .solu value can sit on either side of the true optimum by more than its own printed rounding, so it
@@ -265,8 +268,8 @@ models) is below Gurobi's optimum, so only a solve can fix it. The list records 
 
 | case | when | lines | on the list? |
 | --- | --- | --- | --- |
-| `solu_opt` | `=opt=` with more digits than the stored value, agreeing with it within rounding (rule 4 above) | 167 | kept |
-| `solu_same` | `=opt=` equal to the stored value, no extra digits | 81 | kept |
+| `solu_opt` | `=opt=` with more digits than the stored value, agreeing with it within rounding (rule 4 above) | 166 | kept |
+| `solu_same` | `=opt=` equal to the stored value, no extra digits | 82 | kept |
 | `solu_mismatch` | `=opt=` that disagrees beyond rounding | 3 | kept |
 | `solu_best` | `=best=` (also `=inf=`, `=unbd=`, `=unkn=`) | 26 | kept |
 | (none) | no entry: the older sets, and 2 miplib2017 rows | 79 | kept |
@@ -339,8 +342,8 @@ if (counts are of the 356 lines on the list):
 | --- | --- | --- |
 | `dec<=4` | non-integer with 1-4 decimals (the criterion in issue #112) | 221 |
 | `dec5-6` | non-integer with 5 or 6 decimals and fewer than 13 significant digits: rounding at the last digit can be off by 5e-6 or 5e-7, more than the 1e-7 tolerance. Many fill exactly 11 characters, the width of Excel's "General" format (the file is an Excel export: BOM, CRLF), e.g. a1c1s1's 11503.44413. With 13 or more digits (e.g., 13796452423.08137) the value is full precision | 99 |
-| `enotation` | E notation (e.g., bmocbd's -3.2041E+13), i.e., Excel cut it to 5-6 significant digits | 9 |
-| `wide_int` | integer with 10 or more digits, which in 11 characters cannot show a fraction (neos-1225589 stores 1231065192; Gurobi 10 found 1231065191.85) | 19 |
+| `enotation` | E notation (e.g., bmocbd's -3.2041E+13), i.e., Excel cut it to 5-6 significant digits | 8 |
+| `wide_int` | integer with 10 or more digits, which in 11 characters cannot show a fraction (neos-1225589 stores 1231065192; Gurobi 10 found 1231065191.85) | 20 |
 | `near_int` | non-integer within 1e-4 of an integer, at most 11 digits: a solver's tolerance-level output (noswot stores -41.00000885; the optimum is -41, so the stored value is below the optimum) | 14 |
 
 (A line can have two reasons.) Values with 7 or more decimals are otherwise kept: their rounding error
