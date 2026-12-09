@@ -188,12 +188,15 @@ write it) when:
    the objective by more than 1e-7, and a tightening under 1e-7 leaves almost no slack below a
    round stored value, which is then more likely the exact optimum;
 7. solves of the same instance disagree. Current-format rows supersede first-version rows, rows that
-   pass rules 1-3 supersede the rest, and among those the solves with tight tolerances decide: they are
-   flagged if they differ by more than min(1e-7, 1e-9 · max(1, |v|)) (never below float noise), and the
-   weakest cutoff among them is the value written (with no tight solve, the weakest valid one). Any
-   other solve that proves a weaker value than that is flagged too (loose, first-version, or with no
-   `max_vio`, unless the wrong variant or a violation above 1e-9 rules it out): loose tolerances can
-   make a value too strong, never too weak, so it points to an error in the value written;
+   pass rules 1-3 supersede the rest, and among those the solves with tight tolerances decide: they
+   are flagged if they differ by more than min(1e-7, 1e-9 · max(1, |v|)) (never below float noise),
+   and the weakest cutoff among them is the value written (with no tight solve, the weakest valid
+   one). Any other solve (loose, first-version, or with no `max_vio`, unless the wrong variant or a
+   violation above 1e-9 rules it out) is flagged too if it proves a weaker value than that, or a
+   value that the cutoff of the value that stays (stored or written, ± 1e-7 in double) would
+   exclude; above about 1e8 in magnitude, float noise alone can exceed that 1e-7. Loose tolerances
+   can make a value too strong, never too weak, so such a proof points to an error in the value that
+   stays;
 8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section).
 
 The objective sense comes from the backend (gurobipy's ModelSense); for `gurobi_cl` rows it is read
