@@ -2191,13 +2191,13 @@ int processArgs(int argc, char** argv) {
                 helpstring += "--use_unit_vectors=0/1\n\tUse unit vectors in nonbasic space.\n";
                 helpstring += "\n# Branch-and-bound options #\n";
                 helpstring += "-b 0+ --bb_runs=0+\n\tNumber of branch-and-bound repeats.\n";
-                helpstring += "-B strategy --bb_strategy=strategy\n\tBranch-and-bound strategy (see VPCParameters.hpp; default = 536, corresponding to gurobi: 8 + user_cuts: 16 + presolve_off: 512; another common setting is 10776, which in addition enables heuristics_off: 2048, use_best_bound: 8192). Can be set individually. In Cbc (trunk 21cb7079 or later; ignored otherwise), all_cuts_on: 64 adds the cut generators and cut-pass settings of the Cbc trunk cbc executable's default run, after the VPCs, and heuristics_on: 4096 adds its default heuristics; when a number also has all_cuts_off: 32 or heuristics_off: 2048, the off bit wins.\n";
+                helpstring += "-B strategy --bb_strategy=strategy\n\tBranch-and-bound strategy (see VPCParameters.hpp; default = 536, corresponding to gurobi: 8 + user_cuts: 16 + presolve_off: 512; another common setting is 10776, which in addition enables heuristics_off: 2048, use_best_bound: 8192). Can be set individually. In Cbc (trunk 6ea8f548 or later; ignored otherwise), all_cuts_on: 64 adds the cut generators and cut-pass settings of the Cbc trunk cbc executable's default run, after the VPCs, and heuristics_on: 4096 adds its default heuristics; when a number also has all_cuts_off: 32 or heuristics_off: 2048, the off bit wins.\n";
                 helpstring += "--cbc=0/1\n";
                 helpstring += "--cplex=0/1\n";
                 helpstring += "--gurobi=0/1\n";
                 helpstring += "--use_best_bound=0/1\n\tGive the b&b solver the best known IP objective value (from -i/--ip_obj or -o/--optfile) as a bound. The value is in the minimization sense: for a maximization problem, give the negated optimum.\n";
                 helpstring += "--user_cuts=0/1\n";
-                helpstring += "--bb_all_cuts=0/1\n\t1: sets bit all_cuts_on (64) of bb_strategy and clears all_cuts_off (32); 0: the reverse. Cbc (trunk 21cb7079 or later) with all_cuts_on: the cut generators and cut-pass settings of the Cbc trunk cbc executable's default run, after the VPCs. If a bb_strategy number has both bits, all_cuts_off is used.\n";
+                helpstring += "--bb_all_cuts=0/1\n\t1: sets bit all_cuts_on (64) of bb_strategy and clears all_cuts_off (32); 0: the reverse. Cbc (trunk 6ea8f548 or later) with all_cuts_on: the cut generators and cut-pass settings of the Cbc trunk cbc executable's default run, after the VPCs. If a bb_strategy number has both bits, all_cuts_off is used.\n";
                 helpstring += "--bb_gmics=0/1\n";
                 helpstring += "--bb_heuristics=0/1\n";
                 helpstring += "--bb_presolve=0/1\n";

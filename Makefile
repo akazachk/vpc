@@ -311,10 +311,13 @@ ifeq ($(USE_COIN),1)
 	endif
 	APPLINCLS += -isystem $(CBCinc)
 	# all_cuts_on and heuristics_on in Cbc (src/test/CbcHelper.cpp) call the cbc executable's own setup code,
-	# which Cbc trunk exports from commit 21cb7079 (2026-10-11) on; with an older Cbc, they are ignored with a warning
+	# all of which Cbc trunk exports from commit 6ea8f548 (2026-11-12) on (the newest piece is the parameter STOPCUTSDEPTH);
+	# with an older Cbc, they are ignored with a warning
 	ifeq ($(COIN_VERSION),trunk)
-		ifneq ($(shell grep -s -l resolveRootCutSettings $(CBCinc)/CbcSolverCutSetup.hpp),)
+		ifeq ($(shell grep -qs STOPCUTSDEPTH $(CBCinc)/CbcParam.hpp && grep -qs resolveRootCutSettings $(CBCinc)/CbcSolverCutSetup.hpp && echo yes),yes)
 			DEFS += -DCBC_TRUNK_EXECUTABLE_SETUP
+		else ifneq ($(wildcard $(CBCinc)),)
+$(warning Cbc in $(CBCinc) is older than trunk commit 6ea8f548 (no STOPCUTSDEPTH in CbcParam.hpp or no resolveRootCutSettings in CbcSolverCutSetup.hpp): bb_strategy bits all_cuts_on and heuristics_on will be ignored in Cbc)
 		endif
 	endif
 	APPLLIB += -L$(CBClib)

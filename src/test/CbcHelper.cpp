@@ -31,8 +31,9 @@ using namespace VPCParametersNamespace;
 #ifdef CBC_TRUNK_EXECUTABLE_SETUP
 // The cbc executable's default cut generators and heuristics (all_cuts_on, heuristics_on).
 // The Makefile defines CBC_TRUNK_EXECUTABLE_SETUP for a Cbc trunk that exports the executable's setup code used here
-// (resolveRootCutSettings, CbcSolver::configureCutGenerators and configureHeuristics, adaptive cut skip settings):
-// Cbc trunk commit 21cb7079 (2026-10-11) or later.
+// (resolveRootCutSettings, CbcSolver::configureCutGenerators and configureHeuristics, adaptive cut skip settings,
+// stopCutsDepth, the newest of them):
+// Cbc trunk commit 6ea8f548 (2026-11-12) or later.
 #include <algorithm> // std::max, std::min
 #include <csignal>
 #include <string>
@@ -240,7 +241,7 @@ void setStrategyForBBTestCbc(
 #else
       warning_msg(warnstring,
           "Cbc: all_cuts_on and heuristics_on add the cut generators and heuristics of the Cbc trunk cbc executable; "
-          "this build's Cbc is not trunk commit 21cb7079 (2026-10-11) or later, so they are ignored.\n");
+          "this build's Cbc is not trunk commit 6ea8f548 (2026-11-12) or later, so they are ignored.\n");
 #endif // CBC_TRUNK_EXECUTABLE_SETUP
     }
 
