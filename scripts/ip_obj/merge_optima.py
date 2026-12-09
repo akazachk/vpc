@@ -177,7 +177,7 @@ def near_round_tightening(new, stored, stored_num, sense, noise_exempt=True):
         return False  # float noise; the stored value is kept
     try:
         unit = 10.0 ** Decimal(stored.rstrip('*').strip()).as_tuple().exponent
-    except (InvalidOperation, TypeError):
+    except (InvalidOperation, TypeError, OverflowError):
         return False
     return gap < NEAR_ROUND * unit
 

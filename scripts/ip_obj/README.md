@@ -174,9 +174,10 @@ A row is proven if its status is OPTIMAL, |objective − bound| ≤ 1e-9 · max(
 was not read from a gurobi_cl log (an instance proven only by such a log is never written, but it is
 flagged, solve again, when the stored value's cutoff may exclude the log's value, whatever its 13th
 digit; from 1e6 in magnitude up, 13 digits cannot certify a 1e-7 cutoff, so most such instances
-are flagged there). Rules 5 and 6 judge only a value that would be written: a tightening within two
-units in the last place or 1e-12 (relative) of the stored value is not written, and the stored value
-stays (already exact), unless the stored cutoff excludes a proof. The merge then **flags** it (prints it with the reason and does not
+are flagged there). A tightening within two units in the last place or 1e-12 (relative) of the
+stored value is not written, and the stored value stays (already exact), unless the stored cutoff
+excludes a proof; rule 6 then judges it only when it would be written (rule 5 still flags a loose
+solve, solve again, if another flag is raised). The merge then **flags** it (prints it with the reason and does not
 write it) when:
 1. it comes from the first version of `solve_optima.py` (no violations or tolerances recorded);
 2. the solved file is not an original model (by its name or folders);
