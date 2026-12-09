@@ -17,10 +17,17 @@
 DEBUG=
 
 # The vpc repo: VPC_DIR if set, otherwise the folder above this script (setup/..)
+# (following symlinks to the script, so a link elsewhere still finds the repo)
 if [ -z "$VPC_DIR" ]; then
-  VPC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+  src="${BASH_SOURCE[0]}"
+  while [ -L "$src" ]; do
+    d="$(CDPATH= cd -P "$(dirname "$src")" >/dev/null && pwd)"
+    src="$(readlink "$src")"
+    case "$src" in /*) ;; *) src="$d/$src" ;; esac
+  done
+  VPC_DIR="$(CDPATH= cd -P "$(dirname "$src")/.." >/dev/null && pwd)"
 fi
-case "$VPC_DIR" in /*) ;; *) VPC_DIR="$(cd "$VPC_DIR" 2>/dev/null && pwd -P)" ;; esac
+case "$VPC_DIR" in /*) ;; *) VPC_DIR="$(CDPATH= cd -P "$VPC_DIR" 2>/dev/null >/dev/null && pwd)" ;; esac
 if [ -z "$VPC_DIR" ] || [ ! -d "$VPC_DIR" ]; then
   echo "*** VPC_DIR (the root vpc dir) is not a folder. Exiting."
   exit 1
@@ -33,7 +40,9 @@ else
 fi
 # Make DATA_DIR absolute, so nothing below depends on the folder the script is run from
 case "$DATA_DIR" in /*) ;; *) DATA_DIR="${PWD}/${DATA_DIR}" ;; esac
-DATA_DIR="${DATA_DIR%/}"
+while :; do
+  case "$DATA_DIR" in */) DATA_DIR="${DATA_DIR%/}" ;; */.) DATA_DIR="${DATA_DIR%/.}" ;; *) break ;; esac
+done
 if [ -z "$DATA_DIR" ]; then
   echo "*** data_dir cannot be /. Exiting."
   exit 1
@@ -88,12 +97,11 @@ download() {
   fi
 }
 
-# mps_gzip_files <dir> [keep...]: inside <dir>, add .mps to each regular file and gzip it.
+# mps_gzip_files <dir>: inside <dir>, add .mps to each regular file and gzip it.
 # Runs in a subshell, so a failed cd stops here and the caller's folder is never touched.
-# Files already ending in .gz or .bz2, and the names given after <dir>, are left alone.
+# Files already ending in .gz or .bz2 are left alone.
 mps_gzip_files() {
   local dir="$1"
-  shift
   if [ -n "$DEBUG" ]; then
     echo "(cd ${dir} && for each regular file f: mv f f.mps; gzip f.mps)"
     return 0
@@ -103,7 +111,6 @@ mps_gzip_files() {
     for f in *; do
       [ -f "$f" ] || continue
       case "$f" in *.gz|*.bz2) continue ;; esac
-      for k in "$@"; do [ "$f" == "$k" ] && continue 2; done
       case "$f" in *.mps) g="$f" ;; *) g="$f.mps" ;; esac
       [ "$f" == "$g" ] || mv -f -- "$f" "$g" || exit 1
       gzip -f -- "$g" || exit 1
@@ -131,7 +138,7 @@ if [ "$SETS" == "all" ] || [ "$SETS" == "miplib2017" ]; then
         src="${DATA_DIR}/${INSTANCES}/${p%%:*}.mps.gz"
         dst="${DATA_DIR}/${INSTANCES}/${p##*:}.mps.gz"
         if [ -n "$DEBUG" ] || [ -f "$src" ]; then
-          $DEBUG cp -n "$src" "$dst"
+          [ -e "$dst" ] || $DEBUG cp "$src" "$dst"
         fi
       done
     else
@@ -196,9 +203,14 @@ if [ "$SETS" == "all" ] || [ "$SETS" == "miplib3" ]; then
   echo "Processing ${INSTANCES}"
   download 'https://miplib2010.zib.de/miplib3/miplib3.tar.gz' "${ARCHIVE}"
   if have_archive "${ARCHIVE}"; then
+    $DEBUG mkdir -p "${DATA_DIR}/${INSTANCES}"
     echo "Unpacking ${INSTANCES}"
-    # The archive unpacks into a miplib3 folder
-    if $DEBUG tar -xf "${ARCHIVE}" --directory "${DATA_DIR}"; then
+    # The archive unpacks into a miplib3 folder, moved up into <data_dir>/miplib3
+    if $DEBUG tar -xf "${ARCHIVE}" --directory "${DATA_DIR}/${INSTANCES}"; then
+      if [ -n "$DEBUG" ] || [ -d "${DATA_DIR}/${INSTANCES}/${INSTANCES}" ]; then
+        $DEBUG find "${DATA_DIR}/${INSTANCES}/${INSTANCES}" -mindepth 1 -maxdepth 1 -exec mv -f {} "${DATA_DIR}/${INSTANCES}/" \;
+        $DEBUG rm -r "${DATA_DIR}/${INSTANCES}/${INSTANCES}"
+      fi
       $DEBUG rm -f "${DATA_DIR}/${INSTANCES}/miplib.cat" "${DATA_DIR}/${INSTANCES}/mps_format" "${DATA_DIR}/${INSTANCES}/references"
       mps_gzip_files "${DATA_DIR}/${INSTANCES}"
     else
@@ -244,8 +256,9 @@ if [ "$SETS" == "all" ] || [ "$SETS" == "coral" ]; then
     $DEBUG mkdir -p "${DATA_DIR}/${INSTANCES}"
     echo "Unpacking ${INSTANCES}"
     if $DEBUG tar -xf "${ARCHIVE}" --directory "${DATA_DIR}/${INSTANCES}"; then
+      # mcf2 in the archive is danoint; on a rerun, drop the fresh mcf2 copy
       if [ -n "$DEBUG" ] || [ -f "${DATA_DIR}/${INSTANCES}/mcf2.mps.bz2" ]; then
-        $DEBUG mv -n "${DATA_DIR}/${INSTANCES}/mcf2.mps.bz2" "${DATA_DIR}/${INSTANCES}/danoint.mps.bz2"
+        $DEBUG mv -f "${DATA_DIR}/${INSTANCES}/mcf2.mps.bz2" "${DATA_DIR}/${INSTANCES}/danoint.mps.bz2"
       fi
     else
       echo "*** Unpacking ${ARCHIVE} failed."
@@ -262,11 +275,21 @@ if [ "$SETS" == "all" ] || [ "$SETS" == "neos" ]; then
   if [ -z "$DEBUG" ] && [ ! -d "${SRC}" ]; then
     echo "*** Skipping ${INSTANCES}: ${SRC} not found."
     FAILED="${FAILED} ${INSTANCES}"
-  elif [ "$(cd "${SRC}" 2>/dev/null && pwd -P)" == "$(cd "${DATA_DIR}/${INSTANCES}" 2>/dev/null && pwd -P)" ]; then
+  elif [ -d "${SRC}" ] && [ "$(CDPATH= cd -P "${SRC}" 2>/dev/null >/dev/null && pwd)" == "$(CDPATH= cd -P "${DATA_DIR}/${INSTANCES}" 2>/dev/null >/dev/null && pwd)" ]; then
     echo "${INSTANCES} is already in ${DATA_DIR}"
   else
     $DEBUG mkdir -p "${DATA_DIR}/${INSTANCES}"
-    $DEBUG cp -n "${SRC}"/* "${DATA_DIR}/${INSTANCES}/"
+    COPIED=0
+    for f in "${SRC}"/*; do
+      [ -f "$f" ] || continue
+      COPIED=1
+      [ -e "${DATA_DIR}/${INSTANCES}/$(basename "$f")" ] && continue
+      $DEBUG cp "$f" "${DATA_DIR}/${INSTANCES}/" || { FAILED="${FAILED} ${INSTANCES}"; break; }
+    done
+    if [ -z "$DEBUG" ] && [ ${COPIED} == 0 ]; then
+      echo "*** No instance files in ${SRC}."
+      FAILED="${FAILED} ${INSTANCES}"
+    fi
   fi
 fi
 
