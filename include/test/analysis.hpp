@@ -61,6 +61,11 @@ struct SummaryDisjunctionInfo {
   double avg_pruned_nodes = 0.;
   double avg_min_depth = 0.;
   double avg_max_depth = 0.;
+  /// Terms that are children of active nodes: avg_num_terms less the pruned and complement terms
+  /// (the same as avg_num_terms unless the full tree is saved, -F; then the leaf limit -d counts these)
+  double avg_num_leaf_terms = 0.;
+  double avg_num_pruned_terms = 0.; ///< pruned and complement terms (only with the full tree, -F)
+  double avg_num_infeasible_terms = 0.; ///< infeasible terms, of any kind (only with the full tree, -F)
 }; /* SummaryDisjunctionInfo */
 
 /// @brief Track statistics for a particular family of cuts

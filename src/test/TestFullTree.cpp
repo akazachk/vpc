@@ -13,11 +13,12 @@
  *   - the disjunctive lower bound is at most the IP optimum (from data/ip_obj.csv),
  *   - an optimal solution of the MILP is in exactly one term, and no cut removes it.
  */
-#include <algorithm> // count
+#include <algorithm> // count, max, min
 #include <cmath> // abs
 #include <limits>
 #include <memory> // unique_ptr
 #include <string>
+#include <utility> // pair
 #include <vector>
 
 #include "catch.hpp"
@@ -339,8 +340,10 @@ TEST_CASE("Without -F the terms are the active leaves only", "[full_tree]") {
 
 // ------------------------- ported from spkelle2/vpc (test/TestVPCEventHandler.cpp) -------------------------
 TEST_CASE("Full tree: p0033 with strong branching (complement) terms", "[full_tree]") {
+  // In spkelle2/vpc this is -d 7, because there -d counted every term of the full tree (7 here);
+  // -d now counts the active leaves only (4 here), and -d 4 gives the same tree
   std::unique_ptr<OsiSolverInterface> solver = readInstance("p0033.mps.gz");
-  PartialBBDisjunction disj(treeParams(7, true));
+  PartialBBDisjunction disj(treeParams(4, true));
   disj.prepareDisjunction(solver.get());
   requireFullTreeFields(&disj);
   CHECK(disj.integer_sol.empty());
@@ -377,7 +380,7 @@ TEST_CASE("Full tree: p0033 with strong branching (complement) terms", "[full_tr
   const std::vector<std::string> term_type = {
     "complement", "leaf", "leaf", "complement", "complement", "leaf", "leaf"
   };
-  INFO("p0033 -d 7 -F 1: " << disj.name);
+  INFO("p0033 -d 4 -F 1: " << disj.name);
   REQUIRE(disj.num_terms == (int) var.size());
   for (int i = 0; i < disj.num_terms; i++) {
     CHECK(disj.terms[i].changed_var == var[i]);
@@ -388,8 +391,10 @@ TEST_CASE("Full tree: p0033 with strong branching (complement) terms", "[full_tr
 }
 
 TEST_CASE("Full tree: bm23 with pruned and complement terms", "[full_tree]") {
+  // In spkelle2/vpc this is -d 69, because there -d counted every term of the full tree (69 here);
+  // -d now counts the active leaves only (64 here), and -d 64 gives the same tree
   std::unique_ptr<OsiSolverInterface> solver = readInstance("bm23.mps.gz");
-  PartialBBDisjunction disj(treeParams(69, true));
+  PartialBBDisjunction disj(treeParams(64, true));
   disj.prepareDisjunction(solver.get());
   requireFullTreeFields(&disj);
 
@@ -459,10 +464,10 @@ TEST_CASE("Full tree: bm23 with pruned and complement terms", "[full_tree]") {
 
 TEST_CASE("Full tree: same cuts as from the active leaves alone", "[full_tree]") {
   // The full tree's leaf terms are the terms without -F (for the same tree), and the cuts depend on the feasible terms only.
-  // Ported from spkelle2/vpc, with the number of terms with -F chosen so that both trees stop at the same place.
+  // Ported from spkelle2/vpc, where -F needed -d 69 to stop where -d 64 stops without it; -d now counts active leaves only.
   std::unique_ptr<OsiSolverInterface> solver = readInstance("bm23.mps.gz");
   CglVPC partial_gen(treeParams(64, false), 0);
-  CglVPC full_gen(treeParams(69, true), 0);
+  CglVPC full_gen(treeParams(64, true), 0);
   std::unique_ptr<OsiSolverInterface> partial_solver(solver->clone());
   std::unique_ptr<OsiSolverInterface> full_solver(solver->clone());
   OsiCuts partial_cuts, full_cuts;
@@ -485,6 +490,113 @@ TEST_CASE("Full tree: same cuts as from the active leaves alone", "[full_tree]")
       << full_cuts.sizeCuts() << " with -F 1 (LP " << full_solver->getObjValue() << ")");
   CHECK(partial_cuts.sizeCuts() == full_cuts.sizeCuts());
   CHECK(isVal(partial_solver->getObjValue(), full_solver->getObjValue(), .1));
+}
+
+namespace {
+/// The bounds of the integer variables of \p solver in a term: the original bounds, tightened by the common changes of
+/// \p disj and by the changes of \p term (values as integers, see integerBoundValue); continuous variables are left out
+std::vector<std::pair<double, double> > integerBoundsOfTerm(const OsiSolverInterface* const solver,
+    const Disjunction* const disj, const DisjunctiveTerm& term) {
+  std::vector<std::pair<double, double> > bounds(solver->getNumCols());
+  for (int col = 0; col < solver->getNumCols(); col++) {
+    bounds[col] = std::make_pair(solver->getColLower()[col], solver->getColUpper()[col]);
+  }
+  auto tighten = [&](const int col, const int bound, const double val) {
+    if (!solver->isInteger(col)) {
+      return;
+    }
+    const double v = integerBoundValue(bound, val);
+    if (bound <= 0) {
+      bounds[col].first = std::max(bounds[col].first, v);
+    } else {
+      bounds[col].second = std::min(bounds[col].second, v);
+    }
+  };
+  for (int i = 0; i < (int) disj->common_changed_var.size(); i++) {
+    tighten(disj->common_changed_var[i], disj->common_changed_bound[i], disj->common_changed_value[i]);
+  }
+  for (int i = 0; i < (int) term.changed_var.size(); i++) {
+    tighten(term.changed_var[i], term.changed_bound[i], term.changed_value[i]);
+  }
+  for (int col = solver->getNumCols() - 1; col >= 0; col--) {
+    if (!solver->isInteger(col)) {
+      bounds[col] = std::make_pair(0., 0.);
+    }
+  }
+  return bounds;
+} /* integerBoundsOfTerm */
+
+/// With -F, -d \p num_terms counts active leaves only: check that the tree branches as without -F
+void requireSameBranchingWithFullTree(const std::string& instance, const int num_terms) {
+  std::unique_ptr<OsiSolverInterface> solver = readInstance(instance);
+  PartialBBDisjunction partial(treeParams(num_terms, false));
+  PartialBBDisjunction full(treeParams(num_terms, true));
+  const DisjExitReason partial_status = partial.prepareDisjunction(solver.get());
+  const DisjExitReason full_status = full.prepareDisjunction(solver.get());
+  INFO(instance << " -d " << num_terms << ": " << partial.num_terms << " terms without -F, "
+      << full.num_terms << " with -F 1 (" << full.num_pruned_terms << " pruned or complement, "
+      << full.num_infeasible_terms << " infeasible)");
+  // Without -F, a tree that Cbc reports with status 1 after the stop is given up (bad status, e.g., misc02 -d 4);
+  // with -F, the saved full tree is used (see PartialBBDisjunction::prepareDisjunction). The terms are the same.
+  const bool badStatusWithoutF = (partial_status == DisjExitReason::UNKNOWN && full_status == DisjExitReason::SUCCESS_EXIT);
+  CHECK((partial_status == full_status || badStatusWithoutF));
+  CHECK(partial.data.num_partial_bb_nodes == full.data.num_partial_bb_nodes);
+  CHECK(partial.data.num_nodes_on_tree == full.data.num_nodes_on_tree);
+  if (full_status != DisjExitReason::SUCCESS_EXIT) {
+    return;
+  }
+  requireFullTreeFields(&full);
+  // Every term without -F is a leaf term with -F, plus the pruned and complement terms
+  // (the integer-feasible solution, a term of its own without -F, is in a term of the full tree)
+  CHECK(full.num_terms >= (int) partial.terms.size());
+  // The integer-feasible solution is a term without -F, and in a pruned term with -F
+  CHECK(partial.integer_sol.empty() == full.integer_sol.empty());
+
+  // The feasible leaf terms with -F are the terms without -F (the infeasible children of active nodes are dropped there)
+  std::vector<std::vector<std::pair<double, double> > > partial_bounds, full_bounds;
+  std::vector<double> partial_obj, full_obj;
+  for (const DisjunctiveTerm& term : partial.terms) {
+    partial_bounds.push_back(integerBoundsOfTerm(solver.get(), &partial, term));
+    partial_obj.push_back(term.obj);
+  }
+  int num_leaf = 0;
+  for (const DisjunctiveTerm& term : full.terms) {
+    num_leaf += (term.type == "leaf");
+    if (term.type == "leaf" && term.is_feasible) {
+      full_bounds.push_back(integerBoundsOfTerm(solver.get(), &full, term));
+      full_obj.push_back(term.obj);
+    }
+  }
+  // Without -F, the limit counts the active leaves and the integer-feasible solution
+  CHECK(num_leaf + (full.integer_sol.empty() ? 0 : 1) >= num_terms);
+  REQUIRE(full_bounds.size() == partial_bounds.size());
+  CHECK(partial.num_terms == (int) full_bounds.size() + (partial.integer_sol.empty() ? 0 : 1));
+  for (int i = 0; i < (int) partial_bounds.size(); i++) {
+    bool found = false;
+    for (int j = 0; j < (int) full_bounds.size() && !found; j++) {
+      if (partial_bounds[i] == full_bounds[j]) {
+        found = true;
+        CHECK(isVal(partial_obj[i], full_obj[j], 1e-6 * std::max(1., std::abs(partial_obj[i]))));
+      }
+    }
+    INFO("term " << i << " without -F: " << partial.terms[i].name);
+    CHECK(found);
+  }
+} /* requireSameBranchingWithFullTree */
+} // namespace
+
+TEST_CASE("Full tree: -d counts active leaves, so -F branches as without it", "[full_tree]") {
+  for (const int num_terms : { 2, 4, 8 }) {
+    requireSameBranchingWithFullTree("bm23.mps.gz", num_terms);
+    requireSameBranchingWithFullTree("p0033.mps.gz", num_terms);
+    requireSameBranchingWithFullTree("p0282.mps.gz", num_terms);
+  }
+  // misc04 -d 4 and -d 6 find an integer-feasible solution, which the limit counts as a leaf with -F too
+  // (at -d 6, it is found by a heuristic, so it is in a leaf term with -F, and the full tree has 6 terms, 7 without -F);
+  // misc02 -d 4 is given up without -F (Cbc status 1 after the stop) but has the same tree
+  requireSameBranchingWithFullTree("misc04.mps.gz", 4);
+  requireSameBranchingWithFullTree("misc04.mps.gz", 6);
+  requireSameBranchingWithFullTree("misc02.mps.gz", 4);
 }
 
 TEST_CASE("Full tree: no term changes the bound of a continuous variable", "[full_tree]") {
@@ -531,16 +643,33 @@ TEST_CASE("Full tree invariants: egout (continuous variables)", "[full_tree][cut
   requireFullTreeInvariants("egout.mps.gz", 8, 568.1007);
 }
 
-TEST_CASE("Full tree invariants: misc04 (nodes removed from the tree by a new incumbent)", "[full_tree][cut_validity]") {
-  // A better solution found by strong branching makes Cbc remove two nodes from the tree (CbcTree::cleanTree)
-  // without a node event; their children must be pruned terms, or the terms do not cover the problem
-  requireFullTreeInvariants("misc04.mps.gz", 8, 2666.699);
+TEST_CASE("Full tree invariants: misc04 (an integer-feasible solution)", "[full_tree][cut_validity]") {
+  // This was misc04 -d 8, which, when -d counted every term of the full tree, stopped after a better solution
+  // made Cbc remove nodes from the tree; now -d 8 solves misc04 in the tree, as without -F
+  // (see the misc07 test below for the removed nodes). At -d 6 the tree has an integer-feasible solution.
+  requireFullTreeInvariants("misc04.mps.gz", 6, 2666.699);
+}
+
+TEST_CASE("Full tree: nodes removed from the tree by a new incumbent", "[full_tree]") {
+  // A better solution makes Cbc remove nodes from the tree (CbcTree::cleanTree) without a node event;
+  // their children must be pruned terms, or the terms do not cover the problem (not a full binary tree).
+  // When -d counted every term of the full tree, misc04 -d 8 did this; with -d counting active leaves,
+  // misc07 with node comparison strategy 3 (-s 3) at -d 64 does (one node removed; 63 active leaves and 1073 terms in all).
+  std::unique_ptr<OsiSolverInterface> solver = readInstance("misc07.mps.gz");
+  VPCParameters params = treeParams(64, true);
+  params.set(intParam::PARTIAL_BB_STRATEGY, 3);
+  PartialBBDisjunction disj(params);
+  REQUIRE(disj.prepareDisjunction(solver.get()) == DisjExitReason::SUCCESS_EXIT);
+  requireFullTreeFields(&disj);
+  CHECK(!disj.integer_sol.empty());
+  CHECK(disj.num_terms - disj.num_pruned_terms + 1 >= 64); // the limit counts the integer-feasible solution as a leaf
 }
 
 TEST_CASE("Full tree invariants: misc02 (Cbc status 1 after the stop)", "[full_tree][cut_validity]") {
   // After the event handler stops the tree, Cbc calls it again (progress event) and then reports status 1;
-  // the full tree was saved, so it is used
-  requireFullTreeInvariants("misc02.mps.gz", 8, 1690.);
+  // the full tree was saved, so it is used. This was misc02 -d 8 when -d counted every term of the full tree;
+  // now -d 8 solves misc02 in the tree, and -d 4 stops it with status 1 afterwards (without -F, the tree is given up).
+  requireFullTreeInvariants("misc02.mps.gz", 4, 1690.);
 }
 
 // ------------------------- time limit -------------------------

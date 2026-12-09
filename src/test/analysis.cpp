@@ -30,7 +30,7 @@ const int countSummaryBBInfoEntries = 4 * 2;
 const int countFullBBInfoEntries = static_cast<int>(BB_INFO_CONTENTS.size()) * 4 * 2;
 const int countOrigProbEntries = 13;
 const int countPostCutProbEntries = 10;
-const int countDisjInfoEntries = 12;
+const int countDisjInfoEntries = 15;
 const int countCutInfoEntries = 10;
 const int countObjInfoEntries = 1 + 4 * static_cast<int>(CglVPC::ObjectiveType::NUM_OBJECTIVE_TYPES);
 const int countFailInfoEntries = 1 + static_cast<int>(CglVPC::FailureType::NUM_FAILURE_TYPES);
@@ -194,6 +194,9 @@ void printHeader(const VPCParameters& params,
     fprintf(logfile, "%s%c", "AVG PARTIAL BB PRUNED NODES", SEP); count++;
     fprintf(logfile, "%s%c", "AVG PARTIAL BB MIN DEPTH", SEP); count++;
     fprintf(logfile, "%s%c", "AVG PARTIAL BB MAX DEPTH", SEP); count++;
+    fprintf(logfile, "%s%c", "NUM ACTIVE LEAF TERMS", SEP); count++; // equal to NUM DISJ TERMS unless the full tree is saved (-F)
+    fprintf(logfile, "%s%c", "NUM PRUNED TERMS", SEP); count++; // pruned and complement terms (-F)
+    fprintf(logfile, "%s%c", "NUM INFEASIBLE TERMS", SEP); count++; // (-F)
     assert(count == countDisjInfoEntries);
   } // DISJ INFO
   { // CUT INFO
@@ -713,6 +716,9 @@ void printDisjInfo(const SummaryDisjunctionInfo& disjInfo, FILE* logfile,
   fprintf(logfile, "%s%c", stringValue(disjInfo.avg_pruned_nodes, "%g").c_str(), SEP); count++;
   fprintf(logfile, "%s%c", stringValue(disjInfo.avg_min_depth, "%g").c_str(), SEP); count++;
   fprintf(logfile, "%s%c", stringValue(disjInfo.avg_max_depth, "%g").c_str(), SEP); count++;
+  fprintf(logfile, "%s%c", stringValue(disjInfo.avg_num_leaf_terms, "%g").c_str(), SEP); count++;
+  fprintf(logfile, "%s%c", stringValue(disjInfo.avg_num_pruned_terms, "%g").c_str(), SEP); count++;
+  fprintf(logfile, "%s%c", stringValue(disjInfo.avg_num_infeasible_terms, "%g").c_str(), SEP); count++;
   fflush(logfile);
   assert(count == countDisjInfoEntries);
 } /* printDisjInfo */
@@ -1212,6 +1218,10 @@ void updateDisjInfo(SummaryDisjunctionInfo& disjInfo, const int num_disj, const 
     const Disjunction* const disj = (disjSet == NULL) ? gen.getDisjunction() : disjSet->getDisjunction(disj_ind);
     disjInfo.num_integer_sol += !(disj->integer_sol.empty());
     disjInfo.avg_num_terms = (disjInfo.avg_num_terms * (num_disj - 1) + disj->num_terms) / num_disj;
+    // With the full tree (-F), the terms are the active leaves (the leaf limit -d counts these) and the pruned and complement terms
+    disjInfo.avg_num_leaf_terms = (disjInfo.avg_num_leaf_terms * (num_disj - 1) + disj->num_terms - disj->num_pruned_terms) / num_disj;
+    disjInfo.avg_num_pruned_terms = (disjInfo.avg_num_pruned_terms * (num_disj - 1) + disj->num_pruned_terms) / num_disj;
+    disjInfo.avg_num_infeasible_terms = (disjInfo.avg_num_infeasible_terms * (num_disj - 1) + disj->num_infeasible_terms) / num_disj;
     disjInfo.avg_density_prlp = (disjInfo.avg_density_prlp * (num_disj - 1) + prlp->density) / num_disj;
     disjInfo.avg_num_rows_prlp += (disjInfo.avg_num_rows_prlp * (num_disj - 1) + prlp->getNumRows()) / num_disj;
     disjInfo.avg_num_cols_prlp += (disjInfo.avg_num_cols_prlp * (num_disj - 1) + prlp->getNumCols()) / num_disj;
@@ -1423,6 +1433,12 @@ const std::vector<DisjStatField> DISJ_STAT_FIELDS = {
   {"DISJ_AVG_MIN_DEPTH",          &SummaryDisjunctionInfo::avg_min_depth, nullptr},
   {"DISJ_AVG_MAX_DEPTH",          &SummaryDisjunctionInfo::avg_max_depth, nullptr},
 };
+/// Fields saved only for a full tree (see #collectRoundStats); without them, the leaf terms are all the terms
+const std::vector<DisjStatField> FULL_TREE_STAT_FIELDS = {
+  {"DISJ_AVG_NUM_LEAF_TERMS",       &SummaryDisjunctionInfo::avg_num_leaf_terms, nullptr},
+  {"DISJ_AVG_NUM_PRUNED_TERMS",     &SummaryDisjunctionInfo::avg_num_pruned_terms, nullptr},
+  {"DISJ_AVG_NUM_INFEASIBLE_TERMS", &SummaryDisjunctionInfo::avg_num_infeasible_terms, nullptr},
+};
 } // namespace
 
 /**
@@ -1434,6 +1450,14 @@ std::vector<std::pair<std::string, double>> collectRoundStats(
   std::vector<std::pair<std::string, double>> stats;
   for (const DisjStatField& field : DISJ_STAT_FIELDS) {
     stats.emplace_back(field.name, field.dbl ? disjInfo.*(field.dbl) : 1. * (disjInfo.*(field.integer)));
+  }
+  // Only when they say more than DISJ_AVG_NUM_TERMS (with the full tree, -F), so that other cut files stay as they were;
+  // #restoreRoundStats sets the defaults when they are missing
+  if (disjInfo.avg_num_pruned_terms != 0. || disjInfo.avg_num_infeasible_terms != 0.
+      || disjInfo.avg_num_leaf_terms != disjInfo.avg_num_terms) {
+    for (const DisjStatField& field : FULL_TREE_STAT_FIELDS) {
+      stats.emplace_back(field.name, disjInfo.*(field.dbl));
+    }
   }
   stats.emplace_back("NUM_OBJ_TRIED", gen.num_obj_tried);
   stats.emplace_back("NUM_FAILURES", gen.num_failures);
@@ -1457,6 +1481,7 @@ void restoreRoundStats(const std::vector<std::pair<std::string, double>>& stats,
     SummaryDisjunctionInfo& disjInfo, SummaryCutInfo& cutInfo) {
   const int numObjTypes = static_cast<int>(CglVPC::ObjectiveType::NUM_OBJECTIVE_TYPES);
   const int numFailTypes = static_cast<int>(CglVPC::FailureType::NUM_FAILURE_TYPES);
+  bool foundFullTreeStats = false;
   for (const auto& stat : stats) {
     const std::string& name = stat.first;
     const double value = stat.second;
@@ -1467,6 +1492,13 @@ void restoreRoundStats(const std::vector<std::pair<std::string, double>>& stats,
         else disjInfo.*(field.integer) = static_cast<int>(value);
         found = true;
         break;
+      }
+    }
+    for (const DisjStatField& field : FULL_TREE_STAT_FIELDS) {
+      if (!found && name == field.name) {
+        disjInfo.*(field.dbl) = value;
+        found = true;
+        foundFullTreeStats = true;
       }
     }
     if (found) continue;
@@ -1487,6 +1519,11 @@ void restoreRoundStats(const std::vector<std::pair<std::string, double>>& stats,
         found = true;
       }
     }
+  }
+  if (!foundFullTreeStats) { // not a full tree (see #collectRoundStats): every term is a leaf term
+    disjInfo.avg_num_leaf_terms = disjInfo.avg_num_terms;
+    disjInfo.avg_num_pruned_terms = 0.;
+    disjInfo.avg_num_infeasible_terms = 0.;
   }
 } /* restoreRoundStats */
 

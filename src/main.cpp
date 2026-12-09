@@ -2204,7 +2204,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "-v level, --verbosity=level\n\tVerbosity level (0: print little, 1: let solver output be visible).\n";
                 helpstring += "\n# General VPC options #\n";
                 helpstring += "-c num cuts, --cutlimit=num cuts\n\tMaximum number of cuts to generate (0+ = as given, -k = k * # fractional variables at root).\n";
-                helpstring += "-d num terms, --disj_terms=num terms\n\tMaximum number of disjunctive terms or disjunctions to generate (depending on mode).\n";
+                helpstring += "-d num terms, --disj_terms=num terms\n\tMaximum number of disjunctive terms or disjunctions to generate (depending on mode). For a partial b&b tree, the tree stops when it has this many active leaves; with -F 1, the pruned, infeasible, and complement terms are saved on top of these.\n";
                 helpstring += "--disj_options={num_terms1, num_terms2,...}\n\tNumber of terms to use in each round.\n";
                 helpstring += "-g -1/0/1, --gomory=-1/0/1\n\t0: do not use Gomory cuts before generating VPCs, +/-1: generate Gomory cuts before generating VPCs (-1: only gen, +1: also apply to LP).\n";
                 helpstring += "-m mode, --mode=mode\n\tMode for generating disjunction(s). 0: partial b&b tree, 1: splits, 2: crosses (not implemented), 3: custom, 4: do set of disj_terms.\n";
@@ -2215,7 +2215,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "-s strategy, --partial_bb_strategy=strategy\n\tPartial branch-and-bound strategy; this is a complicated parameter, and the user should check params.hpp for the description.\n";
                 helpstring += "-S num strong, --partial_bb_num_strong=num strong\n\tNumber of candidates for strong branching to consider during the creation of the partial branch-and-bound tree.\n";
                 helpstring += "-T num seconds, --partial_bb_timelimit=num seconds\n\tTotal number of seconds allotted for generating the partial branch-and-bound tree.\n";
-                helpstring += "-F 0/1, --save_full_tree=0/1 (or --partial_bb_keep_pruned=0/1)\n\tWhether to (1) save all leaves of the partial branch-and-bound tree as disjunctive terms (including pruned and infeasible ones, and the other sides of bounds tightened by strong branching), so that the terms form a full binary tree, or (0) only those required to generate VPCs.\n";
+                helpstring += "-F 0/1, --save_full_tree=0/1 (or --partial_bb_keep_pruned=0/1)\n\tWhether to (1) save all leaves of the partial branch-and-bound tree as disjunctive terms (including pruned and infeasible ones, and the other sides of bounds tightened by strong branching), so that the terms form a full binary tree, or (0) only those required to generate VPCs. The tree branches the same either way: -d counts only its active leaves, so with 1 there are usually more terms than -d (the total is printed and is NUM DISJ TERMS in the log; NUM ACTIVE LEAF TERMS, NUM PRUNED TERMS, and NUM INFEASIBLE TERMS give the parts).\n";
                 helpstring += "--tikz=[GEN_TIKZ_STRING | GEN_TIKZ_STRING_WITH_VPCS | ... ]\n\tWhether to generate code that prints tree used in partial b&b tree.\n";
                 helpstring += "\n# Objective options #\n";
                 helpstring += "--use_all_ones=0/1\n\tUse all ones objective.\n";

@@ -190,7 +190,7 @@ public:
   //@}
 
 protected:
-  int maxNumLeafNodes_; ///< stop when we reach this many leaf nodes
+  int maxNumLeafNodes_; ///< stop when we reach this many leaf nodes (active leaves, see #numLeafNodes_; also with #saveFullTree_)
   int numCuts_; ///< number of cuts generated
   double maxTime_; ///< maximum allowable time
   bool saveFullTree_; ///< save all leaves of the full tree (pruned and complement terms too)? See #saveInformationWithPrunes
@@ -198,7 +198,7 @@ protected:
   ///@{
   /// @name Things that will be saved at the end
   int numNodesOnTree_; ///< number of active nodes on the tree
-  int numLeafNodes_; ///< number of leaf nodes
+  int numLeafNodes_; ///< number of leaf nodes: branches left at the active nodes, plus one if an integer-feasible solution was found (the same with #saveFullTree_, where the pruned and complement leaves are not counted and the solution is not a term of its own)
   int numNodes_; ///< total number of nodes explored
   double obj_; ///< integer-feasible solution value
   SolverInterface* originalSolver_; ///< pointer to original solver to compare bounds
@@ -222,7 +222,7 @@ protected:
   bool reachedEnd_ = false; ///< are we done?
   bool foundSolution_ = false; ///< was an integer-feasible solution found?
   bool unsolvedChildLP_ = false; ///< did the LP of a child end neither optimal nor proven infeasible, or a parent LP re-solve stop on a limit? (then the saved terms must not be used)
-  int numPrunedNodes_ = 0; ///< with #saveFullTree_: number of leaves that will be pruned or complement terms (see #getNumPrunedNodes)
+  int numPrunedNodes_ = 0; ///< with #saveFullTree_: number of leaves that will be pruned or complement terms (see #getNumPrunedNodes); not counted toward the leaf limit, only a check of the saved terms
   std::set<int> checked_nodes_; ///< with #saveFullTree_: nodes whose complement terms were already created
   std::set<int> sorted_nodes_; ///< with #saveFullTree_: nodes whose bound changes were already put in the order they were made
   std::vector<std::pair<int, int> > nodesBeforeClean_; ///< with #saveFullTree_: (node number, branches left) of the nodes on the tree at the last solution event
@@ -270,8 +270,9 @@ protected:
   /// @name Saving the full tree (--save_full_tree), ported from spkelle2/vpc
 
   /// @brief Save every leaf of the tree as a disjunctive term: the children of the active nodes ("leaf"),
-  /// the pruned nodes ("pruned"), and the other side of each bound tightened at a node ("complement")
-  int saveInformationWithPrunes();
+  /// the pruned nodes ("pruned"), and the other side of each bound tightened at a node ("complement");
+  /// \p numActiveLeafTerms is the number of "leaf" terms expected
+  int saveInformationWithPrunes(const int numActiveLeafTerms);
 
   /// @brief Drop the bound changes on continuous variables from each node of \p stat_vec (terms only change integer bounds)
   void removeContinuousVariableTightenedBounds(std::vector<NodeStatistics>& stat_vec);

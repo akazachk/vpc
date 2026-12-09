@@ -50,7 +50,7 @@ namespace VPCParametersNamespace {
 /// Integer-valued parameters
 enum intParam {
   CUTLIMIT, ///< max number of cuts generated; 0 = none, -k = k * # fractional variables at root
-  DISJ_TERMS, ///< number of disjunctive terms or number of disjunctions, depending on ::MODE
+  DISJ_TERMS, ///< number of disjunctive terms or number of disjunctions, depending on ::MODE; for a partial b&b tree, the number of active leaves at which the tree stops (also with ::PARTIAL_BB_KEEP_PRUNED_NODES, whose pruned, infeasible, and complement terms come on top)
   GOMORY, ///< Gomory cut mode, 0: none, +/-1: use CglGMI class to generate cuts (-1: do not add them to LP before generating VPCs; 1: do add them)
   MAX_NUM_HOT_START_VIOL, ///< maximum number of violations to allow before hot start is disabled and use solver resolve instead
   MODE, ///< 0: partial b&b tree, 1: splits, 2: crosses (not implemented), 3: custom, 4: disj_set_partial_bb
@@ -60,7 +60,7 @@ enum intParam {
   /// \li node comparison decision => ones digit: 0: default: 1: bfs, 2: depth, 3: estimate, 4: objective
   PARTIAL_BB_STRATEGY,
   PARTIAL_BB_NUM_STRONG, ///< -1: num cols, -2: sqrt(num cols), >= 0: that many
-  PARTIAL_BB_KEEP_PRUNED_NODES, ///< 1: save all leaves of the partial b&b tree as terms (pruned, infeasible, and complement terms too), so the terms form a full binary tree (-F, --save_full_tree, --partial_bb_keep_pruned); 0: only the terms needed for VPCs
+  PARTIAL_BB_KEEP_PRUNED_NODES, ///< 1: save all leaves of the partial b&b tree as terms (pruned, infeasible, and complement terms too), so the terms form a full binary tree (-F, --save_full_tree, --partial_bb_keep_pruned); 0: only the terms needed for VPCs. The tree branches as with 0: ::DISJ_TERMS counts its active leaves only, so with 1 there are usually more terms than ::DISJ_TERMS (all are counted in the disjunction's num_terms)
   PREPROCESS, ///< 0: off, 1: on (with solver), 2: on (solver + custom cleaning process)
   PRLP_FLIP_BETA, ///< controls rhs in nb space, -1: do not cut away LP opt, 0: cut away LP opt, 1: both
   ROUNDS, ///< number of VPC rounds to do

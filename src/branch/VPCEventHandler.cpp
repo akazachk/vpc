@@ -475,9 +475,10 @@ VPCEventHandler::event(CbcEvent whichEvent) {
 
     // Save the nodes currently on the tree so we can figure out the parent easily
     numNodesOnTree_ = model_->tree()->size();
-    // The best integer feasible solution should be a leaf;
-    // in the full tree, it is in a pruned term, counted in numPrunedNodes_
-    numLeafNodes_ = saveFullTree_ ? 0 : isIntegerSolutionFound();
+    // The best integer feasible solution should be a leaf
+    // (also with the full tree, so that the limit counts the same leaves as without it;
+    // there the solution is in one of the terms, e.g., a pruned term counted in numPrunedNodes_, so it is not a term of its own)
+    numLeafNodes_ = isIntegerSolutionFound();
     for (int i = 0; i < numNodesOnTree_; i++) {
       numLeafNodes_ += model_->tree()->nodePointer(i)->nodeInfo()->numberBranchesLeft();
     }
@@ -490,11 +491,19 @@ VPCEventHandler::event(CbcEvent whichEvent) {
     pruneNode_ = PruneNodeOption::NO;
     foundSolution_ = false;
 
-    // Check if we are done (with the full tree, every leaf counts: active, pruned, and complement)
-    const int numTreeLeaves = saveFullTree_ ? numLeafNodes_ + numPrunedNodes_ : numLeafNodes_;
-    if (numTreeLeaves >= maxNumLeafNodes_ || model_->getCurrentSeconds() >= maxTime_) {
+    // Check if we are done
+    // The limit counts the active leaves (and the integer-feasible solution), also with the full tree,
+    // so a tree saved in full branches exactly as without it; its pruned and complement terms come on top
+    if (numLeafNodes_ >= maxNumLeafNodes_ || model_->getCurrentSeconds() >= maxTime_) {
       // Save information
-      const int status = saveFullTree_ ? saveInformationWithPrunes() : saveInformation();
+      // With the full tree, first decide with #saveInformation, as without it, whether the tree stops here
+      // (it goes on, e.g., when too few of the children of the active nodes are feasible);
+      // if it does, save every leaf of the tree instead
+      const int numActiveLeafTerms = numLeafNodes_ - isIntegerSolutionFound(); // before saveInformation decrements numLeafNodes_
+      int status = saveInformation();
+      if (saveFullTree_ && status == 0 && !unsolvedChildLP_) {
+        status = saveInformationWithPrunes(numActiveLeafTerms);
+      }
       if (unsolvedChildLP_) {
         // The saved terms are incomplete; stop, and PartialBBDisjunction::prepareDisjunction discards them
         reachedEnd_ = true;
@@ -1730,10 +1739,19 @@ int VPCEventHandler::saveInformation() {
  * The same happens when TIMELIMIT is reached while the terms are saved.
  * Each term also gets basis_extended, its optimal basis with the term's bounds added as rows (a warm start for reuse).
  *
+ * The tree stops at the same point as without the full tree (event() calls this only after #saveInformation returned 0):
+ * the leaf limit (-d) counts the active leaves only, and the pruned and complement terms come on top of them.
+ * A line with the number of each kind of term, and the total, is printed after the terms are saved.
+ *
+ * @param numActiveLeafTerms Number of children of the active nodes (the "leaf" terms to expect), as counted for the limit
+ *   (without the integer-feasible solution, which is in one of the terms, not a term of its own)
  * @return 0 when the terms were saved (or saving stopped; then #unsolvedChildLP_ is set). The tree always stops after this.
  */
-int VPCEventHandler::saveInformationWithPrunes() {
+int VPCEventHandler::saveInformationWithPrunes(const int numActiveLeafTerms) {
+  // Drop what #saveInformation saved (it decided that the tree stops here)
   clearInformation();
+  this->owner->root.clear();
+  finalNodeIndices_.clear();
   this->owner->data.num_nodes_on_tree = this->getNumNodesOnTree();
   this->owner->data.num_partial_bb_nodes = model_->getNodeCount(); // save number of nodes looked at
   // Pruned by bound, infeasibility, or integrality when processed, or removed from the tree by a better solution
@@ -1849,7 +1867,7 @@ int VPCEventHandler::saveInformationWithPrunes() {
 #ifdef TRACE
   printf("Full tree: %d terms (%d pruned or complement, %d infeasible); expected %d leaf and %d pruned or complement terms.\n",
       this->owner->num_terms, this->owner->num_pruned_terms, this->owner->num_infeasible_terms,
-      numLeafNodes_, numPrunedNodes_);
+      numActiveLeafTerms, numPrunedNodes_);
   for (int i = 0; i < this->owner->num_terms; i++) {
     printf("  Term %d (%s, %s): %s\n", i, this->owner->terms[i].type.c_str(),
         this->owner->terms[i].is_feasible ? "feasible" : "infeasible", this->owner->terms[i].name.c_str());
@@ -1866,13 +1884,17 @@ int VPCEventHandler::saveInformationWithPrunes() {
     writeErrorToLog(errorstring, owner->params.logfile);
     fail(errorstring, true);
   }
-  if (numLeafNodes_ + numPrunedNodes_ != this->owner->num_terms) {
-    // The count is used only to decide when to stop the tree
+  if (numActiveLeafTerms + numPrunedNodes_ != this->owner->num_terms) {
+    // The counts are kept during the tree only as a check of the saved terms
     warning_msg(warnstring,
         "saveInformationWithPrunes: expected %d terms (%d leaf and %d pruned or complement), but saved %d.\n",
-        numLeafNodes_ + numPrunedNodes_, numLeafNodes_, numPrunedNodes_, this->owner->num_terms);
+        numActiveLeafTerms + numPrunedNodes_, numActiveLeafTerms, numPrunedNodes_, this->owner->num_terms);
   }
   this->owner->built_as_full_tree = true;
+  // The limit on leaves (-d) counts the active leaves only; show the size of the full tree as well
+  printf("Full tree saved: %d active leaf terms, %d pruned or complement terms, %d infeasible terms (of all kinds); %d terms in total (leaf limit %d).\n",
+      this->owner->num_terms - this->owner->num_pruned_terms, this->owner->num_pruned_terms,
+      this->owner->num_infeasible_terms, this->owner->num_terms, maxNumLeafNodes_);
   return 0;
 } /* saveInformationWithPrunes */
 

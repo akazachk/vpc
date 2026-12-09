@@ -206,7 +206,12 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
   }
 #endif
 
-  printf("## Generating partial branch-and-bound tree with up to %d terms. ##\n", params.get(intParam::DISJ_TERMS));
+  if (params.get(intParam::PARTIAL_BB_KEEP_PRUNED_NODES)) {
+    // The limit counts the active leaves only; the pruned, infeasible, and complement terms come on top
+    printf("## Generating partial branch-and-bound tree with up to %d active leaves, saved as a full tree. ##\n", params.get(intParam::DISJ_TERMS));
+  } else {
+    printf("## Generating partial branch-and-bound tree with up to %d terms. ##\n", params.get(intParam::DISJ_TERMS));
+  }
   CbcModel* cbc_model = new CbcModel; // for obtaining the disjunction
   cbc_model->swapSolver(BBSolver);
   cbc_model->setModelOwnsSolver(true); // solver will be deleted with cbc object
