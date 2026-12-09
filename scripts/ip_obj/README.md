@@ -184,7 +184,8 @@ write it) when:
 3. the solution's largest violation (`max_vio`) is missing or above 1e-9;
 4. the new value disagrees with the stored one beyond rounding: rounding the new value to the
    stored value's last digit (for E notation, its last significant digit) must give the stored
-   value, give or take one unit in that place;
+   value, give or take one unit in that place (for a stored `*` value that the new value beats,
+   the flag says it beats the best known value);
 5. the new value would tighten the cutoff (lower for a minimization model, higher for a
    maximization model) and the solve did not use
    IntFeasTol ≤ 1e-9 and FeasibilityTol ≤ 1e-9 (a looser value is harmless);
@@ -237,6 +238,49 @@ whose stored value is kept because the solved value is within float noise of it.
 whose cutoff excludes a proof is never kept as float noise; accepting its flag writes the solved
 value, which may then be a tightening within float noise (judged by rule 6, not exempt), so check the
 value. Names given to `--accept-flagged` that match no flagged row are listed.
+
+**Unproven solves (time limit, ...).** Solvers often find the optimum long before they prove it,
+so an instance that no solve proved can still be refined from the best solution its unproven solves
+found. A solve counts if it passes rules 1-3, used the tight tolerances, recorded the model sense and
+found a solution that was not read from a `gurobi_cl` log. The best of those values v is used (the
+lowest for a minimization model; everything below mirrors for maximization). A feasible solution is
+not better than the optimum, up to the 1e-9 tolerances, so v's cutoff (v + 1e-7) does not cut the
+optimum off. With stored value s:
+- v below s beyond rule 4's rounding: flagged, solve again (s is not the optimum). If s has a `*`
+  (best known, not proven), a better solution is no contradiction: s is kept, since its cutoff
+  admits v;
+- v within s's cutoff (v ≤ s + 1e-7 in double, or below s within its rounding): s is kept, since
+  its cutoff already admits a solution;
+- v above s + 1e-7 and v rounds to s at s's last digit (within half a unit, half to even, of the
+  exact double): v is written **with a `*`** and listed under **Updated (best found, not
+  proven)**. Two exceptions keep s: s does not look rounded to `build_list.py` (an integer such as
+  12 is likely exact, so 12.3 found at a time limit does not replace it; the closing note lists
+  such rows, since s's cutoff excludes v), or a `gurobi_cl` log proves a value that s's cutoff
+  admits. Rounding to s is stricter than rule 4's one unit, and v's cutoff is safe either way.
+  If v is above the optimum, it differs from s by less than half a unit of s's last digit, so it
+  distorts measures such as the gap closed by no more than the stored rounding already did, and
+  BestBdStop (bound ≥ v − 1e-7) fires a little later. That assumes s was rounded: where s was exact
+  but looks rounded (misc01 stores 563.5), a time-limit solution such as 563.53 replaces the exact
+  optimum with `563.53*`, whose cutoff is still safe. The `*` keeps it apart from proven values.
+  Keep such instances on the list you solve: a later proof that beats the `*` value beyond its
+  rounding is flagged by rule 4 as beating the best known value (`[can accept]`; accept it only
+  after checking the proof, since a proof of the wrong model would look the same). The `*` stays
+  after an accepted proof, as for any `*` row (the report's closing note lists them);
+- v further above s: s is kept, and the report says that s's cutoff excludes v: either the solve
+  has not reached the optimum or s is too strong (as for near-integer values like noswot's
+  -41.00000885); only a proof decides. These rows are also listed in a note at the end of the
+  report, without `-v`.
+
+The best bounds of unproven solves with the tight tolerances are evidence too: a bound above the
+cutoff that stays (s + 1e-7, or v + 1e-7 when v is written) means that cutoff excludes the optimum,
+or the solves disagree, and the row is flagged, solve again. A bound within float noise of the
+cutoff (four units in the last place of the stored value) does not count. Solves that disagree on
+the model sense are flagged too. For a proven row, a bound beyond the cutoff of the value that
+stays, or unproven solves of another model sense, are flagged, solve again, and an unproven
+solution better than the proven value (beyond the tolerance within which proofs agree) is flagged
+like rule 7 (can accept). Apart from that rule-7 case, none of these flags can be accepted.
+In the report, these flags name the value they are about ("best found",
+"bound") in place of "solved".
 
 The merge changes only the value field of the rows it updates, written with `repr()` (the shortest
 text that reads back as the same double; an integral value as an integer), keeps a trailing `*`, and
