@@ -27,9 +27,120 @@ using namespace VPCParametersNamespace;
 
 // General strategy
 #include <CbcStrategy.hpp>
+
+#ifdef CBC_TRUNK
+// The cbc executable's default cut generators and heuristics (all_cuts_on, heuristics_on)
+#include <algorithm> // std::max, std::min
+#include <csignal>
+#include <string>
+#include <CbcParam.hpp>
+#include <CbcSolver.hpp> // also CbcSolverCutSetup.hpp (resolveRootCutSettings)
+#endif // CBC_TRUNK
 #endif // USE_CBC
 
 #ifdef USE_CBC
+#ifdef CBC_TRUNK
+/// @brief Initialize \p cbc as the Cbc trunk cbc executable does at startup,
+/// so that its parameters hold the executable's defaults
+/// @details CbcSolver::initialize() (formerly CbcMain0) sets the defaults of the executable on top of those of CbcParameters
+/// (e.g., which cut generators and heuristics are on). It also installs Cbc's crash handler for SIGSEGV, SIGABRT and SIGFPE;
+/// the handlers in place before the call are restored.
+/// CbcSolver::run then changes a few of these defaults before it reads the command line ("Default strategy stuff",
+/// CbcSolver.cpp:12000-12029 at Cbc commit 4ef9eb6); that block is inline in run(), so it is repeated here.
+static void initializeAsCbcExecutable(CbcSolver& cbc) {
+  typedef void (*SignalHandler)(int);
+  const int signals[] = {SIGSEGV, SIGABRT, SIGFPE};
+  SignalHandler old_handlers[3];
+  for (int i = 0; i < 3; i++) {
+    old_handlers[i] = std::signal(signals[i], SIG_DFL);
+  }
+  cbc.initialize();
+  for (int i = 0; i < 3; i++) {
+    if (old_handlers[i] != SIG_ERR) {
+      std::signal(signals[i], old_handlers[i]);
+    }
+  }
+
+  // As in CbcSolver::run (CbcSolver.cpp:12016-12027): the feasibility pump's tuning (1005043 instead of 1003)
+  // and number of passes (30 when not set), the diving options, and preprocessing's tuning (unused here)
+  CbcParameters& parameters = cbc.parameters();
+  parameters[CbcParam::DIVEOPT]->setVal(2);
+  if (parameters[CbcParam::FPUMPITS]->intVal() == 0) {
+    parameters[CbcParam::FPUMPITS]->setVal(30);
+  }
+  parameters[CbcParam::FPUMPTUNE]->setVal(1005043);
+  parameters[CbcParam::PROCESSTUNE]->setVal(7);
+  parameters[CbcParam::PROBINGCUTS]->setVal("ifmove");
+} /* initializeAsCbcExecutable */
+
+/// @brief Add to \p cbc_model the cut generators that the Cbc trunk cbc executable adds by default,
+/// after the generators already in \p cbc_model, and set the executable's default numbers of cut passes
+/// @details The generators are installed by the executable's own code, CbcSolver::configureCutGenerators
+/// (installCutGenerators in CbcSolverCutSetup.cpp), with the executable's default parameters held by \p cbc.
+/// installCutGenerators tunes the i-th generator of the model it is given as the i-th generator it adds itself,
+/// so it must be given a model with no generators. \p cbc_model may already hold the CglStored generator with the VPCs
+/// (added first, see doBranchAndBoundWithUserCutsCbc), so the generators are installed on a scratch model with the same solver,
+/// then copied, with all their settings, after the generators of \p cbc_model, which are left unchanged.
+/// The cut passes are set as in CbcSolver::babConfigureSearchModel (CbcSolver.cpp:8674-8774 at Cbc commit 4ef9eb6).
+static void addCbcExecutableCutGenerators(
+    const VPCParametersNamespace::VPCParameters& params,
+    CbcSolver& cbc,
+    CbcModel* const cbc_model) {
+  CbcParameters& parameters = cbc.parameters();
+
+  // Install the generators on a scratch model
+  CbcModel scratch(*cbc_model->solver());
+  std::string choices;
+  const CoinBronKerbosch::PivotingStrategy bk_pivoting = static_cast<CoinBronKerbosch::PivotingStrategy>(
+      parameters[CbcParam::BKPIVOTINGSTRATEGY]->intVal()); // the executable's default is Weight
+  cbc.configureCutGenerators(scratch, bk_pivoting, &choices);
+  if (params.get(intParam::VERBOSITY) > 0 && !choices.empty()) {
+    printf("Cbc cut generator setup: %s\n", choices.c_str());
+  }
+
+  // Cbc keeps two copies of each generator: the one it runs, which installCutGenerators tunes after adding it,
+  // and the one as it was when added (CbcModel::virginGenerator_), from which a search restarted
+  // by CbcHeuristic::smallBranchAndBound starts. gutsOfCopy(.., 2) makes the generators of as_added copies of the latter.
+  CbcModel as_added(*cbc_model->solver());
+  as_added.gutsOfCopy(scratch, 2);
+
+  for (int i = 0; i < scratch.numberCutGenerators(); i++) {
+    const CbcCutGenerator* const added = as_added.cutGenerator(i);
+    cbc_model->addCutGenerator(added->generator(), added->howOften(), added->cutGeneratorName(),
+        added->normal(), added->atSolution(), added->whenInfeasible(),
+        added->howOftenInSub(), added->whatDepth(), added->whatDepthInSub());
+    CbcCutGenerator* const generator = cbc_model->cutGenerator(cbc_model->numberCutGenerators() - 1);
+    *generator = *scratch.cutGenerator(i); // all settings (and the tuned CglCutGenerator)
+    generator->refreshModel(cbc_model);
+    generator->generator()->refreshSolver(cbc_model->solver()); // refreshModel skips this for a generator that is off
+  }
+
+  // Model settings made by installCutGenerators
+  cbc_model->setCutPoolFilterSettings(scratch.cutPoolFilterSettings());
+  if (scratch.specialOptions() & 64) { // dominated cuts (off by default)
+    cbc_model->setSpecialOptions(cbc_model->specialOptions() | 64);
+  }
+
+  // Cut passes, as the executable sets them after installing the generators
+  // (passCuts and minDrop are `auto' by default: resolved from the size and the LP value of the problem)
+  const CbcRootCutSettings root_cuts = resolveRootCutSettings(*cbc_model, parameters);
+  cbc_model->setMaximumCutPassesAtRoot(root_cuts.passes);
+  cbc_model->setMinimumDrop(root_cuts.minimumDrop);
+  cbc_model->setRootCutDropPatience(root_cuts.dropPatience);
+  cbc_model->setMaximumCutPasses(parameters[CbcParam::CUTPASSINTREE]->intVal());
+  cbc_model->setStopCutsDepth(parameters[CbcParam::STOPCUTSDEPTH]->intVal());
+
+  // Where cuts are generated in the tree, as in CbcSolver::babConfigureSearchModel (CbcSolver.cpp:8661-8663, 9019-9038)
+  // with the default extra1 (-1): with the default strategy (1), whenCuts is 999998, which CbcModel replaces
+  // after the root by a depth chosen from how useful the root cuts were (CbcModel.cpp:11099-11142)
+  const int both_flags = std::max(std::min(parameters[CbcParam::EXPERIMENT]->intVal(), 1),
+      parameters[CbcParam::STRATEGY]->modeVal());
+  if (parameters[CbcParam::EXTRA1]->intVal() == -1 && both_flags >= 1) {
+    cbc_model->setWhenCuts(999998);
+  }
+} /* addCbcExecutableCutGenerators */
+#endif // CBC_TRUNK
+
 void setStrategyForBBTestCbc(
     const VPCParametersNamespace::VPCParameters& params,
     const int given_strategy,
@@ -61,12 +172,54 @@ void setStrategyForBBTestCbc(
 
     // Turn off all cuts
     if (use_bb_option(strategy, BB_Strategy_Options::all_cuts_off)) {
-      // Cbc adds no generators of its own when strategy > 0, so any generator present here
-      // is the CglStored generator holding the VPCs (see doBranchAndBoundWithUserCutsCbc).
+      // Cbc adds no generators of its own when strategy > 0 (all_cuts_on is ignored when all_cuts_off is set),
+      // so any generator present here is the CglStored generator holding the VPCs (see doBranchAndBoundWithUserCutsCbc).
       // It needs one root pass to hand over the VPCs (Gurobi also adds user cuts with Cuts = 0).
       cbc_model->setMaximumCutPassesAtRoot(cbc_model->numberCutGenerators() > 0 ? 1 : 0);
       cbc_model->setMaximumCutPasses(0);
       cbc_model->setWhenCuts(0);
+    }
+
+    // Cbc adds no cut generators or heuristics of its own when no CbcStrategy is set (strategy > 0).
+    // all_cuts_on and heuristics_on add those that the Cbc trunk cbc executable adds by default
+    // (`cbc file.mps -solve`), with the executable's own code and default parameters.
+    // Each is ignored when its "off" counterpart is also set (main.cpp never sets both; a strategy given as a number can).
+    const bool add_cuts = use_bb_option(strategy, BB_Strategy_Options::all_cuts_on)
+      && !use_bb_option(strategy, BB_Strategy_Options::all_cuts_off);
+    const bool add_heuristics = use_bb_option(strategy, BB_Strategy_Options::heuristics_on)
+      && !use_bb_option(strategy, BB_Strategy_Options::heuristics_off);
+    if (use_bb_option(strategy, BB_Strategy_Options::all_cuts_on) && !add_cuts) {
+      warning_msg(warnstring,
+          "Cbc: both all_cuts_off and all_cuts_on are set (strategy %d); all_cuts_off is used.\n", strategy);
+    }
+    if (use_bb_option(strategy, BB_Strategy_Options::heuristics_on) && !add_heuristics) {
+      warning_msg(warnstring,
+          "Cbc: both heuristics_off and heuristics_on are set (strategy %d); heuristics_on is ignored.\n", strategy);
+    }
+    if (add_cuts || add_heuristics) {
+#ifdef CBC_TRUNK
+      OsiClpSolverInterface* const clp_solver = dynamic_cast<OsiClpSolverInterface*>(cbc_model->solver());
+      if (!clp_solver) {
+        warning_msg(warnstring,
+            "Cbc: all_cuts_on and heuristics_on need an OsiClpSolverInterface; they are ignored.\n");
+      } else {
+        CbcSolver cbc(*clp_solver);
+        initializeAsCbcExecutable(cbc);
+        if (add_cuts) {
+          // After the CglStored generator holding the VPCs, if any, which still runs in exactly one root pass
+          // (its maximumTries is 1, and the generators added here do not change it)
+          addCbcExecutableCutGenerators(params, cbc, cbc_model);
+        }
+        if (add_heuristics) {
+          // As in CbcSolver::babConfigureSearchModel (CbcSolver.cpp:8655): doHeuristics (CbcSolverHeuristics.cpp:1241), type 1, adds them
+          cbc.configureHeuristics(cbc_model, 1);
+        }
+      }
+#else
+      warning_msg(warnstring,
+          "Cbc: all_cuts_on and heuristics_on add the cut generators and heuristics of the Cbc trunk cbc executable; "
+          "this build is not with Cbc trunk (CBC_TRUNK), so they are ignored.\n");
+#endif // CBC_TRUNK
     }
 
     // Presolve
