@@ -1,0 +1,637 @@
+#!/usr/bin/env python3
+"""Write the optima proven by solve_optima.py into data/ip_obj.csv (issue #112).
+Standard library only. See scripts/ip_obj/README.md.
+
+Usage (from the repository root):
+  python3 scripts/ip_obj/merge_optima.py SOLVES.csv [SOLVES2.csv ...] [--ip-obj data/ip_obj.csv]
+      [--list scripts/ip_obj/rounded_instances.csv] [--dry-run] [--accept-flagged NAME,...]
+      [--out FILE] [--solu FILE | --no-solu]
+
+_presolved rows are never written: the presolved models will be presolved again with Gurobi 14
+for the rerun, so their values are redone then; the report lists them as "not re-solved". Any other
+row of data/ip_obj.csv is updated only from a solve of that same instance with status OPTIMAL and |objective - best_bound| <= 1e-9 *
+max(1, |objective|), and not read from a gurobi_cl log (which prints only about 13 digits; an
+instance proven only by such a log is flagged, solve again, if the stored value's cutoff may
+exclude the log's value, whatever its 13th digit). The new value is written with repr() (the shortest text that reads back as
+the same double), or as an integer when the value is integral, and a trailing "*" on the stored
+value is kept. Every other byte of the file is kept: the UTF-8 BOM, the CRLF line endings, the row
+order, the SET column, and the text of every row that is not updated.
+
+A proven row is flagged and not written (and the summary says why) when:
+  1. it comes from the first version of solve_optima.py, which did not record violations,
+     tolerances and the file used (columns max_vio, params, file_variant missing);
+  2. the solved file is not the listed variant (an original row solved from a file that is, by its
+     name or folders, a presolved model; see instance_paths.py);
+  3. the solution's largest violation (MaxVio) is missing or above 1e-9;
+  4. the new value disagrees with the stored one beyond rounding: rounding the new value to the
+     stored value's last digit (for E notation, its last significant digit) must give the stored
+     value, allowing one unit in that place (near-integer values such as noswot's -41.00000885 are
+     therefore always flagged);
+  5. the new value would tighten the cutoff (below the stored value for a minimization model, above
+     it for a maximization model) and the solve did not use
+     IntFeasTol <= 1e-9 and FeasibilityTol <= 1e-9 (solve_optima.py's defaults). A tolerance-level
+     solution can sit just below the exact optimum (e.g., 46.74999866786624 for 46.75), and the
+     1e-7 cutoff would then cut off the exact optimum; a looser value is harmless.
+  6. the new value tightens the cutoff by any amount but lies within 1e-3 of a unit in the
+     stored value's last digit (e.g., 46.74999866786624 for 46.75, or 2984.4999999 for 2984.5),
+     even with tight tolerances: with large objective coefficients, violations within 1e-9 can move
+     the objective by more than 1e-7, and a tightening of less than 1e-7 leaves almost no slack
+     below a round stored value that is more likely the exact optimum.
+A row whose model sense is unknown, or whose valid solves disagree on the sense, is flagged (solve
+again). A new value is not written when its text equals the stored one; when it tightens the cutoff
+by at most two units in the last place of a double or 1e-12 (relative), e.g. 788.263 ->
+788.2629999999999 for a minimization model; or when it loosens it by at most two units in the last
+place and the cutoff built from the stored value (stored + 1e-7 for min, - 1e-7 for max, computed in
+double) still covers it. Every other loosening is written: above about 1.07e9, stored + 1e-7 ==
+stored in double, so even one unit in the last place would cut off the optimum.
+
+With several proven solves of one row (choose_solve()): current-format rows supersede first-version
+rows, rows that pass rules 1-3 supersede the rest, and among those the solves with tight tolerances
+decide; the weakest cutoff among them is written (with no tight solve, the weakest valid one).
+Flagged (can be accepted): tight solves that disagree with each other by more than min(1e-7, 1e-9 *
+max(1, |v|)) (never below float noise), and any other solve (loose, first-version, with no max_vio,
+or an OPTIMAL value read from a gurobi_cl log, if weaker whatever its 13th digit; unless the wrong variant
+or a violation above 1e-9 rules it out) that proves a weaker value than the one written, or a value
+that the cutoff of the value that stays (stored or written, +/- 1e-7 in double) would exclude, since
+loose tolerances can make a value too strong but not too weak. Whenever a row is flagged, the report
+also says if the stored value, which then stays, has a cutoff that excludes a proven value (with the
+model sense unknown, one more than 1e-7 away). An instance proven only in a gurobi_cl log is flagged
+(solve again) if the stored cutoff may exclude the log's value, whatever its 13th digit: from 1e6
+in magnitude up, 13 digits cannot certify a 1e-7 cutoff. A stored value whose cutoff excludes a
+proof is never kept as float noise, so accepting a flag on it writes the solved value.
+
+The .solu file (default data/miplib2017-v38.solu; --solu FILE, --no-solu) is used only as a
+cross-check; its values are never written. Every proven solve of an original row that has an =opt=
+entry is compared with it, and flagged if they differ by more than max(1e-7, one unit in the .solu
+value's last digit, 1e-12 * |value|) (the .solu values are printed decimals with their own
+rounding). Rows whose =opt= value disagrees with the stored value beyond rounding (solu_mismatch)
+are listed for information. .solu values are never used for _presolved rows.
+
+--accept-flagged NAME,... writes named flagged rows anyway, after a look, but only for the flags
+that judge the value: rule 4 (rounding), rule 6 (near-round tightening), solves that disagree, and
+a solve that disagrees with the .solu file. Rules 1, 2, 3 and 5 concern how the row was solved and
+cannot be accepted: solve it again. The report marks each flag "can accept" or "solve again".
+"""
+import argparse
+import csv
+import math
+import os
+import sys
+import tempfile
+import shutil
+from decimal import Decimal, InvalidOperation
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from solu import (DEFAULT_SOLU, classify_solu, consistent_with_stored, parse_solu,  # noqa: E402
+                  solu_disagrees, source_name)
+
+BOM = b'\xef\xbb\xbf'
+REL_TOL = 1e-9     # proven: |objective - bound| <= REL_TOL * max(1, |objective|)
+NOOP_REL = 1e-12   # new value within this (relative) of the stored one: leave the row as it is
+VIO_TOL = 1e-9     # largest violation accepted (MaxVio)
+CUTOFF_TOL = 1e-7  # vpc's cutoff tolerance around the stored value
+TIGHT_TOL = 1e-9   # IntFeasTol and FeasibilityTol at most this count as tight
+NEAR_ROUND = 1e-3  # rule 6: a tightening within this fraction of a unit in the stored value's last digit
+PRES_SUFFIX = '_presolved'
+
+
+def fnum(s):
+    try:
+        x = float(s)
+        return x if math.isfinite(x) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def proven(row):
+    """(value, why_not): value if the row proves an optimum, else None and a reason."""
+    st = (row.get('status') or '').strip()
+    obj, bd = fnum(row.get('objective')), fnum(row.get('best_bound'))
+    if st != 'OPTIMAL':
+        return None, 'status %s' % (st or '?')
+    if obj is None or bd is None:
+        return None, 'OPTIMAL but objective or bound missing'
+    if abs(obj - bd) > REL_TOL * max(1.0, abs(obj)):
+        return None, 'OPTIMAL but gap %.3g' % (abs(obj - bd) / max(1.0, abs(obj)))
+    if 'values from the log' in (row.get('note') or ''):
+        return None, 'OPTIMAL but read from the gurobi_cl log (about 13 digits only)'
+    return obj, ''
+
+
+def format_value(v):
+    if v == int(v) and abs(v) < 2 ** 53:
+        return str(int(v))
+    return repr(v)
+
+
+def parse_params(text):
+    out = {}
+    for part in (text or '').split(';'):
+        if '=' in part:
+            k, v = part.split('=', 1)
+            out[k.strip().lower()] = v.strip()
+    return out
+
+
+def tight_tolerances(row):
+    """True if the solve used IntFeasTol <= 1e-9 and FeasibilityTol <= 1e-9."""
+    p = parse_params(row.get('params'))
+    for key in ('intfeastol', 'feasibilitytol'):
+        x = fnum(p.get(key))
+        if x is None or x > TIGHT_TOL:
+            return False
+    return True
+
+
+def tightens(new, stored_num, sense):
+    """True if new would make the cutoff tighter than the stored value does."""
+    if stored_num is None:
+        return True
+    if sense == 1:
+        return new < stored_num
+    if sense == -1:
+        return new > stored_num
+    return new != stored_num  # sense unknown: any change counts
+
+
+def listed_variant(name):
+    return 'presolved' if name.endswith('_presolved') else 'original'
+
+
+def is_new_format(row):
+    """Current solve_optima.py output (a missing model sense is caught by choose_solve())."""
+    return all(row.get(c) for c in ('params', 'file_variant'))
+
+
+def near_round_tightening(new, stored, stored_num, sense, noise_exempt=True):
+    """Rule 6: new tightens the cutoff (by any amount), yet sits within 1e-3 of a unit in the stored
+    value's last digit (e.g., 46.74999866786624 for 46.75, 2984.4999999 for 2984.5): with large
+    objective coefficients, a violation within the 1e-9 tolerances can still move the objective by
+    more than 1e-7, and a tiny tightening leaves almost no slack below a round stored value.
+    A tightening within float noise or 1e-12 (relative) is exempt when the stored value is kept
+    (noise_exempt), but not when it would be written."""
+    if stored_num is None or not tightens(new, stored_num, sense):
+        return False
+    gap = abs(new - stored_num)
+    if noise_exempt and gap <= NOOP_REL * max(1.0, abs(stored_num)):
+        return False  # float noise; the stored value is kept
+    try:
+        unit = 10.0 ** Decimal(stored.rstrip('*').strip()).as_tuple().exponent
+    except (InvalidOperation, TypeError, OverflowError):
+        return False
+    return gap < NEAR_ROUND * unit
+
+
+def row_sense(row):
+    try:
+        return int(float(row.get('model_sense')))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def valid_solve(name, row):
+    """True if the row passes rules 1-3 (current format, listed variant, violation recorded and
+    within 1e-9)."""
+    vio = fnum(row.get('max_vio'))
+    return (is_new_format(row) and row.get('file_variant') == listed_variant(name)
+            and vio is not None and vio <= VIO_TOL)
+
+
+def agree_tol(v):
+    """Two proofs agree if within this: at most the 1e-7 cutoff tolerance (1e-9 relative below
+    100 in magnitude), but never below float noise (1e-15 relative)."""
+    return max(min(REL_TOL * max(1.0, abs(v)), CUTOFF_TOL), 1e-15 * abs(v))
+
+
+def weaker(a, b, sense):
+    """True if a is a weaker cutoff than b by more than agree_tol (any difference if the sense is
+    unknown)."""
+    tol = agree_tol(b)
+    if sense == 1:
+        return a > b + tol
+    if sense == -1:
+        return a < b - tol
+    return abs(a - b) > tol
+
+
+def log_slack(v):
+    """How far the true optimum can be from a value read from a gurobi_cl log, which prints %.12e:
+    half a unit in its 13th significant digit."""
+    if not v or not math.isfinite(v):
+        return 0.0
+    return 0.5 * 10.0 ** (int(('%.12e' % abs(v)).split('e')[1]) - 12)
+
+
+FLOAT_ULPS = 2  # two doubles at most this many units in the last place apart count as the same value
+
+
+def already_exact(new, text, stored, stored_num, sense):
+    """True if the stored text can stay: the same text; a tightening of at most two units in the
+    last place of a double (float noise) or within 1e-12 (relative); or a loosening of at most two
+    units in the last place that the cutoff built from the stored value (stored + 1e-7 for min,
+    stored - 1e-7 for max, computed in double) still covers. Any other loosening is written: on a
+    large objective even one unit in the last place can exceed 1e-7 (above about 1.07e9,
+    stored + 1e-7 == stored in double), and the cutoff would then cut off the optimum."""
+    if text == stored:
+        return True
+    if stored_num is None:
+        return False
+    if new == stored_num:
+        return True
+    gap = abs(new - stored_num)
+    noise = gap <= FLOAT_ULPS * math.ulp(max(abs(new), abs(stored_num)))
+    if sense in (1, -1) and tightens(new, stored_num, sense):
+        return noise or gap <= NOOP_REL * max(1.0, abs(stored_num))
+    covered_min = new <= stored_num + CUTOFF_TOL
+    covered_max = new >= stored_num - CUTOFF_TOL
+    covered = covered_min if sense == 1 else covered_max if sense == -1 else (covered_min and covered_max)
+    return noise and covered
+
+
+def plausible(name, row):
+    """Not ruled out by rules 2-3 (a first-version row records neither the variant nor max_vio)."""
+    vio = fnum(row.get('max_vio'))
+    return (row.get('file_variant') in (None, '', listed_variant(name))
+            and (vio is None or vio <= VIO_TOL))
+
+
+def log_proof(row):
+    """The objective of an OPTIMAL row read from the gurobi_cl log (about 13 digits, so never written,
+    but still evidence that a value is too strong), else None."""
+    if 'values from the log' not in (row.get('note') or ''):
+        return None
+    v, _ = proven(dict(row, note=''))
+    return v
+
+
+def choose_solve(name, good):
+    """(value, row, soft_flags, sense, proofs) from the proven rows of one instance.
+
+    Current-format rows supersede first-version rows, and rows that pass rules 1-3 supersede the
+    rest (if none passes, the last row is returned and check_row flags it). sense is the model
+    sense (1 min, -1 max) the valid rows agree on, or 0 if any is unknown or they differ (check_row
+    then flags the row, solve again). Among the valid rows, those with tight tolerances decide
+    the value, and the weakest cutoff among them is written; with none, the weakest valid row
+    (rule 5 then flags it if it tightens). Flagged, can be accepted: tight solves that disagree
+    with each other by more than min(1e-7, 1e-9 * max(1, |v|)), and any other solve that proves a
+    weaker value than the one written (loose tolerances can make a value too strong, never too
+    weak, so that points to an error in the value written). proofs lists the values of every
+    plausible row (loose, first-version, or missing max_vio included; the wrong variant or a
+    violation above 1e-9 rules a row out), for main() to check against the cutoff of the value
+    that stays."""
+    every = good
+    proofs = [v for v, r in every if plausible(name, r)]
+    if any(is_new_format(r) for _, r in good):
+        good = [(v, r) for v, r in good if is_new_format(r)]
+    valid = [(v, r) for v, r in good if valid_solve(name, r)]
+    if not valid:
+        v, r = good[-1]
+        return v, r, [], row_sense(r), proofs
+    tight = [(v, r) for v, r in valid if tight_tolerances(r)]
+    pool = tight or valid
+    senses = set(row_sense(r) for _, r in valid)
+    sense = senses.pop() if len(senses) == 1 else 0
+    if sense not in (1, -1):
+        sense = 0
+    soft = []
+    vals = [v for v, _ in pool]
+    if max(vals) - min(vals) > agree_tol(max(vals, key=abs)):
+        soft.append('%ssolves disagree: %s' % ('tight ' if tight else '', ' '.join('%.17g' % g for g in vals)))
+    if sense == 1:
+        new, row = max(pool, key=lambda vr: vr[0])
+    elif sense == -1:
+        new, row = min(pool, key=lambda vr: vr[0])
+    else:
+        new, row = pool[-1]
+    return new, row, soft, sense, proofs
+
+
+def covered(v, base, sense):
+    """True if the cutoff built from base (base + 1e-7 for min, base - 1e-7 for max, computed in
+    double, as vpc does) still admits a solution of value v."""
+    if sense == 1:
+        return v <= base + CUTOFF_TOL
+    if sense == -1:
+        return v >= base - CUTOFF_TOL
+    return False
+
+
+def excluded(v, base, sense, e=0.0):
+    """True if the cutoff built from base would exclude a solution of value v by more than e (for a
+    value read from a log: e = log_slack(v) means it surely excludes the true value, e =
+    -log_slack(v) that it may)."""
+    if sense == 1:
+        return v > base + CUTOFF_TOL + e
+    if sense == -1:
+        return v < base - CUTOFF_TOL - e
+    return False
+
+
+def weaker_proofs(proofs, new, base, sense, from_log=False):
+    """The proofs weaker than new by more than agree_tol (new is the weakest of the deciding rows, so
+    only a loose, superseded or incomplete row can be), or not admitted by the cutoff of base, the
+    value that stays (above about 1e8 in magnitude float noise alone can exceed the 1e-7 slack).
+    A value read from a log counts only if it is weaker whatever its 13th digit (log_slack)."""
+    if sense not in (1, -1):
+        return []
+    out = []
+    for v in proofs:
+        e = log_slack(v) if from_log else 0.0
+        beyond = v > new + agree_tol(new) + e if sense == 1 else v < new - agree_tol(new) - e
+        if beyond or excluded(v, base, sense, e):
+            out.append(v)
+    return out
+
+
+def check_row(name, new, stored, stored_num, row, sense, kept=True):
+    """(reason, acceptable): why to flag a proven row instead of writing it ('' to write it), and
+    whether --accept-flagged may override it. Of the rules checked here, only 4 and 6 (judgments
+    about the value) can be accepted; rules 1-3 and 5 (how the row was solved) cannot. Rules 7 and
+    8, which can be accepted too, are added by choose_solve() and main(). kept: the stored value
+    stays if this row is not flagged (a noise-level tightening is then not judged by rule 6)."""
+    if not is_new_format(row):
+        return 'older solve_optima.py output (no violations, tolerances or file variant recorded); solve again', False
+    variant = row.get('file_variant') or ''
+    if variant != listed_variant(name):
+        return 'solved file %s is the %s variant, not the listed %s one' % (
+            row.get('file') or '?', variant or 'unknown', listed_variant(name)), False
+    vio = fnum(row.get('max_vio'))
+    if vio is None:
+        return 'no violation recorded', False
+    if vio > VIO_TOL:
+        return 'solution violates constraints, bounds or integrality by %.3g (> %g)' % (vio, VIO_TOL), False
+    if sense not in (1, -1):
+        return 'model sense unknown or differs between solves; solve again', False
+    if tightens(new, stored_num, sense) and not tight_tolerances(row):
+        return 'would tighten the cutoff, but IntFeasTol/FeasibilityTol were not <= %g (%s)' % (
+            TIGHT_TOL, row.get('params') or 'no params recorded'), False
+    soft = []
+    if not consistent_with_stored(new, stored):
+        soft.append('disagrees with the stored value beyond rounding')
+    if near_round_tightening(new, stored, stored_num, sense, noise_exempt=kept):
+        soft.append('tightens the cutoff by %.3g, just %s the stored value' % (
+            abs(new - stored_num), 'below' if sense == 1 else 'above'))
+    return '; '.join(soft), True
+
+
+def split_line(line):
+    """bytes line -> (name, value, rest_without_eol, eol)."""
+    body = line.rstrip(b'\r\n')
+    eol = line[len(body):]
+    parts = body.split(b',', 2)
+    while len(parts) < 3:
+        parts.append(None)
+    return parts[0], parts[1] if parts[1] is not None else b'', parts[2], eol
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    vpc = os.path.abspath(os.path.join(here, '..', '..'))
+    ap = argparse.ArgumentParser(description='Merge proven optima into data/ip_obj.csv (issue #112).')
+    ap.add_argument('solves', nargs='+', help='CSV file(s) written by solve_optima.py')
+    ap.add_argument('--solu', default=os.path.normpath(DEFAULT_SOLU),
+                    help='MIPLIB .solu file, used only to cross-check proven solves against its =opt= values '
+                         '(never written) (default: %(default)s)')
+    ap.add_argument('--no-solu', action='store_true', help='do not use a .solu file')
+    ap.add_argument('--ip-obj', default=os.path.join(vpc, 'data', 'ip_obj.csv'))
+    ap.add_argument('--list', default=os.path.join(here, 'rounded_instances.csv'),
+                    help='the list that was solved, to report lines with no solve (default: %(default)s)')
+    ap.add_argument('--out', default=None, help='write here instead of overwriting --ip-obj')
+    ap.add_argument('--dry-run', action='store_true', help='report only; write nothing')
+    ap.add_argument('--accept-flagged', default='',
+                    help='comma-separated names to write even if flagged, for the flags marked "can accept" '
+                         '(rounding, near-round tightening, solves or .solu disagree); other flags stay')
+    ap.add_argument('--verbose', '-v', action='store_true', help='print every updated row')
+    args = ap.parse_args()
+    accept = set(s.strip() for s in args.accept_flagged.split(',') if s.strip())
+    if args.no_solu or (args.solu == os.path.normpath(DEFAULT_SOLU) and not os.path.exists(args.solu)):
+        args.solu = ''
+
+    # solves: all rows per instance
+    solves = {}
+    for f in args.solves:
+        with open(f, newline='') as fh:
+            for r in csv.DictReader(fh):
+                if r.get('instance'):
+                    solves.setdefault(r['instance'], []).append(r)
+
+    with open(args.ip_obj, 'rb') as fh:
+        data = fh.read()
+    has_bom = data.startswith(BOM)
+    lines = (data[len(BOM):] if has_bom else data).splitlines(keepends=True)
+
+    names_in_file = {}
+    for i, line in enumerate(lines[1:], 1):
+        name = split_line(line)[0]
+        if name:
+            names_in_file.setdefault(name.decode('utf-8'), i)
+
+    # solu: the same selection (build_list.py's rounding rule) and the same rule (solu.py) as build_list.py
+    sys.path.insert(0, here)
+    from build_list import classify
+    solu_opt, solu_mismatch, solu_src = {}, [], ''  # solu_opt: name -> =opt= value (cross-check only)
+    if args.solu:
+        solu = parse_solu(args.solu)
+        solu_src = source_name(args.solu)
+        for name, i in names_in_file.items():
+            stored_ = split_line(lines[i])[1].decode('utf-8').strip()
+            if name.endswith(PRES_SUFFIX) or not classify(stored_)[0]:
+                continue
+            case, val, _ = classify_solu(name, stored_, solu)
+            if case in ('solu_opt', 'solu_same', 'solu_mismatch'):
+                solu_opt[name] = val
+            if case == 'solu_mismatch':
+                solu_mismatch.append((name, stored_, val))
+
+    updated, unchanged, flagged, not_proven = [], [], [], []
+    pres_solved, accept_ignored, accepted, n_checked = [], [], [], 0
+    new_lines = list(lines)
+    for name, rows in sorted(solves.items(), key=lambda kv: names_in_file.get(kv[0], 1 << 30)):
+        if name not in names_in_file:
+            continue
+        if name.endswith(PRES_SUFFIX):
+            pres_solved.append(name)
+            continue
+        i = names_in_file[name]
+        nm, val, rest, eol = split_line(lines[i])
+        stored = val.decode('utf-8')
+        good, reasons = [], []
+        for r in rows:
+            v, why = proven(r)
+            (good.append((v, r)) if v is not None else reasons.append(why))
+        stored_num = fnum(stored.rstrip('*'))
+        log_rows = [(log_proof(r), r) for r in rows if plausible(name, r)]
+        log_rows = [(v, r) for v, r in log_rows if v is not None]
+        log_vals = [v for v, _ in log_rows]
+        if not good:
+            # only a gurobi_cl log may prove an optimum: never written, but flag a stored value
+            # whose cutoff would exclude it
+            log_senses = set(row_sense(r) for _, r in log_rows)
+            lsense = log_senses.pop() if len(log_senses) == 1 else 0
+            # 13 digits cannot certify a 1e-7 cutoff from 1e6 in magnitude up: flag what the
+            # stored cutoff may exclude, whatever the log's 13th digit
+            if lsense in (1, -1):
+                bad = [v for v in log_vals if stored_num is not None
+                       and excluded(v, stored_num, lsense, -log_slack(v))]
+            else:
+                bad = [v for v in log_vals if stored_num is not None
+                       and abs(v - stored_num) + log_slack(v) > CUTOFF_TOL]
+            if bad:
+                flagged.append((name, stored, '%.17g' % bad[0],
+                                'proven only in a gurobi_cl log (about 13 digits, never written)%s, and the '
+                                'stored value\'s cutoff may exclude %s; solve again'
+                                % ('' if lsense in (1, -1) else ' with the model sense unknown',
+                                   ' '.join('%.17g' % g for g in sorted(set(bad)))), False))
+                if name in accept:
+                    accept_ignored.append(name)
+                continue
+            not_proven.append((name, 'OPTIMAL but read from the gurobi_cl log (about 13 digits only)'
+                               if log_vals else reasons[-1]))
+            continue
+        new, row, soft, sense, proofs = choose_solve(name, good)
+        if name in solu_opt:
+            n_checked += 1
+            if solu_disagrees(new, solu_opt[name]):
+                soft.append('disagrees with %s (=opt= %s)' % (solu_src, solu_opt[name]))
+        star = '*' if stored.rstrip().endswith('*') else ''
+        text = format_value(new) + star
+        # never keep a stored value whose cutoff excludes a proof, even as float noise: the solved
+        # value (whose cutoff may admit it) is then written, or flagged
+        stored_excl = (stored_num is not None and sense in (1, -1)
+                       and (any(excluded(v, stored_num, sense) for v in proofs)
+                            or any(excluded(v, stored_num, sense, log_slack(v)) for v in log_vals)))
+        keep = (valid_solve(name, row) and sense in (1, -1) and not stored_excl
+                and already_exact(new, text, stored, stored_num, sense))
+        base = stored_num if keep else new
+        weak = []
+        if valid_solve(name, row):  # otherwise nothing is written; the note below covers the stored value
+            weak = ([(v, 0.0) for v in weaker_proofs(proofs, new, base, sense)]
+                    + [(v, log_slack(v)) for v in weaker_proofs(log_vals, new, base, sense, True)])
+        if weak:
+            # a kept stored value admits every proof (stored_excl), so it is the solved value that
+            # may be too strong; the stays note says when the stored cutoff excludes a proof
+            soft.append('another solve (loose tolerances, an older or incomplete record, or a gurobi_cl log) '
+                        'proves a weaker value (%s), so the solved value may be too strong'
+                        % ' '.join('%.17g' % g for g, _ in weak))
+        if not soft and keep:
+            unchanged.append(name)
+            continue
+        # if this row is flagged, the stored value stays: say so when its cutoff excludes a proof
+        stays = []
+        if not keep and stored_num is not None:
+            if sense in (1, -1):
+                stays = ([v for v in proofs if excluded(v, stored_num, sense)]
+                         + [v for v in log_vals if excluded(v, stored_num, sense, log_slack(v))])
+            else:  # sense unknown: either side of the stored value may be cut off
+                stays = ([v for v in proofs if abs(v - stored_num) > CUTOFF_TOL]
+                         + [v for v in log_vals if abs(v - stored_num) - log_slack(v) > CUTOFF_TOL])
+        stays_note = ('until a value is written, the stored value stays, and its cutoff %s proven value(s) %s'
+                      % ('excludes' if sense in (1, -1) else 'may exclude (model sense unknown)',
+                         ' '.join('%.17g' % g for g in sorted(set(stays))))) if stays else ''
+        why, acceptable = check_row(name, new, stored, stored_num, row, sense, kept=keep)
+        if not acceptable:
+            flagged.append((name, stored, '%.17g' % new,
+                            '; '.join(x for x in [why] + soft + [stays_note] if x), False))
+            if name in accept:
+                accept_ignored.append(name)
+            continue
+        why = '; '.join(x for x in soft + [why] if x)
+        if why and name not in accept:
+            flagged.append((name, stored, '%.17g' % new, '; '.join(x for x in [why, stays_note] if x), True))
+            continue
+        if keep or text == stored:
+            if why:
+                accepted.append((name, 'stored value kept', why))
+            unchanged.append(name)
+            continue
+        if why:
+            accepted.append((name, 'written', why))
+        new_lines[i] = nm + b',' + text.encode('utf-8') + (b',' + rest if rest is not None else b'') + eol
+        updated.append((name, stored, text))
+
+    listed = []
+    if args.list and os.path.exists(args.list):
+        with open(args.list, newline='') as fh:
+            listed = [r['instance'] for r in csv.DictReader(fh) if r.get('instance')]
+    missing = [n for n in listed if n not in solves]
+    unknown = sorted(n for n in solves if n not in names_in_file)
+
+    print('Updated:        %d' % len(updated))
+    if args.verbose:
+        for n, a, b in updated:
+            print('    %-40s %s -> %s' % (n, a, b))
+    print('Already exact:  %d (same text, float noise the cutoff covers, or a tightening within 1e-12 relative)'
+          % len(unchanged))
+    print('Flagged:        %d (not written; --accept-flagged NAME writes a row marked "can accept" after a '
+          'look; a row marked "solve again" cannot be accepted)' % len(flagged))
+    for n, a, b, why, ok in flagged:
+        print('    %-40s stored %s, solved %s: %s [%s]' % (n, a, b, why, 'can accept' if ok else 'solve again'))
+    if accept_ignored:
+        print('    --accept-flagged ignored for %s (flag cannot be accepted)' % ' '.join(accept_ignored))
+    unused = sorted(accept - set(n for n, _, _ in accepted) - set(accept_ignored))
+    if unused:
+        print('    --accept-flagged named %s, not flagged here (typo, or nothing to accept)' % ' '.join(unused))
+    if accepted:
+        print('Accepted:       %d flagged row(s) named in --accept-flagged (counted above as updated or '
+              'already exact)' % len(accepted))
+        for n, what, why in accepted:
+            print('    %-40s %s: %s' % (n, what, why))
+    if args.solu:
+        print('Cross-checked:  %d proven solve(s) against %s =opt= values (disagreeing ones are flagged; '
+              '.solu values are never written)' % (n_checked, solu_src))
+    print('Not proven:     %d (no OPTIMAL row with gap <= %g)' % (len(not_proven), REL_TOL))
+    if args.verbose:
+        for n, why in not_proven:
+            print('    %-40s %s' % (n, why))
+    print('Missing:        %d (in the list, no solve yet)' % len(missing))
+    if solu_mismatch:
+        print('Note: %d row(s) whose %s =opt= value disagrees with the stored value beyond rounding '
+              '(information; solve them, they stay on the list):' % (len(solu_mismatch), solu_src))
+        for n, a, b in solu_mismatch:
+            print('    %-40s stored %s, solu %s' % (n, a, b))
+    # _presolved rows whose stored value looks rounded (build_list.py's rule): left as they are
+    try:
+        pres_rounded = []
+        for line in lines[1:]:
+            nm_, val_, _, _ = split_line(line)
+            n_ = nm_.decode('utf-8')
+            if n_.endswith(PRES_SUFFIX) and classify(val_.decode('utf-8').strip())[0]:
+                pres_rounded.append(n_)
+    except Exception:  # report only
+        pres_rounded = []
+    print('Not re-solved:  %d _presolved row(s) with a rounded value (presolved; redo after Gurobi 14 '
+          'presolve), left untouched%s' % (len(pres_rounded), '' if args.verbose else ' (-v lists them)'))
+    if args.verbose:
+        for n in pres_rounded:
+            print('    %s' % n)
+    if pres_solved:
+        print('    solves of _presolved models ignored: %s' % ' '.join(pres_solved))
+    if unknown:
+        print('Unknown:        %d (solved, but not in %s): %s' % (len(unknown), args.ip_obj, ' '.join(unknown)))
+    stars = [n for n, a, b in updated if b.endswith('*')]
+    if stars:
+        print('Note: %d updated row(s) kept their "*" (best known, not proven) although the solve proved '
+              'optimality: %s' % (len(stars), ' '.join(stars)))
+
+    if args.dry_run:
+        print('Dry run: nothing written.')
+        return
+    out = args.out or args.ip_obj
+    if not updated and out == args.ip_obj:
+        print('Nothing to write.')
+        return
+    payload = (BOM if has_bom else b'') + b''.join(new_lines)
+    d = os.path.dirname(os.path.abspath(out)) or '.'
+    fd, tmp = tempfile.mkstemp(dir=d, prefix='.ip_obj.', suffix='.tmp')
+    with os.fdopen(fd, 'wb') as fh:
+        fh.write(payload)
+    if os.path.exists(out):
+        shutil.copymode(out, tmp)
+    else:
+        os.chmod(tmp, 0o644)
+    os.replace(tmp, out)
+    print('Wrote %s' % out)
+
+
+if __name__ == '__main__':
+    main()
