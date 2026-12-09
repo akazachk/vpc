@@ -36,19 +36,20 @@ A proven row is flagged and not written (and the summary says why) when:
      the objective by more than 1e-7, and a tightening of less than 1e-7 leaves almost no slack
      below a round stored value that is more likely the exact optimum.
 A row whose model sense is unknown, or whose valid solves disagree on the sense, is flagged (solve
-again). A new value is not written when its text equals the stored one, when it differs only by
-float noise (two units in the last place of a double, e.g. 788.263 -> 788.2629999999999), or when it
-tightens the cutoff by at most 1e-12 (relative); a loosening beyond float noise is always written,
-since 1e-12 relative of a large objective can exceed the 1e-7 cutoff tolerance.
+again). A new value is not written when its text equals the stored one; when it tightens the cutoff
+by at most two units in the last place of a double or 1e-12 (relative), e.g. 788.263 ->
+788.2629999999999 for a minimization model; or when it loosens it by at most two units in the last
+place and the cutoff built from the stored value (stored + 1e-7 for min, - 1e-7 for max, computed in
+double) still covers it. Every other loosening is written: above about 1.07e9, stored + 1e-7 ==
+stored in double, so even one unit in the last place would cut off the optimum.
 
 With several proven solves of one row (choose_solve()): current-format rows supersede first-version
 rows, rows that pass rules 1-3 supersede the rest, and among those the solves with tight tolerances
 decide; the weakest cutoff among them is written (with no tight solve, the weakest valid one).
-Flagged (can be accepted): tight solves that disagree with each other by more than
-min(1e-7, 1e-9 * max(1, |v|)) (never below float noise), and a loose-tolerance solve (first-version
-rows included, unless the wrong variant or a violation above 1e-9 rules them out) that proves a
-weaker value than the one written, since loose tolerances can make a value too strong but not too
-weak.
+Flagged (can be accepted): tight solves that disagree with each other by more than min(1e-7, 1e-9 *
+max(1, |v|)) (never below float noise), and any other solve (loose, first-version, or with no
+max_vio, unless the wrong variant or a violation above 1e-9 rules it out) that proves a weaker value
+than the one written, since loose tolerances can make a value too strong but not too weak.
 
 The .solu file (default data/miplib2017-v38.solu; --solu FILE, --no-solu) is used only as a
 cross-check; its values are never written. Every proven solve of an original row that has an =opt=
@@ -206,19 +207,26 @@ FLOAT_ULPS = 2  # two doubles at most this many units in the last place apart co
 
 
 def already_exact(new, text, stored, stored_num, sense):
-    """True if the stored text can stay: the same text, a difference of at most two units in the
-    last place of a double (float noise), or a tightening within 1e-12 (relative). A loosening
-    beyond float noise is always written, since with a large objective even 1e-12 relative can
-    exceed the 1e-7 cutoff tolerance and cut off the optimum."""
+    """True if the stored text can stay: the same text; a tightening of at most two units in the
+    last place of a double (float noise) or within 1e-12 (relative); or a loosening of at most two
+    units in the last place that the cutoff built from the stored value (stored + 1e-7 for min,
+    stored - 1e-7 for max, computed in double) still covers. Any other loosening is written: on a
+    large objective even one unit in the last place can exceed 1e-7 (above about 1.07e9,
+    stored + 1e-7 == stored in double), and the cutoff would then cut off the optimum."""
     if text == stored:
         return True
     if stored_num is None:
         return False
-    gap = abs(new - stored_num)
-    if gap <= FLOAT_ULPS * math.ulp(max(abs(new), abs(stored_num))):
+    if new == stored_num:
         return True
-    return (sense in (1, -1) and tightens(new, stored_num, sense)
-            and gap <= NOOP_REL * max(1.0, abs(stored_num)))
+    gap = abs(new - stored_num)
+    noise = gap <= FLOAT_ULPS * math.ulp(max(abs(new), abs(stored_num)))
+    if sense in (1, -1) and tightens(new, stored_num, sense):
+        return noise or gap <= NOOP_REL * max(1.0, abs(stored_num))
+    covered_min = new <= stored_num + CUTOFF_TOL
+    covered_max = new >= stored_num - CUTOFF_TOL
+    covered = covered_min if sense == 1 else covered_max if sense == -1 else (covered_min and covered_max)
+    return noise and covered
 
 
 def choose_solve(name, good):
@@ -230,9 +238,9 @@ def choose_solve(name, good):
     then flags the row, solve again). Among the valid rows, those with tight tolerances decide
     the value, and the weakest cutoff among them is written; with none, the weakest valid row
     (rule 5 then flags it if it tightens). Flagged, can be accepted: tight solves that disagree
-    with each other by more than min(1e-7, 1e-9 * max(1, |v|)), and any loose solve (including a
-    first-version row that is not the wrong variant and has no violation above 1e-9) that proves
-    a weaker value than the one written (loose tolerances can make a value too strong, never too
+    with each other by more than min(1e-7, 1e-9 * max(1, |v|)), and any other solve (loose,
+    first-version, or missing max_vio, unless the wrong variant or a violation above 1e-9 rules it
+    out) that proves a weaker value than the one written (loose tolerances can make a value too strong, never too
     weak, so that points to an error in the tight solve)."""
     every = good
     if any(is_new_format(r) for _, r in good):
@@ -257,15 +265,17 @@ def choose_solve(name, good):
         new, row = min(pool, key=lambda vr: vr[0])
     else:
         new, row = pool[-1]
-    if tight:
-        def plausible(r):  # not ruled out by rules 2-3 (a first-version row records neither)
-            vio = fnum(r.get('max_vio'))
-            return (r.get('file_variant') in (None, '', listed_variant(name))
-                    and (vio is None or vio <= VIO_TOL))
-        loose = [v for v, r in every if not tight_tolerances(r) and plausible(r) and weaker(v, new, sense)]
-        if loose:
-            soft.append('a loose-tolerance solve proves a weaker value (%s), so the tight one may be wrong'
-                        % ' '.join('%.17g' % g for g in loose))
+    def plausible(r):  # not ruled out by rules 2-3 (a first-version row records neither)
+        vio = fnum(r.get('max_vio'))
+        return (r.get('file_variant') in (None, '', listed_variant(name))
+                and (vio is None or vio <= VIO_TOL))
+    # new is the weakest of the deciding rows, so only a loose, superseded or incomplete row can be
+    # weaker; loose tolerances can make a value too strong, never too weak
+    weaker_rows = [v for v, r in every if plausible(r) and weaker(v, new, sense)]
+    if weaker_rows:
+        soft.append('another solve (loose tolerances, or an older or incomplete record) proves a weaker '
+                    'value (%s), so the value written may be too strong'
+                    % ' '.join('%.17g' % g for g in weaker_rows))
     return new, row, soft, sense
 
 
@@ -394,7 +404,7 @@ def main():
         star = '*' if stored.rstrip().endswith('*') else ''
         text = format_value(new) + star
         stored_num = fnum(stored.rstrip('*'))
-        if not soft and already_exact(new, text, stored, stored_num, sense):
+        if not soft and valid_solve(name, row) and already_exact(new, text, stored, stored_num, sense):
             unchanged.append(name)
             continue
         why, acceptable = check_row(name, new, stored, stored_num, row, sense)
@@ -424,7 +434,7 @@ def main():
     if args.verbose:
         for n, a, b in updated:
             print('    %-40s %s -> %s' % (n, a, b))
-    print('Already exact:  %d (same text, float noise, or a tightening within 1e-12 relative)'
+    print('Already exact:  %d (same text, float noise the cutoff covers, or a tightening within 1e-12 relative)'
           % len(unchanged))
     print('Flagged:        %d (not written; --accept-flagged NAME writes a row marked "can accept" after a '
           'look; a row marked "solve again" cannot be accepted)' % len(flagged))
