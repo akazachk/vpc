@@ -192,7 +192,7 @@ line,instance,path,path_status,stored_value,set,reasons,tier,signal,signal_value
 191,buildingenergy,original/miplib2017/buildingenergy,verified,33283.85324,miplib2017,dec5-6,T6,none,,,,,,solu_opt,33283.853236,"miplib2017-v38.solu: more digits, agrees within rounding; kept: only a solve shows the exact optimum"
 192,ci-s4,original/miplib2017/ci-s4,derived,3336.239848,miplib2017,dec5-6,T6,none,,,,,,solu_opt,3336.23984845,"miplib2017-v38.solu: more digits, agrees within rounding; kept: only a solve shows the exact optimum"
 193,co-100,original/miplib2017/co-100,verified,2639942.06,miplib2017,dec<=4,T6,none,,,,,,solu_same,2639942.06,"miplib2017-v38.solu: solu agrees, no extra digits"
-194,control20-5-10-5,original/miplib2017/control20-5-10-5,derived,4.06206E+14,miplib2017,enotation,T6,none,,,,,,solu_opt,406205618311810,"miplib2017-v38.solu: more digits, agrees within rounding; kept: only a solve shows the exact optimum"
+194,control20-5-10-5,original/miplib2017/control20-5-10-5,derived,406205618311810,miplib2017,wide_int,T6,none,,,,,,solu_same,406205618311810,"miplib2017-v38.solu: solu agrees, no extra digits"
 195,ds,original/miplib2017/ds,derived,93.52,miplib2017,dec<=4,T6,none,,,,,,solu_same,93.52,"miplib2017-v38.solu: solu agrees, no extra digits"
 196,dws008-03,original/miplib2017/dws008-03,derived,62831.76335,miplib2017,dec5-6,T6,none,,,,,,solu_opt,62831.7633546923,"miplib2017-v38.solu: more digits, agrees within rounding; kept: only a solve shows the exact optimum"
 197,eilA101-2,original/miplib2017/eilA101-2,verified,880.920108,miplib2017,dec5-6,T6,none,,,,,,solu_opt,880.9201079999999,"miplib2017-v38.solu: more digits, agrees within rounding; kept: only a solve shows the exact optimum"
