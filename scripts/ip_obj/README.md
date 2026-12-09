@@ -5,18 +5,22 @@ With `bb_strategy` bit 8192 (`use_best_bound`), vpc gives the solver a cutoff at
 optimum is 2666.69924677...), and a value rounded down cuts off the true optimum. The files here
 list those rows, solve them to gap 0 with Gurobi, and write the proven values back.
 
+Only the **original** models are solved. The `_presolved` rows are left as they are: the presolved
+models will be presolved again with Gurobi 14 for the rerun, and their values redone then.
+
 | File | What it is |
 | --- | --- |
-| `rounded_instances.csv` | the list: one line per row of `data/ip_obj.csv` to recompute, easiest first |
-| `build_list.py` | rebuilds the list from the repository (and, optionally, checks the paths on disk) |
-| `solve_optima.py` | solves the list with Gurobi (MIPGap=0, MIPGapAbs=0), appending to a CSV; resumable, parallel, pinned |
+| `rounded_instances.csv` | the list: one line per original-model row of `data/ip_obj.csv` to recompute (356 lines), easiest first |
+| `build_list.py` | rebuilds the list from the repository, and with `--instance-dir` checks which files are on disk |
+| `solve_optima.py` | solves the list with Gurobi to gap 0 with tight tolerances, appending to a CSV; resumable, parallel, pinned |
 | `merge_optima.py` | writes the proven optima into `data/ip_obj.csv` (standard library only) |
+| `instance_paths.py` | the file lookup shared by `build_list.py` and `solve_optima.py` |
 
 ## Commands for rupert5
 
-Assumes the instances are under `~/instances` (as for `scripts/rerun28`), Gurobi 14 is installed
-with `GUROBI_HOME` set, and the license is where Gurobi finds it (`GRB_LICENSE_FILE`, or
-`~/gurobi.lic`, or `/opt/gurobi/gurobi.lic`).
+Assumes Gurobi 14 is installed with `GUROBI_HOME` set and the license is where Gurobi finds it
+(`GRB_LICENSE_FILE`, or `~/gurobi.lic`, or `/opt/gurobi/gurobi.lic`). Instances are looked up
+under `~/instances` unless `--instance-dir` says otherwise (see [Missing instances](#missing-instances)).
 
 ### 1. gurobipy for Gurobi 14
 
@@ -31,36 +35,47 @@ python3 -m pip install --user 'gurobipy==14.*'
 python3 -c "import gurobipy as gp; print(gp.gurobi.version())"   # expect (14, 0, x)
 ```
 
-The pip package carries its own copy of the Gurobi library. It uses your full license only if it
-finds the license file; otherwise it falls back to a size-limited license, and solves fail with
-"Model too large for size-limited license". If that happens, `export GRB_LICENSE_FILE=/path/to/gurobi.lic`.
-If your Gurobi installation still ships `$GUROBI_HOME/bin/gurobi.sh` (its bundled Python), you can run
-`$GUROBI_HOME/bin/gurobi.sh scripts/ip_obj/solve_optima.py ...` instead of `python3 scripts/ip_obj/solve_optima.py ...`.
+**Size-limited license.** The pip package carries its own copy of the Gurobi library. It uses your
+full license only if it finds the license file; otherwise it falls back to a size-limited license
+(at most 2000 variables and 2000 constraints). You can tell by:
+- the line `Restricted license - for non-production use only - expires ...` when gurobipy starts;
+- solves failing with `Model too large for size-limited license`;
+- `solve_optima.py` itself: before starting the workers it starts a Gurobi environment and solves a
+  model with 2001 variables, and stops with a message if there is no license or the license is
+  size-limited (`--allow-size-limited` goes on anyway).
+
+Fix it with `export GRB_LICENSE_FILE=/path/to/gurobi.lic`. If your Gurobi installation still
+ships `$GUROBI_HOME/bin/gurobi.sh` (its bundled Python), you can run
+`$GUROBI_HOME/bin/gurobi.sh scripts/ip_obj/solve_optima.py ...` instead.
 
 To force the command line tool: `--backend gurobi_cl`. It writes a JSON result file
-(`ResultFile=<tmp>.json`), which is parsed for the status, objective, bound, gap, runtime and node
-count. If no JSON file is written, the status and values are read from the log; the log has only
-about 13 significant digits, so the row's `note` says so and `merge_optima.py` does not use it.
+(`ResultFile=<tmp>.json`), which is parsed for the status, objective, bound, gap, runtime, node
+count and violations. If no JSON file is written, the status and values are read from the log; the
+log has only about 13 significant digits, so the row's `note` says so and `merge_optima.py` does
+not use it.
 
-### 2. Optional: check the paths and sort the lines that have no saved time
+### 2. Check which instance files are on disk
 
 ```bash
 cd ~/repos/vpc            # or wherever the vpc clone is
 git fetch origin && git checkout claude/ip-obj-precision-112
-python3 scripts/ip_obj/build_list.py --instance-dir ~/instances
+python3 scripts/ip_obj/build_list.py --instance-dir ~/instances --instance-dir data/instances \
+  --missing-out ~/ip_obj_missing.csv
 ```
 
-This rewrites `rounded_instances.csv` in place. Each `path_status` gets `found`,
-`found_elsewhere` (the path was replaced by the only file with that name in another set
-directory), or `missing`, and the lines with no saved time move from tier T6 to T5, sorted by the
-nonzeros read from their MPS files (reading the larger files takes a few minutes). Without this
-step, `solve_optima.py` does the same path fallback on its own, per instance.
+This prints how many list files were found and how many are missing, per set folder, and writes the
+missing ones to `--missing-out`. It also rewrites `rounded_instances.csv` in place: each
+`path_status` gets `found`, `found:<layout>` or `missing`, and lines with no saved time move from
+tier T6 to T5, sorted by the nonzeros read from their MPS files. Do this before step 3 so you know
+how much of the list will run; `solve_optima.py` does the same lookup on its own if you skip it.
 
 ### 3. Sanity test on 3 lines
 
 ```bash
-python3 scripts/ip_obj/solve_optima.py --max-lines 3 --dry-run      # shows the files it would read
-python3 scripts/ip_obj/solve_optima.py --max-lines 3 --time-limit 60 --out ~/ip_obj_test.csv
+python3 scripts/ip_obj/solve_optima.py --instance-dir ~/instances --instance-dir data/instances \
+  --max-lines 3 --dry-run       # shows the files it would read and the MIP starts it found
+python3 scripts/ip_obj/solve_optima.py --instance-dir ~/instances --instance-dir data/instances \
+  --max-lines 3 --time-limit 60 --out ~/ip_obj_test.csv
 column -s, -t < ~/ip_obj_test.csv | less -S
 python3 scripts/ip_obj/merge_optima.py ~/ip_obj_test.csv --dry-run -v
 ```
@@ -69,36 +84,71 @@ python3 scripts/ip_obj/merge_optima.py ~/ip_obj_test.csv --dry-run -v
 
 ```bash
 nohup python3 scripts/ip_obj/solve_optima.py \
-  --jobs 8 --cpus 0,2,4,6,8,10,12,14 --threads 1 --time-limit 300 \
+  --instance-dir ~/instances --instance-dir data/instances \
+  --jobs 8 --cpus 0,2,4,6,8,10,12,14 --threads 1 --time-limit 300 --mem-limit-gb 12 \
   --out ~/ip_obj_solves.csv --log-dir ~/ip_obj_logs > ~/ip_obj_solves.out 2>&1 &
 tail -f ~/ip_obj_solves.out
 ```
 
-- One worker per CPU in `--cpus`; each worker is pinned with `os.sched_setaffinity` to its own CPU
-  (to its own `--threads` CPUs if `--threads` > 1), and Gurobi runs inside it. On the i9-13900K the
-  even CPUs 0-14 are one hardware thread on each P-core (`lscpu -e=CPU,CORE,MAXMHZ`), as in
-  `scripts/rerun28/run_rerun.sh`. Timing does not matter here, only the values, so you may add
-  E-cores for throughput (e.g., `--jobs 24 --cpus 0,2,4,6,8,10,12,14,16,17,...,31`) if memory allows.
-- The list is sorted easiest first, so a slice gets the most instances per hour:
-  `--max-lines 333` covers the lines with a saved time (tiers T1-T4); `--start 334` the rest.
-- Each finished instance is appended to `--out` and flushed under a lock, so stopping the run (Ctrl-C,
-  `kill`, a reboot) loses only the solves that were running. A solve that Gurobi reports as
-  INTERRUPTED (Ctrl-C) is not written.
-- Other options: `--only name1,name2`, `--param NumericFocus=1` (any Gurobi parameter, repeatable),
-  `--backend gurobi_cl`, `--gurobi-cl /path/to/gurobi_cl`.
+- **Tolerances.** Every solve uses MIPGap=0, MIPGapAbs=0 and, by default, IntegralityFocus=1,
+  IntFeasTol=1e-9, FeasibilityTol=1e-9. With Gurobi's default tolerances (1e-5, 1e-6) an "optimal"
+  solution can sit just below the exact optimum (e.g., 46.74999866786624 for 46.75), and the 1e-7
+  cutoff would then cut off the exact optimum. `--param Name=Value` overrides any of these (and sets
+  any other Gurobi parameter, e.g. `--param NumericFocus=1`); the row's `params` column records what
+  was used. On 22 small models from `data/instances`, the tight tolerances gave the same objective as
+  the defaults up to the last one or two digits, in about the same time (noswot: 136 s vs 70 s).
+- **Memory.** `--mem-limit-gb` sets Gurobi's SoftMemLimit per solve; a solve that reaches it ends
+  with status MEM_LIMIT instead of taking the machine down. 12 GB × 8 jobs fits a 128 GB machine with
+  room to spare; set it to about (RAM − 16 GB) / jobs for rupert's actual RAM (`free -g`).
+- **CPUs.** One worker per job; with `--cpus`, worker k is pinned with `os.sched_setaffinity` to its
+  own `--threads` CPUs, and Gurobi runs inside it. On the i9-13900K the even CPUs 0-14 are one
+  hardware thread on each P-core (`lscpu -e=CPU,CORE,MAXMHZ`), as in `scripts/rerun28/run_rerun.sh`.
+  Timing does not matter here, only the values, so you may add E-cores for throughput (e.g.,
+  `--jobs 24 --cpus 0,2,4,6,8,10,12,14,16,17,...,31`) if memory allows.
+- **Slices.** The list is sorted easiest first, so a slice gets the most instances per hour:
+  `--max-lines 163` covers tiers T1-T3 (saved time under 600 s), `--max-lines 180` T1-T4 (every
+  line with a saved time); `--start 181` the rest.
+- **MIP starts.** For an original model, `<sol-dir>/<set>/<name>_gurobi.mst.gz`, then
+  `<sol-dir>/<name>_gurobi.mst.gz` (`--sol-dir`, default `~/solutions`; plain `.mst` is taken too) is
+  loaded after the model is read and before the solve. `<set>` is the set in the list path
+  (e.g. `miplib2017`), or the set folder the model was found in. A `_presolved_gurobi.mst.gz` file is
+  never used. The row records the file (`mip_start`) and what Gurobi's log said about it
+  (`mip_start_result`: `accepted obj=X`, `rejected`, `not read: ...`). A start only gives Gurobi an
+  incumbent: the tolerances, the gap-0 proof and the merge's violation checks are the same with or
+  without it. `--no-mip-start` loads none.
+- Other options: `--only name1,name2`, `--backend gurobi_cl`, `--gurobi-cl /path/to/gurobi_cl`,
+  `--require-all` (stop if any file is missing).
+
+**Stopping.** Each finished instance is appended to `--out` and flushed under a lock, so stopping
+loses only the solves that are running; a solve that Gurobi reports as INTERRUPTED is not written
+and runs again next time.
+- Ctrl-C (in the foreground), or `kill <PID>` (SIGTERM) to the main process (also `kill -HUP <PID>`
+  when it was not started under `nohup`): the running solves are interrupted, the workers stop, and
+  the script exits.
+- `kill -- -<PGID>` stops the whole process group at once (`ps -o pgid= -p <PID>` gives the PGID;
+  under `nohup ... &` from an interactive shell it is usually the PID itself).
+- Under `nohup`, closing the terminal (SIGHUP) does not stop the run.
 
 ### 5. Resume, and retry with more time
 
-Run the same command again: instances already in `--out` are skipped. To try again the ones that
-hit the time limit, with a longer limit:
+Run the same command again: instances already in `--out` are skipped. Instances whose file was
+missing are not written to `--out` (they are listed in `<out>.missing.txt`), so a later run with
+another `--instance-dir` picks them up. To try again the ones that hit the time limit, with a
+longer limit:
 
 ```bash
-python3 scripts/ip_obj/solve_optima.py --jobs 8 --cpus 0,2,4,6,8,10,12,14 --time-limit 3600 \
+python3 scripts/ip_obj/solve_optima.py --instance-dir ~/instances --instance-dir data/instances \
+  --jobs 8 --cpus 0,2,4,6,8,10,12,14 --time-limit 3600 --mem-limit-gb 12 \
   --retry TIME_LIMIT --out ~/ip_obj_solves.csv --log-dir ~/ip_obj_logs
 ```
 
-(`--retry` takes any statuses, e.g. `TIME_LIMIT,ERROR,MISSING_FILE`; the new rows are appended,
-and the last row of an instance decides whether it is done.)
+(`--retry` takes any statuses, e.g. `TIME_LIMIT,MEM_LIMIT,ERROR`; the new rows are appended, and the
+last row of an instance decides whether it is done.)
+
+**An output file from the first version of the script** (without the `max_vio`, `params`, ...
+columns) is upgraded in place on the next run: the old file is copied to `<out>.v1.bak`, the header
+gets the new columns, the old rows are kept, and their instances are solved again with the tight
+tolerances (the merge does not use the old rows; see step 6).
 
 ### 6. Merge into `data/ip_obj.csv` (dry run first)
 
@@ -108,99 +158,157 @@ python3 scripts/ip_obj/merge_optima.py ~/ip_obj_solves.csv
 git diff --stat data/ip_obj.csv && git diff data/ip_obj.csv | less
 ```
 
-The merge uses a row only if its status is OPTIMAL and |objective − bound| ≤ 1e-9 · max(1, |objective|).
-It changes only the value field of the rows it updates, written with `repr()` (the shortest text
-that reads back as the same double; an integral value as an integer), keeps a trailing `*`, and
-keeps every other byte: the UTF-8 BOM, the CRLF line endings, row order, the SET column.
-It flags, and does not write, a row where the new value disagrees with the stored one beyond
-rounding: rounding the new value to the stored value's last digit (for E notation, its last
-significant digit) must give the stored value, give or take one unit in that place. Look at the
-flagged rows, and write any you trust with `--accept-flagged name1,name2`. With several solve files,
-pass them all; rows of one instance whose proven values differ by more than 1e-9 are flagged.
-The summary counts rows updated, already exact, flagged, not proven, and missing (no solve yet).
+A row is proven if its status is OPTIMAL, |objective − bound| ≤ 1e-9 · max(1, |objective|), and it
+was not read from a gurobi_cl log. The merge then **flags** it (prints it with the reason and does not
+write it) when:
+1. it comes from the first version of `solve_optima.py` (no violations or tolerances recorded);
+2. the solved file is not an original model (by its name or folders);
+3. the solution's largest violation (`max_vio`) is missing or above 1e-9;
+4. the new value disagrees with the stored one beyond rounding: rounding the new value to the
+   stored value's last digit (for E notation, its last significant digit) must give the stored
+   value, give or take one unit in that place;
+5. the new value would tighten the cutoff (lower for a minimization model, higher for a
+   maximization model, any change if the sense is unknown) and the solve did not use
+   IntFeasTol ≤ 1e-9 and FeasibilityTol ≤ 1e-9 (a looser value is harmless).
+
+A new value within 1e-12 (relative) of the stored one counts as already exact and is not written
+(e.g., 788.263 vs 788.2629999999999). Solves of one instance whose proven values differ by more
+than 1e-9 are flagged. `_presolved` rows are never written; the summary counts them as "not
+re-solved (presolved; redo after Gurobi 14 presolve)".
+
+Rule 4 always flags the `near_int` lines (14, e.g. noswot stores -41.00000885 and the optimum is
+-41): their stored value is a solver's tolerance-level output, not a rounding of the optimum, so
+the new value is meant to differ. It also flags real errors in the stored values (in a test on the
+models in `data/instances`, bell4 stores 18541484.24 and Gurobi 14 proves 18541484.198). Look at
+each flagged row; if its row in the solve file is OPTIMAL with gap 0, `max_vio` ≤ 1e-9 and the tight
+`params`, and the stored value is plausibly a tolerance artifact or a typo, write it with
+`--accept-flagged name1,name2`. Do not accept rows flagged for rules 1-3 or 5; solve them again
+instead.
+
+The merge changes only the value field of the rows it updates, written with `repr()` (the shortest
+text that reads back as the same double; an integral value as an integer), keeps a trailing `*`, and
+keeps every other byte: the UTF-8 BOM, the CRLF line endings, row order, the SET column. With
+several solve files, pass them all. The summary counts rows updated, already exact, flagged, not
+proven, missing (no solve yet), and not re-solved.
+
+## Missing instances
+
+`solve_optima.py` looks up every file before it starts and prints
+`Files: found N (...), missing M (by set: ...)`. The missing ones are written to `<out>.missing.txt`
+(instance, list path, where it looked) and skipped; `--require-all` stops instead. To see the
+missing ones without solving, use step 2 (`build_list.py ... --missing-out FILE`) or
+`solve_optima.py ... --dry-run`.
+
+**Expected layout.** `<dir>/original/<set>/<name>.mps[.gz|.bz2]`, e.g.
+`~/instances/original/miplib2017/misc04.mps.gz`. `--instance-dir` can be given several times; the
+directories are searched in order, and in each one these layouts are tried, best first:
+
+| layout | file | e.g. |
+| --- | --- | --- |
+| `exact` | `<dir>/original/<set>/<name>.mps*` | the list path |
+| `other_set` | `<dir>/original/*/<name>.mps*` | the file is in another set folder |
+| `flat` | `<dir>/<name>.mps*` | how the MIPLIB 2017 collection archive unpacks |
+| `one_level` | `<dir>/*/<name>.mps*` | one folder of any name |
+
+Only a file named exactly `<name>` is taken, and a file under a `presolved*` folder is skipped, so
+an original line never resolves to a presolved model. The row records the file used, its
+`instance_dir`, and the layout (`found_as`).
+
+**MIPLIB 2017.** 279 of the 356 lines are `original/miplib2017`. Download the MIPLIB 2017
+collection yourself and unpack it to `~/instances/original/miplib2017/` (the `flat` layout also works
+if you pass that folder as an `--instance-dir`). The coral (33 lines), miplib2010 (20), miplib2003 (5),
+miplib2 (10), miplib3 (7) and neos (2) originals are not part of that download as such; where the
+collection has an instance of the same name, the `other_set` (or `flat`) layout finds it there.
+
+**The repository's own instances.** `data/instances` (79 files: `original/miplib2`,
+`original/miplib3`, `original/neos`) covers the miplib2, miplib3 and neos lines; pass it as a
+second directory: `--instance-dir ~/instances --instance-dir data/instances` (26 list lines are
+found there).
+
+**A different layout, or not on disk?** For a name from `<out>.missing.txt`:
+
+```bash
+find ~/instances -name 'misc04.mps*' -print -quit
+```
+
+If this prints a path, the file is there in a layout the lookup does not try (deeper than two
+folders): pass its folder as another `--instance-dir`. If it prints nothing, the file is not on disk.
 
 ## How the list was made
 
 `python3 scripts/ip_obj/build_list.py` (no arguments) reproduces `rounded_instances.csv` from
-`data/ip_obj.csv`, the instance lists, and `results/saved/`.
+`data/ip_obj.csv`, the instance lists, and `results/saved/`. `--include-presolved` also lists the
+`_presolved` rows (712 lines in all).
 
-**Which rows (726 lines; reasons in the `reasons` column).** A numeric row is listed if:
+**Which rows (356 lines; reasons in the `reasons` column).** A numeric row of an original model is
+listed if:
 
 | reason | rule | lines |
 | --- | --- | --- |
-| `dec<=4` | non-integer with 1-4 decimals (the criterion in issue #112) | 442 |
-| `dec5-6` | non-integer with 5 or 6 decimals: rounding at the last digit can be off by 5e-6 or 5e-7, more than the 1e-7 tolerance. Many fill exactly 11 characters, the width of Excel's "General" format (the file is an Excel export: BOM, CRLF), e.g. a1c1s1's 11503.44413 | 212 |
-| `enotation` | E notation (e.g., bmocbd's -3.2041E+13), i.e., Excel cut it to 5-6 significant digits | 18 |
-| `wide_int` | integer with 10 or more digits, which in 11 characters cannot show a fraction (neos-1225589 stores 1231065192; Gurobi 10 found 1231065191.85) | 38 |
-| `near_int` | non-integer within 1e-4 of an integer, at most 11 digits: a solver's tolerance-level output (noswot stores -41.00000885; Gurobi 10 finds -41, so the stored value is below the optimum) | 28 |
+| `dec<=4` | non-integer with 1-4 decimals (the criterion in issue #112) | 221 |
+| `dec5-6` | non-integer with 5 or 6 decimals and fewer than 13 significant digits: rounding at the last digit can be off by 5e-6 or 5e-7, more than the 1e-7 tolerance. Many fill exactly 11 characters, the width of Excel's "General" format (the file is an Excel export: BOM, CRLF), e.g. a1c1s1's 11503.44413. With 13 or more digits (e.g., 13796452423.08137) the value is full precision | 99 |
+| `enotation` | E notation (e.g., bmocbd's -3.2041E+13), i.e., Excel cut it to 5-6 significant digits | 9 |
+| `wide_int` | integer with 10 or more digits, which in 11 characters cannot show a fraction (neos-1225589 stores 1231065192; Gurobi 10 found 1231065191.85) | 19 |
+| `near_int` | non-integer within 1e-4 of an integer, at most 11 digits: a solver's tolerance-level output (noswot stores -41.00000885; the optimum is -41, so the stored value is below the optimum) | 14 |
 
 (A line can have two reasons.) Values with 7 or more decimals are otherwise kept: their rounding error
 is at most 5e-8. Full-precision best known values such as n3700's `1218974.9999999998*` are not
 listed. Integers, `?`, `Infeasible`, `Unbounded`, and empty values are not listed. Rows marked `*`
-(best known, not proven optimal) that meet a rule are listed (64 lines), in the last tier.
+(best known, not proven optimal) that meet a rule are listed (26 lines), in the last tier.
 
 **Paths.** `path` is relative to the instance root, as in `scripts/rerun28/prepare_rerun.sh`
-(`<instance_dir>/<path>.mps[.gz|.bz2]`). `verified` (458 lines) means the path appears in
+(`<instance_dir>/<path>.mps[.gz|.bz2]`). `verified` (257 lines) means the path appears in
 `data/batches/*.instances`, `data/batches/{original,presolved}/*.batch`, `data/experiments/*.test`,
 `data/instances/`, `scripts/rerun28/pairs.csv`, or the `filename` column of `results/saved/*.csv`
 (run on rupert); where several set directories appear, the one matching the SET column is used.
-`derived` (268 lines) means `original/<SET>/<name>` or `presolved_gurobi/<SET>/<name>`, not seen in the
-repository. Step 2 above checks all of them on disk.
+`derived` (99 lines) means `original/<SET>/<name>`, not seen in the repository.
 
-**`_presolved` rows are their own lines (363 of 726), solved from their own model.** The stored
-values of X and X_presolved are equal for all 1,466 pairs in the file, but the presolved model
-does not always have the original's optimum. In the saved Gurobi 10 runs of `vpc-preprocess.csv`
-(bound equal to the objective):
-- `ej`, `enlight8`, `enlight13`, `enlight15`, `enlight_hard`, `flugpl`, `h80x6320`: the presolved
-  model has 0 rows and 0 columns and optimum 0, while the stored values are 25508, 27, 71, 69, 37,
-  1201500, 3700. Gurobi's presolve solved the whole model, and the written model does
-  not keep its objective value.
-- `rocI-3-11`: -50403 for the original, -50303 for the presolved model.
-- `neos-3661949-lesse_presolved`: 689000000, vs the stored 688995225; `control30-3-2-3_presolved`:
-  -21.4017, vs the stored -17.25658927.
-The presolved files come from `presolveModelWithGurobi` in `src/test/GurobiHelper.cpp`
-(`GRBModel::presolve()`, then `model.write`), so they should keep the objective constant whenever
-presolve leaves a model, but the repository cannot show that for every file.
-So the merge updates a `_presolved` row only from a solve of the presolved model, never from the
-original's, and prints (for information) the pairs whose proven optima differ.
+**Why the presolved rows are separate.** The stored values of X and X_presolved are equal for all
+1,466 pairs in the file, but the presolved model does not always have the original's optimum. In the
+saved Gurobi 10 runs of `vpc-preprocess.csv` (bound equal to the objective): the presolved models of
+`ej`, `enlight8`, `enlight13`, `enlight15`, `enlight_hard`, `flugpl` and `h80x6320` have 0 rows and
+0 columns and optimum 0 (Gurobi's presolve solved the whole model, and the written model does not
+keep its objective value); `rocI-3-11` has -50403 for the original and -50303 for the presolved
+model. So a `_presolved` row can only be redone from its own presolved model, which is left for the
+Gurobi 14 presolve.
 
 **Order (easiest first).** Each line uses the best signal available for it, in this order:
-1. Saved no-cut branch-and-bound runs in `results/saved/` on the same model (only 2 lines use the other
-   version of the instance as a proxy, as the `signal` column says). All are Gurobi 10, one thread,
-   presolve off (`bb_strategy=536`), default MIPGap 1e-4:
+1. Saved no-cut branch-and-bound runs in `results/saved/` of the original model. Where there are
+   none, the runs of its presolved model are used as a fallback (2 lines, mas074 and mas076; the
+   `signal` column says so). All are Gurobi 10, one thread, presolve off (`bb_strategy=536`), default
+   MIPGap 1e-4:
    - `vpc-preprocess.csv`: Gurobi 10.0.2, 1 run per model, time limit 7200 s, on the original model
      (ORIG) and on the presolved model (CLEANED);
    - `vpc-bb0bb.csv`, `vpc-bb0.csv`, `vpc-rounds.csv`, `vpc-sparse.csv`, `vpc-disjset.csv`: Gurobi 10.0.3,
      7 seeds, time limit 3600 s, presolved models (the no-cut "REF" runs);
    - `vpc-bb.csv`: Gurobi 10.0.1, 1 run, time limit 3600 s, presolved models.
-   The signal is the median time over all saved runs of the model. All B&B runs saved in
-   `results/saved/` are Gurobi runs; there are no saved Cbc B&B times.
+   The signal is the median time over all saved runs of the model.
 2. MIPLIB 2017 easy/hard/open tags: not in the repository, and the MIPLIB site could not be reached
    from the environment where the list was built, so no line uses them.
 3. Size: nonzeros from the saved results or the MPS file (only with `--instance-dir`, step 2).
 4. Otherwise no signal.
 
-| tier | signal | lines |
-| --- | --- | --- |
-| T1 | saved median time < 10 s | 203 |
-| T2 | saved median time 10-60 s | 67 |
-| T3 | saved median time 60-600 s | 63 |
-| T4 | saved median time ≥ 600 s | 38 |
-| T5 | no saved time; nonzeros from the MPS file (empty until step 2) | 0 |
-| T6 | no signal (mostly MIPLIB 2017 instances outside the saved experiments) | 222 |
-| T7 | median saved run hit the time limit (3600/7200 s); sorted by the smallest final gap | 69 |
-| T8 | best known only (`*`); within it, the same order (all 64 are T6 now) | 64 |
+| tier | signal | lines | last line |
+| --- | --- | --- | --- |
+| T1 | saved median time < 10 s | 94 | 94 |
+| T2 | saved median time 10-60 s | 36 | 130 |
+| T3 | saved median time 60-600 s | 33 | 163 |
+| T4 | saved median time ≥ 600 s | 17 | 180 |
+| T5 | no saved time; nonzeros from the MPS file (empty until step 2) | 0 | |
+| T6 | no signal (mostly MIPLIB 2017 instances outside the saved experiments) | 111 | 291 |
+| T7 | median saved run hit the time limit (3600/7200 s); sorted by the smallest final gap | 39 | 330 |
+| T8 | best known only (`*`); within it, the same order (all 26 are T6 now) | 26 | 356 |
 
 T7 comes after T6 on purpose: Gurobi 10 did not solve those models in one to two hours, so they
 are unlikely to finish in a few minutes, while a line with no signal might.
 
 **Rough estimate** (one thread each; the saved times are Gurobi 10 with presolve off and gap 1e-4,
-and closing the gap to exactly 0 can take much longer, so this is only a guess):
-- under 1 minute: about 200-270 lines (203 lines have a saved time under 10 s, 270 under 60 s);
-- under 10 minutes: about 280-360 lines (333 have a saved time under 600 s, plus some of the 222
+and closing the gap to exactly 0 with tight tolerances can take longer, so this is only a guess):
+- under 1 minute: about 100-130 lines (94 have a saved time under 10 s, 130 under 60 s);
+- under 10 minutes: about 150-200 lines (163 have a saved time under 600 s, plus some of the 111
   lines without a signal).
-With `--time-limit 300` on 8 CPUs, the whole list takes at most 726 × 300 s / 8 ≈ 7.6 h, and in
-practice about 5 h, since the first ~270 lines take seconds.
+With `--time-limit 300` on 8 CPUs, the whole list takes at most 356 × 300 s / 8 ≈ 3.7 h, and in
+practice less, since the first ~130 lines take seconds.
 
 The list also carries `saved_grb10_obj`: a saved Gurobi 10 objective whose saved bound equals it, if
 any, for comparison with the new value (it is not used by the merge).

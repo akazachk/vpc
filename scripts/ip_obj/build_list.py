@@ -10,7 +10,9 @@ Standard library only. See scripts/ip_obj/README.md for the selection rule and t
 
 Selection (a row is listed if any reason applies; the reasons are in the "reasons" column):
   dec<=4     non-integer value with 1-4 decimals (the criterion in issue #112)
-  dec5-6     non-integer value with 5 or 6 decimals: rounding at the last digit can be off by up to
+  dec5-6     non-integer value with 5 or 6 decimals and fewer than 13 significant digits (with 13 or
+             more, e.g. nb10tb's 13796452423.08137*, the value is full precision): rounding at the
+             last digit can be off by up to
              5e-6 or 5e-7, more than the 1e-7 cutoff tolerance (many of these fill exactly 11
              characters, the width of Excel's "General" format, i.e., they were cut by Excel)
   enotation  value in E notation (e.g., -3.2041E+13): Excel shortened it to 6 significant digits
@@ -24,10 +26,16 @@ Values with 7 or more decimals are otherwise kept (rounding error at most 5e-8).
 "?", "Infeasible", "Unbounded", and empty values are not listed. A value with a trailing "*" (a
 best known value, not proven optimal) is listed if it meets a rule above, in the last tier.
 
-Each _presolved row is its own line: the saved Gurobi results show presolved models whose optimum
-differs from the original's (e.g., ej_presolved, enlight*_presolved, flugpl_presolved: presolve
-solves the whole model and the objective constant is lost; rocI-3-11_presolved: -50303 vs -50403),
-so a presolved row is updated only from a solve of its own model.
+Only the original models are listed by default (Aleks, PR #117): the presolved models will be
+presolved again with Gurobi 14 for the rerun, so their stored values are redone then. With
+--include-presolved each _presolved row is listed as its own line too (the saved Gurobi results
+show presolved models whose optimum differs from the original's, e.g., ej_presolved,
+enlight*_presolved, flugpl_presolved: presolve solves the whole model and the objective constant
+is lost; rocI-3-11_presolved: -50303 vs -50403).
+
+A line is tiered by the saved no-cut B&B runs of its own model. Where its own model has none, the
+runs of the other version (for an original line, the presolved model) are used as a fallback, and
+the signal column says so.
 """
 import argparse
 import csv
@@ -37,6 +45,9 @@ import os
 import re
 import statistics
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from instance_paths import find_instance, set_folder  # noqa: E402
 
 ORIG_PREFIX = 'original'
 PRES_PREFIX = 'presolved_gurobi'
@@ -73,8 +84,8 @@ def classify(value):
     if dec_part.rstrip('0'):
         if len(dec_part) <= 4:
             reasons.append('dec<=4')
-        elif len(dec_part) <= 6:
-            reasons.append('dec5-6')
+        elif len(dec_part) <= 6 and len((int_part + dec_part).lstrip('0')) < 13:
+            reasons.append('dec5-6')  # with 13+ significant digits the value is full precision
         x = float(v)
         if len(int_part.lstrip('0') + dec_part) <= 11 and abs(x - round(x)) <= 1e-4:
             reasons.append('near_int')
@@ -277,21 +288,6 @@ def open_mps(path):
     return open(path, errors='replace')
 
 
-def find_instance_file(inst_dir, rel):
-    """Return (file, rel) for <inst_dir>/<rel>.mps[.gz|.bz2]; if absent, look for the same name in
-    any set directory under the same prefix (e.g., original/*/<name>); (None, rel) if none or several."""
-    for ext in ('.mps', '.mps.gz', '.mps.bz2'):
-        f = os.path.join(inst_dir, rel + ext)
-        if os.path.isfile(f):
-            return f, rel
-    prefix, name = rel.split('/', 1)[0], rel.rsplit('/', 1)[-1]
-    hits = sorted(set(glob.glob(os.path.join(inst_dir, prefix, '*', name + '.mps*'))))
-    hits = [h for h in hits if strip_ext(os.path.basename(h)) == name]
-    if len(hits) == 1:
-        return hits[0], strip_ext(os.path.relpath(hits[0], inst_dir))
-    return None, rel
-
-
 def mps_size(path):
     """(rows, cols, nonzeros) of an MPS file, without the objective row; None if unreadable."""
     rows, cols, nnz = 0, 0, 0
@@ -333,24 +329,34 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--vpc-dir', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
     ap.add_argument('--out', default=None, help='default: <vpc-dir>/scripts/ip_obj/rounded_instances.csv')
-    ap.add_argument('--instance-dir', default=None,
-                    help='optional: root of the instance tree (e.g. ~/instances). If given, each path is '
-                         'checked on disk (path_status found / found_elsewhere / missing) and lines '
-                         'with no saved time are sorted by the nonzeros read from their MPS file')
+    ap.add_argument('--instance-dir', action='append', default=[],
+                    help='optional, repeatable: root of an instance tree (e.g. ~/instances), searched in '
+                         'order. Each path is then checked on disk (path_status gets found, '
+                         'found:<layout>, or missing; see instance_paths.py) and lines with no saved '
+                         'time are sorted by the nonzeros read from their MPS file')
+    ap.add_argument('--include-presolved', action='store_true',
+                    help='also list the _presolved rows (default: original models only)')
+    ap.add_argument('--missing-out', default=None,
+                    help='with --instance-dir: write the missing lines (instance, path, set folder) here')
     args = ap.parse_args()
     vpc = os.path.abspath(args.vpc_dir)
     out = args.out or os.path.join(vpc, 'scripts', 'ip_obj', 'rounded_instances.csv')
 
+    roots = [os.path.abspath(os.path.expanduser(d)) for d in args.instance_dir]
     ip = read_ip_obj(os.path.join(vpc, 'data', 'ip_obj.csv'))
     paths = collect_paths(vpc)
     ev = collect_evidence(vpc)
 
     lines = []
+    n_pres_skipped = 0
     for name, value, set_ in ip:
         reasons, starred = classify(value)
         if not reasons:
             continue
         presolved = name.endswith(PRES_SUFFIX)
+        if presolved and not args.include_presolved:
+            n_pres_skipped += 1
+            continue
         base = name[:-len(PRES_SUFFIX)] if presolved else name
         prefix = PRES_PREFIX if presolved else ORIG_PREFIX
         cands = [p for p, _ in paths.get(name, []) if p.startswith(prefix + '/')]
@@ -360,16 +366,15 @@ def main():
             path, path_status = cands[0], 'verified'
         else:
             path, path_status = '%s/%s/%s' % (prefix, set_, name), 'derived'
-        if args.instance_dir:
-            f, newrel = find_instance_file(os.path.expanduser(args.instance_dir), path)
+        f = None
+        if roots:
+            f, root, kind, note = find_instance(roots, path)
             if f is None:
                 path_status += ',missing'
-            elif newrel != path:
-                path, path_status = newrel, path_status + ',found_elsewhere'
-            else:
+            elif kind == 'exact':
                 path_status += ',found'
-        else:
-            f = None
+            else:
+                path_status += ',found:' + kind
         # difficulty: the same model first, then the other version of the instance as a proxy
         other = base if presolved else base + PRES_SUFFIX
         s = summarize(ev.get(name))
@@ -382,12 +387,12 @@ def main():
             t = s[1]
             tier = 'T1' if t < 10 else 'T2' if t < 60 else 'T3' if t < 600 else 'T4'
             signal = 'median no-cut B&B time (s) over %d saved runs [%s]%s' % (
-                s[2], ', '.join(s[3]), ' of the %s model (proxy)' % ('original' if presolved else 'presolved') if proxy else '')
+                s[2], ', '.join(s[3]), ' (fallback: runs of the %s model; none saved for this model)' % ('original' if presolved else 'presolved') if proxy else '')
             sval, key = '%.3f' % t, t
         elif s is not None:
             tier = 'T7'
             signal = 'smallest final gap over %d saved runs, all at the time limit [%s]%s' % (
-                s[2], ', '.join(s[3]), ' of the %s model (proxy)' % ('original' if presolved else 'presolved') if proxy else '')
+                s[2], ', '.join(s[3]), ' (fallback: runs of the %s model; none saved for this model)' % ('original' if presolved else 'presolved') if proxy else '')
             sval, key = ('%.3g' % s[1]) if math.isfinite(s[1]) else 'inf', s[1]
         else:
             if size is None and f is not None:
@@ -431,7 +436,23 @@ def main():
     # summary
     from collections import Counter
     print('Wrote %d lines to %s' % (len(lines), out))
-    print('paths: %s' % dict(Counter(d['path_status'] for d in lines)))
+    if n_pres_skipped:
+        print('(%d _presolved rows with a rounded value not listed; --include-presolved lists them)' % n_pres_skipped)
+    print('signal from the other version of the model (fallback): %d' % sum('(fallback' in d['signal'] for d in lines))
+    print('paths: %s' % dict(sorted(Counter(d['path_status'] for d in lines).items())))
+    if roots:
+        miss = [d for d in lines if d['path_status'].endswith(',missing')]
+        found = len(lines) - len(miss)
+        print('on disk (%s): found %d, missing %d' % (', '.join(roots), found, len(miss)))
+        for k, n in sorted(Counter(set_folder(d['path']) for d in miss).items()):
+            print('  missing in %-32s %d' % (k, n))
+        if args.missing_out:
+            with open(args.missing_out, 'w', newline='') as fh:
+                w = csv.writer(fh, lineterminator='\n')
+                w.writerow(['instance', 'path', 'set_folder'])
+                for d in miss:
+                    w.writerow([d['instance'], d['path'], set_folder(d['path'])])
+            print('missing lines written to %s' % args.missing_out)
     print('reasons: %s' % dict(Counter(r for d in lines for r in d['reasons'].split(';'))))
     tiers = Counter(d['tier'] for d in lines)
     for t, desc in TIERS:

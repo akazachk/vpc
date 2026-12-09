@@ -1,0 +1,357 @@
+line,instance,path,path_status,stored_value,set,reasons,tier,signal,signal_value,rows,cols,saved_grb10_obj,saved_grb10_obj_source
+1,app2-2,original/miplib2017/app2-2,verified,212040.3571,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.003,335,1226,,
+2,gr4x6,original/miplib2017/gr4x6,verified,202.35,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.003,34,48,202.35,grb10.0.2:preprocess
+3,neos-1425699,original/miplib2017/neos-1425699,verified,3179698977,miplib2017,wide_int,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.003,89,105,,
+4,neos-501453,original/coral/neos-501453,verified,47454.61,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.004,40,165,,
+5,egout,original/miplib3/egout,verified,568.1007,miplib3,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.006,98,141,568.100699999999,grb10.0.2:preprocess
+6,app2-1,original/miplib2017/app2-1,verified,19294.125,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.007,1038,3283,,
+7,neos-3421095-cinca,original/miplib2017/neos-3421095-cinca,verified,44269368.14,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.008,1218,896,36590350.0,grb10.0.2:preprocess
+8,set1cl,original/miplib2/set1cl,verified,6484.25,miplib2,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.009,492,712,6484.25,grb10.0.2:preprocess
+9,p0291,original/miplib2/p0291,verified,5223.749,miplib2,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.013,252,291,5223.749,grb10.0.2:preprocess
+10,gen,original/miplib2017/gen,verified,112313.3627,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.017,780,870,,
+11,roy,original/coral/roy,verified,3208.9568,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.021,162,149,3208.9568,grb10.0.2:preprocess
+12,set1al,original/miplib2/set1al,verified,15869.75,miplib2,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.026,492,712,15869.75,grb10.0.2:preprocess
+13,pipex,original/miplib2/pipex,verified,788.263,miplib2,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.029,25,48,788.2630000000001,grb10.0.2:preprocess
+14,f2gap801600,original/miplib2017/f2gap801600,verified,86678.99998,miplib2017,dec5-6;near_int,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.041,80,1600,,
+15,neos-3636886-kereu,original/miplib2017/neos-3636886-kereu,verified,100001768.1,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.044,13198,13198,48.965628495999994,grb10.0.2:preprocess
+16,haprp,original/miplib2017/haprp,verified,3673280.681,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.045,1048,1828,3673280.681685,grb10.0.2:preprocess
+17,mod013,original/miplib2/mod013,verified,280.95,miplib2,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.048,62,96,280.9500000000001,grb10.0.2:preprocess
+18,neos-1599274,original/miplib2017/neos-1599274,verified,32075.6,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.073,1237,4500,32075.6,grb10.0.2:preprocess
+19,neos-4971100-bodrog,original/miplib2017/neos-4971100-bodrog,verified,-1.19209E-07,miplib2017,enotation,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.075,14998,11929,0.0,grb10.0.2:preprocess
+20,modglob,original/miplib2003/modglob,verified,20740508.09,miplib2003,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.090,291,422,,
+21,dsbmip,original/miplib2017/dsbmip,verified,-305.198175,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.094,1182,1886,-305.1981750095787,grb10.0.2:preprocess
+22,misc05,original/miplib2/misc05,verified,2984.5,miplib2,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.094,300,136,2984.499999999982,grb10.0.2:preprocess
+23,neos-530627,original/coral/neos-530627,verified,2995.2,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.094,113,103,2995.2,grb10.0.2:preprocess
+24,set1ch,original/miplib2003/set1ch,verified,54537.75,miplib2003,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.109,492,712,54537.75,grb10.0.2:preprocess
+25,gesa3_o,original/miplib3/gesa3_o,verified,27991042.65,miplib3,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.120,1224,1152,,
+26,misc06,original/miplib3/misc06,verified,12850.86074,miplib3,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.132,820,1808,,
+27,fiber,original/miplib2017/fiber,verified,405935.18,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.158,363,1298,405935.18,grb10.0.2:preprocess
+28,neos-1225589,original/miplib2010/neos-1225589,verified,1231065192,miplib2010,wide_int,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.160,675,1300,1231065191.85,grb10.0.2:preprocess
+29,neos-1058477,original/coral/neos-1058477,verified,0.55,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.161,1529,2805,0.54675702578534,grb10.0.2:preprocess
+30,neos-522351,original/coral/neos-522351,verified,17891.08,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.167,1705,1524,17891.077116,grb10.0.2:preprocess
+31,neos-3734794-moppy,original/miplib2017/neos-3734794-moppy,verified,5900905695,miplib2017,wide_int,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.170,4317,4418,5892077545.173739,grb10.0.2:preprocess
+32,gesa2,original/miplib2003/gesa2,verified,25779856.37,miplib2003,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.177,1392,1224,,
+33,misc01,original/miplib2/misc01,verified,563.5,miplib2,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.204,54,83,563.5,grb10.0.2:preprocess
+34,bell5,original/miplib3/bell5,verified,8966406.492,miplib3,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.215,91,104,,
+35,gesa3,original/miplib3/gesa3,verified,27991042.65,miplib3,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.215,1368,1152,,
+36,rgn,original/miplib3/rgn,verified,82.199999,miplib3,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.216,24,180,82.19999903999997,grb10.0.2:preprocess
+37,neos-880324,original/coral/neos-880324,verified,108.67,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.245,348,261,108.67000000000048,grb10.0.2:preprocess
+38,bell3b,original/miplib2/bell3b,verified,11786160.62,miplib2,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.272,123,133,,
+39,gesa2-o,original/miplib2003/gesa2-o,verified,25779856.37,miplib2003,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.330,1248,1224,,
+40,qnet1_o,original/miplib2017/qnet1_o,verified,16029.69268,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.331,456,1541,16029.692681,grb10.0.2:preprocess
+41,neos-717614,original/coral/neos-717614,verified,12250247.91,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.347,891,3049,,
+42,blend2,original/miplib2017/blend2,verified,7.598985,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.360,274,353,7.598984999999999,grb10.0.2:preprocess
+43,bell4,original/miplib2/bell4,verified,18541484.24,miplib2,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.361,105,117,,
+44,neos-555694,original/coral/neos-555694,verified,18.4,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.462,1948,4139,18.4,grb10.0.2:preprocess
+45,qnet1,original/miplib2017/qnet1,verified,16029.69268,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.469,503,1541,16029.692681,grb10.0.2:preprocess
+46,vpm2,original/miplib2003/vpm2,verified,13.75,miplib2003,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.517,234,378,13.75,grb10.0.2:preprocess
+47,app3,original/miplib2017/app3,verified,5751714.329,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.610,766,3080,5751714.328904197,grb10.0.2:preprocess
+48,misc04,original/miplib2/misc04,verified,2666.699,miplib2,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.612,1725,4897,2666.6992467784476,grb10.0.2:preprocess
+49,neos-555771,original/coral/neos-555771,verified,18.6,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.638,1978,4170,18.599999999999994,grb10.0.2:preprocess
+50,neos-612143,original/coral/neos-612143,verified,1795981.08,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.747,1842,9832,1795981.0833333335,grb10.0.2:preprocess
+51,rentacar,original/miplib2017/rentacar,verified,30356760.98,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.756,6803,9557,30356760.981021672,grb10.0.2:preprocess
+52,neos-612125,original/coral/neos-612125,verified,1844367.88,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.765,1795,9554,1844367.875,grb10.0.2:preprocess
+53,drayage-100-23,original/miplib2017/drayage-100-23,verified,103333.8741,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.766,4630,11090,103333.87407302856,grb10.0.2:preprocess
+54,h50x2450,original/miplib2017/h50x2450,verified,32906.88083,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.830,2549,4900,32906.880833994976,grb10.0.2:preprocess
+55,bell3a,original/miplib3/bell3a,verified,878430.316,miplib3,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.837,123,133,,
+56,neos-1413153,original/coral/neos-1413153,verified,105.12,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.888,2500,2451,105.12,grb10.0.2:preprocess
+57,neos-1223462,original/miplib2017/neos-1223462,verified,-751.0000001,miplib2017,near_int,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.933,5890,5495,-751.0,grb10.0.2:preprocess
+58,neos-612162,original/coral/neos-612162,verified,1772948.96,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],0.948,1859,9893,1772948.9583333335,grb10.0.2:preprocess
+59,neos-611838,original/coral/neos-611838,verified,1763966.71,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1.029,1876,9954,1763966.708333326,grb10.0.2:preprocess
+60,neos-1415183,original/coral/neos-1415183,verified,105.73,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1.168,2809,2757,105.72999999999593,grb10.0.2:preprocess
+61,neos-826812,original/miplib2010/neos-826812,verified,58.011,miplib2010,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1.255,6844,15864,58.01100000000001,grb10.0.2:preprocess
+62,neos-498623,original/miplib2017/neos-498623,verified,16.6,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1.357,2047,9861,16.599999999999994,grb10.0.2:preprocess
+63,blp-ir98,original/miplib2017/blp-ir98,verified,2342.315488,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1.402,486,6097,2342.315487999988,grb10.0.2:preprocess
+64,neos-775946,original/coral/neos-775946,verified,15.7,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1.580,6602,4710,15.699999618181806,grb10.0.2:preprocess
+65,neos-3610173-itata,original/miplib2017/neos-3610173-itata,verified,147.9999999,miplib2017,near_int,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1.631,747,844,148.0,grb10.0.2:preprocess
+66,neos-3703351-marne,original/miplib2017/neos-3703351-marne,verified,317056.2104,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1.665,4123,8827,317056.2103864033,grb10.0.2:preprocess
+67,neos-3761878-oglio,original/miplib2017/neos-3761878-oglio,verified,422769.0225,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1.719,3871,6489,422769.02254465374,grb10.0.2:preprocess
+68,neos2,original/miplib2017/neos2,verified,454.864697,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1.831,1103,2101,,
+69,neos-5078479-escaut,original/miplib2017/neos-5078479-escaut,verified,9682.338179,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1.935,3442,3471,8975.593476961283,grb10.0.2:preprocess
+70,h80x6320d,original/miplib2017/h80x6320d,verified,6382.099048,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],2.065,6558,12640,6382.099049986431,grb10.0.2:preprocess
+71,neos-862348,original/coral/neos-862348,verified,96.73,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],2.560,5801,3835,96.7299999999991,grb10.0.2:preprocess
+72,pg,original/miplib2017/pg,verified,-8674.342607,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],2.654,125,2700,,
+73,eild76,original/neos/eild76,verified,885.411847,neos,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],3.889,75,1898,885.4118469999994,grb10.0.2:preprocess
+74,drayage-25-23,original/miplib2017/drayage-25-23,verified,101282.647,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],4.108,4630,11090,101282.6470184326,grb10.0.2:preprocess
+75,mas284,original/neos/mas284,verified,91405.72368,neos,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],4.403,68,151,,
+76,neos3,original/coral/neos3,verified,368.842751,coral,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],4.593,1442,2747,368.84275100001423,grb10.0.2:preprocess
+77,mine-166-5,original/miplib2017/mine-166-5,verified,-566395707.9,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],5.536,8429,830,,
+78,drayage-25-32,original/miplib2017/drayage-25-32,verified,91395.84915,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],6.277,4630,11090,91395.84926605219,grb10.0.2:preprocess
+79,neos-504815,original/coral/neos-504815,verified,2296.22,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],6.450,1067,674,2296.220024799913,grb10.0.2:preprocess
+80,eil33-2,original/miplib2017/eil33-2,verified,934.007916,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],7.057,32,4516,934.0079159999998,grb10.0.2:preprocess
+81,neos-585467,original/miplib2017/neos-585467,verified,399.3739,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],7.388,2166,2116,399.3739178479998,grb10.0.2:preprocess
+82,drayage-25-27,original/miplib2017/drayage-25-27,verified,102183.5053,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],7.621,4630,11090,102183.50532531737,grb10.0.2:preprocess
+83,binkar10_1,original/miplib2017/binkar10_1,verified,6742.199884,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],7.681,1026,2298,,
+84,ab69-40-100,original/miplib2017/ab69-40-100,verified,-11186281442,miplib2017,wide_int,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],7.818,11911,12622,,
+85,drayage-100-12,original/miplib2017/drayage-100-12,verified,94941.58911,miplib2017,dec5-6,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],8.068,4630,11090,94941.58910751343,grb10.0.2:preprocess
+86,ab67-40-100,original/miplib2017/ab67-40-100,verified,-11186253442,miplib2017,wide_int,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],8.200,12092,12812,,
+87,neos-839859,original/coral/neos-839859,verified,9809653.22,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],8.221,3251,1975,,
+88,neos-585192,original/miplib2017/neos-585192,verified,461.1797,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],8.246,2628,2597,461.17971729601,grb10.0.2:preprocess
+89,n6-3,original/miplib2017/n6-3,verified,15174.9993,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],8.247,2760,7178,,
+90,ab71-20-100,original/miplib2017/ab71-20-100,verified,-10420305975,miplib2017,wide_int,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],8.253,6380,6689,,
+91,neos-595904,original/miplib2017/neos-595904,verified,64829.59,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],8.384,2452,4508,64829.59000000023,grb10.0.2:preprocess
+92,neos-603073,original/coral/neos-603073,verified,16790.24,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],8.600,992,1696,,
+93,mod011,original/miplib2017/mod011,verified,-54558535.59,miplib2017,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],9.294,4480,10958,,
+94,neos-803219,original/coral/neos-803219,verified,210.3,coral,dec<=4,T1,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],9.782,901,640,210.29999999999998,grb10.0.2:preprocess
+95,neos-631517,original/miplib2017/neos-631517,verified,11490666.67,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],10.269,351,1090,,
+96,ab51-40-100,original/miplib2017/ab51-40-100,verified,-10420305975,miplib2017,wide_int,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],11.106,11893,12675,,
+97,neos-1112782,original/miplib2017/neos-1112782,verified,5.71844E+11,miplib2017,enotation,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],11.236,2115,4140,,
+98,neos-430149,original/coral/neos-430149,verified,56.6,coral,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],11.274,990,395,56.59999999999928,grb10.0.2:preprocess
+99,neos-5051588-culgoa,original/miplib2017/neos-5051588-culgoa,verified,134.5,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],11.369,4144,3918,134.5,grb10.0.2:preprocess
+100,neos-593853,original/coral/neos-593853,verified,1171462873,coral,wide_int,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],11.395,1606,2400,,
+101,neos-1112787,original/miplib2017/neos-1112787,verified,5.64773E+11,miplib2017,enotation,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],12.274,1680,3280,,
+102,neos-598183,original/coral/neos-598183,verified,18429.98,coral,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],12.330,992,1696,,
+103,mkc1,original/miplib2017/mkc1,verified,-607.20703,miplib2017,dec5-6,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],12.506,3411,5325,,
+104,neos-3699377-maori,original/miplib2017/neos-3699377-maori,verified,135877.2243,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],12.581,5587,17233,135877.22426508012,grb10.0.2:preprocess
+105,ab72-40-100,original/miplib2017/ab72-40-100,verified,-11186620442,miplib2017,wide_int,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],13.365,11671,12370,-11186620442.0,grb10.0.2:preprocess
+106,neos-512201,original/coral/neos-512201,verified,513.57,coral,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],13.568,1337,838,513.5708207999619,grb10.0.2:preprocess
+107,sp98ir,original/miplib2017/sp98ir,verified,219676790.4,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],14.404,1531,1680,,
+108,dano3_3,original/miplib2017/dano3_3,verified,576.344633,miplib2017,dec5-6,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],16.538,3202,13873,,
+109,neos-1396125,original/miplib2017/neos-1396125,verified,3000.045337,miplib2017,dec5-6,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],18.768,1494,1161,,
+110,qiu,original/miplib2017/qiu,verified,-132.873137,miplib2017,dec5-6,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],18.884,1192,840,-132.87323609741483,grb10.0.2:preprocess
+111,rout,original/miplib2017/rout,verified,1077.56,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],21.837,291,556,,
+112,mas076,original/miplib2017/mas076,verified,40005.05399,miplib2017,dec5-6,T2,"median no-cut B&B time (s) over 56 saved runs [grb10.03:bb0, grb10.03:bb0bb, grb10.03:disjset] (fallback: runs of the presolved model; none saved for this model)",22.490,12,148,,
+113,neos-807639,original/miplib2017/neos-807639,verified,454.2,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],22.959,1541,1030,454.2,grb10.0.2:preprocess
+114,bienst1,original/miplib2017/bienst1,verified,46.75,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],24.470,576,505,46.75000000000001,grb10.0.2:preprocess
+115,arki001,original/miplib2017/arki001,verified,7580813.046,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],24.503,1048,1388,,
+116,neos-807705,original/coral/neos-807705,verified,342.4,coral,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],25.121,1541,1030,342.3999999999999,grb10.0.2:preprocess
+117,lrn,original/miplib2017/lrn,verified,44479255.12,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],30.694,8491,7253,,
+118,graphdraw-gemcutter,original/miplib2017/graphdraw-gemcutter,verified,7118.5,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],33.167,474,166,,
+119,neos-4736745-arroux,original/miplib2017/neos-4736745-arroux,verified,247345269.5,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],34.617,1827,6216,247345269.52215,grb10.0.2:preprocess
+120,transportmoment,original/miplib2017/transportmoment,verified,-3063103722,miplib2017,wide_int,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],35.283,9616,9685,,
+121,neos-476283,original/miplib2010/neos-476283,verified,406.363207,miplib2010,dec5-6,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],37.257,10015,11915,,
+122,neos-3665875-lesum,original/miplib2017/neos-3665875-lesum,verified,3274.81,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],41.705,3184,3128,,
+123,pg5_34,original/miplib2017/pg5_34,verified,-14339.35345,miplib2017,dec5-6,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],42.790,225,2600,,
+124,glass4,original/miplib2017/glass4,verified,1200012600,miplib2017,wide_int,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],45.406,396,322,,
+125,eilB101,original/miplib2010/eilB101,verified,1216.920174,miplib2010,dec5-6,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],46.486,100,2818,,
+126,neos-504674,original/coral/neos-504674,verified,3635.87,coral,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],47.741,1344,844,,
+127,mas76,original/miplib2017/mas76,verified,40005.05399,miplib2017,dec5-6,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],49.813,12,151,,
+128,neos-4738912-atrato,original/miplib2017/neos-4738912-atrato,verified,283627956.6,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],50.866,1947,6216,,
+129,neos-1061020,original/miplib2017/neos-1061020,verified,-142745.3,miplib2017,dec<=4,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],57.256,10618,14010,,
+130,blp-ic98,original/miplib2017/blp-ic98,verified,4491.447584,miplib2017,dec5-6,T2,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],58.508,717,13640,,
+131,neos-803220,original/coral/neos-803220,verified,195.4,coral,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],60.778,891,630,195.39999999999998,grb10.0.2:preprocess
+132,neos14,original/coral/neos14,verified,74333.34334,coral,dec5-6,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],61.971,552,792,,
+133,mine-90-10,original/miplib2017/mine-90-10,verified,-784302337.6,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],70.659,6270,900,,
+134,neos-4333596-skien,original/miplib2017/neos-4333596-skien,verified,-14610731.01,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],74.902,812,1005,,
+135,bienst2,original/miplib2017/bienst2,verified,54.6,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],85.443,576,505,54.6,grb10.0.2:preprocess
+136,reblock67,original/miplib2010/reblock67,verified,-34630648.44,miplib2010,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],90.267,2523,670,,
+137,sp98ic,original/miplib2017/sp98ic,verified,449144758.4,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],96.768,825,10894,,
+138,gen-ip036,original/miplib2017/gen-ip036,verified,-4606.67961,miplib2017,dec5-6,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],111.942,46,29,,
+139,roll3000,original/miplib2017/roll3000,verified,12889.99999,miplib2017,dec5-6;near_int,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],122.143,2295,1166,,
+140,gen-ip021,original/miplib2017/gen-ip021,verified,2361.454195,miplib2017,dec5-6,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],132.054,28,35,,
+141,neos-911880,original/miplib2010/neos-911880,verified,54.76,miplib2010,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],136.506,83,888,,
+142,dano3_5,original/miplib2017/dano3_5,verified,576.924916,miplib2017,dec5-6,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],139.127,3202,13873,,
+143,neos-3660371-kurow,original/miplib2017/neos-3660371-kurow,verified,2270.85,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],151.882,4758,4722,2270.849999999993,grb10.0.2:preprocess
+144,gmu-35-40,original/miplib2017/gmu-35-40,verified,-2406733.369,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],155.175,424,1205,,
+145,supportcase34,original/miplib2017/supportcase34,verified,83.99999986,miplib2017,near_int,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],160.502,15170,17879,84.0,grb10.0.2:preprocess
+146,graphdraw-domain,original/miplib2017/graphdraw-domain,verified,19685.99998,miplib2017,dec5-6;near_int,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],161.409,865,254,,
+147,biella1,original/miplib2017/biella1,verified,3065005.78,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],167.571,1203,7328,,
+148,rmine6,original/miplib2010/rmine6,verified,-457.18614,miplib2010,dec5-6,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],196.340,7078,1096,,
+149,neos-3592146-hawea,original/miplib2017/neos-3592146-hawea,verified,15465800.72,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],227.177,995,4870,,
+150,gmu-35-50,original/miplib2017/gmu-35-50,verified,-2607958.33,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],228.763,435,1919,,
+151,sp98ar,original/miplib2017/sp98ar,verified,529740623.2,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],246.958,1435,15085,,
+152,blp-ar98,original/miplib2017/blp-ar98,verified,6205.21471,miplib2017,dec5-6,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],256.388,1128,16021,,
+153,mas074,original/miplib2017/mas074,verified,11801.18572,miplib2017,dec5-6,T3,"median no-cut B&B time (s) over 56 saved runs [grb10.03:bb0, grb10.03:bb0bb, grb10.03:disjset] (fallback: runs of the presolved model; none saved for this model)",298.425,13,148,,
+154,supportcase26,original/miplib2017/supportcase26,verified,1745.123813,miplib2017,dec5-6,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],318.855,870,436,1745.1241823460123,grb10.0.2:preprocess
+155,leo1,original/miplib2017/leo1,verified,404227536.2,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],332.744,593,6731,,
+156,gen-ip002,original/miplib2017/gen-ip002,verified,-4783.733392,miplib2017,dec5-6,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],395.434,24,41,,
+157,ta2-UUE,original/miplib2017/ta2-UUE,verified,37871728.59,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],396.017,2687,9241,,
+158,blp-ic97,original/miplib2017/blp-ic97,verified,4025.023581,miplib2017,dec5-6,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],415.728,923,9845,,
+159,noswot,original/miplib2017/noswot,verified,-41.00000885,miplib2017,near_int,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],421.728,182,128,-41.0,grb10.0.2:preprocess
+160,zib54-UUE,original/miplib2010/zib54-UUE,verified,10334015.82,miplib2010,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],456.823,1809,5150,10334015.82,grb10.0.2:preprocess
+161,neos-955215,original/coral/neos-955215,verified,446.5,coral,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],470.103,723,1302,,
+162,mas74,original/miplib2017/mas74,verified,11801.18572,miplib2017,dec5-6,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],545.716,13,151,,
+163,leo2,original/miplib2017/leo2,verified,404077441.1,miplib2017,dec<=4,T3,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],598.720,593,11100,,
+164,reblock166,original/miplib2017/reblock166,verified,-600052168.9,miplib2017,dec<=4,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],632.733,17024,1660,,
+165,neos15,original/miplib2010/neos15,verified,80598.4301,miplib2010,dec<=4,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],665.906,552,792,,
+166,gen-ip054,original/miplib2017/gen-ip054,verified,6840.965642,miplib2017,dec5-6,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],727.080,27,30,,
+167,sp97ar,original/miplib2017/sp97ar,verified,660705645.8,miplib2017,dec<=4,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],810.677,1761,14101,,
+168,a2c1s1,original/miplib2017/a2c1s1,verified,10889.13763,miplib2017,dec5-6,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],950.794,3312,3648,,
+169,a1c1s1,original/miplib2017/a1c1s1,verified,11503.44413,miplib2017,dec5-6,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1195.314,3312,3648,,
+170,reblock115,original/miplib2017/reblock115,verified,-36800603.23,miplib2017,dec<=4,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],1592.554,4735,1150,,
+171,sp97ic,original/miplib2017/sp97ic,verified,427684487.7,miplib2017,dec<=4,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],2189.830,1033,12497,,
+172,cost266-UUE,original/miplib2017/cost266-UUE,verified,25148940.56,miplib2017,dec<=4,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],2269.176,1446,4161,,
+173,ic97_potential,original/miplib2017/ic97_potential,verified,3941.999931,miplib2017,dec5-6;near_int,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],2882.500,1046,728,,
+174,b1c1s1,original/miplib2017/b1c1s1,verified,24544.25,miplib2017,dec<=4,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],3090.534,3904,3872,,
+175,mad,original/miplib2017/mad,verified,0.0268,miplib2017,dec<=4,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],3689.304,51,220,,
+176,cmflsp50-24-8-8,original/miplib2017/cmflsp50-24-8-8,verified,55789389.89,miplib2017,dec<=4,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],3748.440,3520,16392,,
+177,50v-10,original/miplib2017/50v-10,verified,3311.179984,miplib2017,dec5-6,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],3949.943,233,2013,,
+178,var-smallemery-m6j6,original/miplib2017/var-smallemery-m6j6,verified,-149.37501,miplib2017,dec5-6,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],4528.566,13416,5608,,
+179,dws008-01,original/miplib2017/dws008-01,verified,37412.60459,miplib2017,dec5-6,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],4847.378,6064,11096,,
+180,neos-3754480-nidda,original/miplib2017/neos-3754480-nidda,verified,12941.73839,miplib2017,dec5-6,T4,median no-cut B&B time (s) over 1 saved runs [grb10.0.2:preprocess],4892.700,402,253,,
+181,Test3,original/miplib2017/Test3,derived,2673520.211,miplib2017,dec<=4,T6,none,,,,,
+182,adult-max5features,original/miplib2017/adult-max5features,derived,5642.121939,miplib2017,dec5-6,T6,none,,,,,
+183,bab1,original/miplib2017/bab1,derived,-218764.8853,miplib2017,dec<=4,T6,none,,,,,
+184,bab2,original/miplib2017/bab2,verified,-357544.3115,miplib2017,dec<=4,T6,none,,,,,
+185,bab5,original/miplib2017/bab5,derived,-106411.8401,miplib2017,dec<=4,T6,none,,,,,
+186,bab6,original/miplib2017/bab6,verified,-284248.2307,miplib2017,dec<=4,T6,none,,,,,
+187,bley_xs2,original/miplib2017/bley_xs2,derived,1051266.38,miplib2017,dec<=4,T6,none,,,,,
+188,bmocbd,original/miplib2017/bmocbd,derived,-3.2041E+13,miplib2017,enotation,T6,none,,,,,
+189,bmocbd2,original/miplib2017/bmocbd2,derived,-3.1953E+13,miplib2017,enotation,T6,none,,,,,
+190,bmoipr2,original/miplib2017/bmoipr2,derived,-46416168.3,miplib2017,dec<=4,T6,none,,,,,
+191,buildingenergy,original/miplib2017/buildingenergy,verified,33283.85324,miplib2017,dec5-6,T6,none,,,,,
+192,ci-s4,original/miplib2017/ci-s4,derived,3336.239848,miplib2017,dec5-6,T6,none,,,,,
+193,co-100,original/miplib2017/co-100,verified,2639942.06,miplib2017,dec<=4,T6,none,,,,,
+194,control20-5-10-5,original/miplib2017/control20-5-10-5,derived,4.06206E+14,miplib2017,enotation,T6,none,,,,,
+195,ds,original/miplib2017/ds,derived,93.52,miplib2017,dec<=4,T6,none,,,,,
+196,dws008-03,original/miplib2017/dws008-03,derived,62831.76335,miplib2017,dec5-6,T6,none,,,,,
+197,eilA101-2,original/miplib2017/eilA101-2,verified,880.920108,miplib2017,dec5-6,T6,none,,,,,
+198,eilC76-2,original/miplib2017/eilC76-2,derived,762.514782,miplib2017,dec5-6,T6,none,,,,,
+199,gasprod1-3,original/miplib2017/gasprod1-3,derived,2310.099313,miplib2017,dec5-6,T6,none,,,,,
+200,gasprod2-1,original/miplib2017/gasprod2-1,derived,1628548.297,miplib2017,dec<=4,T6,none,,,,,
+201,gasprod2-2,original/miplib2017/gasprod2-2,derived,1375631.663,miplib2017,dec<=4,T6,none,,,,,
+202,ger50_17_trans,original/miplib2017/ger50_17_trans,derived,7393.2618,miplib2017,dec<=4,T6,none,,,,,
+203,gmut-75-50,original/miplib2017/gmut-75-50,derived,-14180699.05,miplib2017,dec<=4,T6,none,,,,,
+204,gmut-77-40,original/miplib2010/gmut-77-40,derived,-14172045.44,miplib2010,dec<=4,T6,none,,,,,
+205,hawaiiv10-130,original/miplib2017/hawaiiv10-130,derived,52425028.94,miplib2017,dec<=4,T6,none,,,,,
+206,irish-electricity,original/miplib2017/irish-electricity,verified,3723497.591,miplib2017,dec<=4,T6,none,,,,,
+207,irp,original/miplib2017/irp,verified,12159.49284,miplib2017,dec5-6,T6,none,,,,,
+208,istanbul-no-cutoff,original/miplib2017/istanbul-no-cutoff,verified,204.081707,miplib2017,dec5-6,T6,none,,,,,
+209,ivu52,original/miplib2017/ivu52,derived,481.0068,miplib2017,dec<=4,T6,none,,,,,
+210,loopha13,original/miplib2017/loopha13,derived,6.40233,miplib2017,dec5-6,T6,none,,,,,
+211,moj-mining,original/miplib2017/moj-mining,derived,-1256561010,miplib2017,wide_int,T6,none,,,,,
+212,momentum1,original/miplib2017/momentum1,verified,109143.4935,miplib2017,dec<=4,T6,none,,,,,
+213,momentum2,original/miplib2017/momentum2,derived,12314.1,miplib2017,dec<=4,T6,none,,,,,
+214,msc98-ip,original/miplib2017/msc98-ip,derived,19839497.01,miplib2017,dec<=4,T6,none,,,,,
+215,neos-1367061,original/miplib2017/neos-1367061,derived,31320456.26,miplib2017,dec<=4,T6,none,,,,,
+216,neos-1603965,original/miplib2017/neos-1603965,derived,619244367.7,miplib2017,dec<=4,T6,none,,,,,
+217,neos-2746589-doon,original/miplib2017/neos-2746589-doon,verified,2008.2,miplib2017,dec<=4,T6,none,,,,,
+218,neos-2987202-jeir,original/miplib2017/neos-2987202-jeir,derived,-1836136351,miplib2017,wide_int,T6,none,,,,,
+219,neos-2987310-joes,original/miplib2017/neos-2987310-joes,derived,-607702988.3,miplib2017,dec<=4,T6,none,,,,,
+220,neos-3402294-bobin,original/miplib2017/neos-3402294-bobin,verified,0.06725,miplib2017,dec5-6,T6,none,,,,,
+221,neos-3555904-turama,original/miplib2017/neos-3555904-turama,verified,-34.7,miplib2017,dec<=4,T6,none,,,,,
+222,neos-4300652-rahue,original/miplib2017/neos-4300652-rahue,verified,2.1416,miplib2017,dec<=4,T6,none,,,,,
+223,neos-4306827-ravan,original/miplib2017/neos-4306827-ravan,derived,10186.57304,miplib2017,dec5-6,T6,none,,,,,
+224,neos-4321076-ruwer,original/miplib2017/neos-4321076-ruwer,derived,2135.2,miplib2017,dec<=4,T6,none,,,,,
+225,neos-4332801-seret,original/miplib2017/neos-4332801-seret,derived,279835.505,miplib2017,dec<=4,T6,none,,,,,
+226,neos-4332810-sesia,original/miplib2017/neos-4332810-sesia,derived,21849.76238,miplib2017,dec5-6,T6,none,,,,,
+227,neos-4359986-taipa,original/miplib2017/neos-4359986-taipa,derived,69.8,miplib2017,dec<=4,T6,none,,,,,
+228,neos-4532248-waihi,original/miplib2017/neos-4532248-waihi,verified,61.6,miplib2017,dec<=4,T6,none,,,,,
+229,neos-4703857-ahuroa,original/miplib2017/neos-4703857-ahuroa,derived,7868280750,miplib2017,wide_int,T6,none,,,,,
+230,neos-4722843-widden,original/miplib2017/neos-4722843-widden,verified,25009.66223,miplib2017,dec5-6,T6,none,,,,,
+231,neos-4724674-aorere,original/miplib2017/neos-4724674-aorere,derived,8609.196089,miplib2017,dec5-6,T6,none,,,,,
+232,neos-4760493-puerua,original/miplib2017/neos-4760493-puerua,derived,2665.457736,miplib2017,dec5-6,T6,none,,,,,
+233,neos-4763324-toguru,original/miplib2017/neos-4763324-toguru,verified,1613.038846,miplib2017,dec5-6,T6,none,,,,,
+234,neos-4984115-canche,original/miplib2017/neos-4984115-canche,derived,-9946659.921,miplib2017,dec<=4,T6,none,,,,,
+235,neos-5013590-toitoi,original/miplib2017/neos-5013590-toitoi,derived,3772.45275,miplib2017,dec5-6,T6,none,,,,,
+236,neos-5018451-chiese,original/miplib2017/neos-5018451-chiese,derived,-147988824.8,miplib2017,dec<=4,T6,none,,,,,
+237,neos-5049753-cuanza,original/miplib2017/neos-5049753-cuanza,verified,561.9999972,miplib2017,near_int,T6,none,,,,,
+238,neos-5093327-huahum,original/miplib2017/neos-5093327-huahum,verified,6259.999997,miplib2017,dec5-6;near_int,T6,none,,,,,
+239,neos-5223573-tarwin,original/miplib2017/neos-5223573-tarwin,derived,0.1058,miplib2017,dec<=4,T6,none,,,,,
+240,neos-5251015-ogosta,original/miplib2017/neos-5251015-ogosta,derived,0.1058,miplib2017,dec<=4,T6,none,,,,,
+241,neos-525149,original/miplib2017/neos-525149,derived,60.99999999,miplib2017,near_int,T6,none,,,,,
+242,neos-565672,original/miplib2017/neos-565672,derived,90693.54954,miplib2017,dec5-6,T6,none,,,,,
+243,neos-633273,original/miplib2017/neos-633273,derived,6996841098,miplib2017,wide_int,T6,none,,,,,
+244,neos-709469,original/coral/neos-709469,verified,493.16,coral,dec<=4,T6,none,,,,,
+245,neos-799711,original/miplib2017/neos-799711,derived,-11170211.73,miplib2017,dec<=4,T6,none,,,,,
+246,neos-799716,original/miplib2017/neos-799716,derived,4932670.662,miplib2017,dec<=4,T6,none,,,,,
+247,neos-827175,original/miplib2017/neos-827175,verified,112.00152,miplib2017,dec5-6,T6,none,,,,,
+248,neos-848589,original/miplib2017/neos-848589,verified,2351.4031,miplib2017,dec<=4,T6,none,,,,,
+249,neos-876808,original/miplib2017/neos-876808,derived,169795.2599,miplib2017,dec<=4,T6,none,,,,,
+250,neos-885524,original/miplib2017/neos-885524,derived,12320.092,miplib2017,dec<=4,T6,none,,,,,
+251,neos-948346,original/miplib2017/neos-948346,derived,-227.6,miplib2017,dec<=4,T6,none,,,,,
+252,neos-957270,original/coral/neos-957270,derived,0.5,coral,dec<=4,T6,none,,,,,
+253,neos-957389,original/miplib2010/neos-957389,derived,1.5,miplib2010,dec<=4,T6,none,,,,,
+254,neos4,original/miplib2017/neos4,derived,-48603440751,miplib2017,wide_int,T6,none,,,,,
+255,npmv07,original/miplib2017/npmv07,derived,1.0481E+11,miplib2017,enotation,T6,none,,,,,
+256,ns1644855,original/miplib2017/ns1644855,verified,-1524.333333,miplib2017,dec5-6,T6,none,,,,,
+257,ns1758913,original/miplib2010/ns1758913,derived,-1454.671755,miplib2010,dec5-6,T6,none,,,,,
+258,ns2017839,original/miplib2010/ns2017839,derived,7.70305E+13,miplib2010,enotation,T6,none,,,,,
+259,ofi,original/miplib2017/ofi,derived,6155380000,miplib2017,wide_int,T6,none,,,,,
+260,ofi2,original/miplib2017/ofi2,derived,6153907911,miplib2017,wide_int,T6,none,,,,,
+261,physiciansched3-3,original/miplib2017/physiciansched3-3,verified,2623271.327,miplib2017,dec<=4,T6,none,,,,,
+262,physiciansched3-4,original/miplib2017/physiciansched3-4,derived,1480386.747,miplib2017,dec<=4,T6,none,,,,,
+263,physiciansched6-1,original/miplib2017/physiciansched6-1,derived,28500.99999,miplib2017,dec5-6;near_int,T6,none,,,,,
+264,rd-rplusc-21,original/miplib2017/rd-rplusc-21,verified,165395.2753,miplib2017,dec<=4,T6,none,,,,,
+265,rmine10,original/miplib2010/rmine10,derived,-1913.88062,miplib2010,dec5-6,T6,none,,,,,
+266,rocII-4-11,original/miplib2010/rocII-4-11,derived,-6.652756,miplib2010,dec5-6,T6,none,,,,,
+267,savsched1,original/miplib2017/savsched1,verified,3217.7,miplib2017,dec<=4,T6,none,,,,,
+268,shs1023,original/miplib2017/shs1023,derived,13136.63627,miplib2017,dec5-6,T6,none,,,,,
+269,sing326,original/miplib2017/sing326,verified,7753674.854,miplib2017,dec<=4,T6,none,,,,,
+270,sing44,original/miplib2017/sing44,verified,8128831.177,miplib2017,dec<=4,T6,none,,,,,
+271,snp-02-004-104,original/miplib2017/snp-02-004-104,verified,586803238.7,miplib2017,dec<=4,T6,none,,,,,
+272,square37,original/miplib2017/square37,derived,14.9999998,miplib2017,near_int,T6,none,,,,,
+273,stp3d,original/miplib2017/stp3d,derived,493.71965,miplib2017,dec5-6,T6,none,,,,,
+274,supportcase12,original/miplib2017/supportcase12,verified,-7559.533054,miplib2017,dec5-6,T6,none,,,,,
+275,supportcase37,original/miplib2017/supportcase37,derived,-1048.96,miplib2017,dec<=4,T6,none,,,,,
+276,supportcase40,original/miplib2017/supportcase40,verified,24256.31229,miplib2017,dec5-6,T6,none,,,,,
+277,supportcase6,original/miplib2017/supportcase6,verified,51906.47737,miplib2017,dec5-6,T6,none,,,,,
+278,supportcase7,original/miplib2017/supportcase7,verified,-1132.223177,miplib2017,dec5-6,T6,none,,,,,
+279,t11nonreg,original/miplib2017/t11nonreg,derived,1029039.5,miplib2017,dec<=4,T6,none,,,,,
+280,triptim1,original/miplib2017/triptim1,verified,22.8681,miplib2017,dec<=4,T6,none,,,,,
+281,triptim2,original/miplib2017/triptim2,derived,12.0051,miplib2017,dec<=4,T6,none,,,,,
+282,triptim3,original/miplib2010/triptim3,derived,13.5311,miplib2010,dec<=4,T6,none,,,,,
+283,triptim4,original/miplib2017/triptim4,derived,9.8181,miplib2017,dec<=4,T6,none,,,,,
+284,triptim7,original/miplib2017/triptim7,derived,2566.02,miplib2017,dec<=4,T6,none,,,,,
+285,triptim8,original/miplib2017/triptim8,derived,2566.066,miplib2017,dec<=4,T6,none,,,,,
+286,uc-case3,original/miplib2010/uc-case3,derived,7204.918769,miplib2010,dec5-6,T6,none,,,,,
+287,uccase12,original/miplib2017/uccase12,verified,11507.40506,miplib2017,dec5-6,T6,none,,,,,
+288,uccase7,original/miplib2017/uccase7,derived,26834.28427,miplib2017,dec5-6,T6,none,,,,,
+289,uccase8,original/miplib2017/uccase8,derived,11167.74532,miplib2017,dec5-6,T6,none,,,,,
+290,uccase9,original/miplib2017/uccase9,verified,10993.13141,miplib2017,dec5-6,T6,none,,,,,
+291,unitcal_7,original/miplib2017/unitcal_7,verified,19635558.24,miplib2017,dec<=4,T6,none,,,,,
+292,neos-4647030-tutaki,original/miplib2017/neos-4647030-tutaki,verified,27265.706,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.000121,8382,12600,,
+293,germanrr,original/miplib2017/germanrr,verified,47095869.65,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.000298,10779,10813,,
+294,mkc,original/miplib2017/mkc,verified,-563.84601,miplib2017,dec5-6,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.000866,3411,5325,,
+295,neos-3627168-kasai,original/miplib2017/neos-3627168-kasai,verified,988585.62,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.000939,1655,1462,,
+296,neos-574665,original/miplib2017/neos-574665,verified,5761665.217,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.0019,3790,740,,
+297,reblock354,original/miplib2017/reblock354,verified,-39280521.23,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.00194,19906,3540,,
+298,cmflsp50-24-10-4,original/miplib2017/cmflsp50-24-10-4,verified,58988866.75,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.00211,3527,16440,,
+299,gen-ip016,original/miplib2017/gen-ip016,derived,-9476.155197,miplib2017,dec5-6,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.00216,24,28,,
+300,ger50-17-ptp-pop-6t,original/miplib2017/ger50-17-ptp-pop-6t,verified,8942.6328,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.0025,545,4892,,
+301,shiftreg1-4,original/miplib2017/shiftreg1-4,verified,132.669694,miplib2017,dec5-6,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.00289,8136,10008,,
+302,neos-911970,original/miplib2017/neos-911970,verified,54.76,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.00307,107,888,,
+303,neos-3762025-ognon,original/miplib2017/neos-3762025-ognon,verified,607171.503,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.00343,2784,4673,,
+304,neos-1440460,original/miplib2010/neos-1440460,verified,-179.25,miplib2010,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.00418,989,468,,
+305,dc1c,original/miplib2017/dc1c,verified,1767903.65,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.00432,1649,10039,,
+306,cmflsp40-24-10-7,original/miplib2017/cmflsp40-24-10-7,verified,51664409.27,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.00592,2825,13200,,
+307,maxgasflow,original/miplib2017/maxgasflow,verified,-44565819.158,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.00722,7160,7437,,
+308,neos-1442657,original/miplib2010/neos-1442657,verified,-154.5,miplib2010,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.00971,1310,624,,
+309,hgms-det,original/miplib2017/hgms-det,verified,-47314.08587,miplib2017,dec5-6,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.0102,9752,1322,,
+310,neos-3656078-kumeu,original/miplib2017/neos-3656078-kumeu,verified,-13172.2,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.0119,17656,14870,,
+311,b2c1s1,original/miplib2017/b2c1s1,verified,25687.9,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.031,3904,3872,,
+312,neos-826841,original/miplib2010/neos-826841,verified,29.0082,miplib2010,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.0345,2354,5516,,
+313,neos-4954274-beardy,original/miplib2017/neos-4954274-beardy,verified,20946.48,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.0585,17359,12865,,
+314,atm20-100,original/miplib2017/atm20-100,verified,2463621.577,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.0695,4380,6480,,
+315,swath,original/miplib2017/swath,verified,467.407491,miplib2017,dec5-6,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.0754,884,6805,,
+316,milo-v12-6-r2-40-1,original/miplib2017/milo-v12-6-r2-40-1,verified,326481.1428,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.0764,5628,2688,,
+317,b-ball,original/miplib2017/b-ball,verified,-1.5,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.0783,30,100,,
+318,bg512142,original/miplib2017/bg512142,verified,184202.75,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.0821,1307,792,,
+319,neos-5261882-treska,original/miplib2017/neos-5261882-treska,verified,51614.874,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.171,2971,2900,,
+320,milo-v12-6-r1-58-1,original/miplib2017/milo-v12-6-r1-58-1,verified,634081.4112,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.194,9540,4440,,
+321,neos-3209519-ruhr,original/miplib2017/neos-3209519-ruhr,verified,467.5,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.198,12500,8675,,
+322,neos-3373491-avoca,original/miplib2017/neos-3373491-avoca,verified,27449084632,miplib2017,wide_int,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.205,1570,2368,,
+323,neos-5260764-orauea,original/miplib2017/neos-5260764-orauea,derived,82593.16769,miplib2017,dec5-6,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.206,12304,12940,,
+324,neos-5178119-nalagi,original/miplib2017/neos-5178119-nalagi,verified,22.74,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.261,6921,4167,,
+325,neos-2657525-crna,original/miplib2017/neos-2657525-crna,verified,1.810748,miplib2017,dec5-6,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.267,342,524,,
+326,ta1-UUM,original/miplib2017/ta1-UUM,verified,7518328.2,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.276,439,2288,,
+327,set3-20,original/miplib2017/set3-20,verified,159462.5727,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.365,3747,4019,,
+328,set3-10,original/miplib2017/set3-10,verified,185179.043,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.372,3747,4019,,
+329,milo-v13-4-3d-3-0,original/miplib2017/milo-v13-4-3d-3-0,verified,273238.0856,miplib2017,dec<=4,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.408,996,516,,
+330,neos-5182409-nasivi,original/miplib2017/neos-5182409-nasivi,verified,301.9999999,miplib2017,near_int,T7,"smallest final gap over 1 saved runs, all at the time limit [grb10.0.2:preprocess]",0.48,580,2005,,
+331,bab3,original/miplib2017/bab3,derived,-656214.9542*,miplib2017,dec<=4;best_known,T8,none,,,,,
+332,bharat,original/miplib2017/bharat,derived,4193333.93287*,miplib2017,dec5-6;best_known,T8,none,,,,,
+333,bley_xs1noM,original/miplib2017/bley_xs1noM,derived,3873690.77*,miplib2017,dec<=4;best_known,T8,none,,,,,
+334,cdma,original/miplib2017/cdma,derived,-2.48e+16*,miplib2017,enotation;best_known,T8,none,,,,,
+335,dc1l,original/miplib2017/dc1l,derived,1759050.4901*,miplib2017,dec<=4;best_known,T8,none,,,,,
+336,dfn-bwin-DBE,original/miplib2017/dfn-bwin-DBE,verified,73623.79*,miplib2017,dec<=4;best_known,T8,none,,,,,
+337,fastxgemm-n3r23s5t6,original/miplib2017/fastxgemm-n3r23s5t6,derived,3089.997998*,miplib2017,dec5-6;best_known,T8,none,,,,,
+338,ger50-17-ptp-pop-3t,original/miplib2017/ger50-17-ptp-pop-3t,verified,5224.5144*,miplib2017,dec<=4;best_known,T8,none,,,,,
+339,ger50-17-trans-dfn-3t,original/miplib2017/ger50-17-trans-dfn-3t,derived,3969.4334*,miplib2017,dec<=4;best_known,T8,none,,,,,
+340,ger50-17-trans-pop-3t,original/miplib2017/ger50-17-trans-pop-3t,derived,4038.441*,miplib2017,dec<=4;best_known,T8,none,,,,,
+341,gmut-76-40,original/miplib2017/gmut-76-40,derived,-14169441.78*,miplib2017,dec<=4;best_known,T8,none,,,,,
+342,graphdraw-grafo2,original/miplib2017/graphdraw-grafo2,derived,72118.5*,miplib2017,dec<=4;best_known,T8,none,,,,,
+343,ivu06,original/miplib2017/ivu06,derived,142.86*,miplib2017,dec<=4;best_known,T8,none,,,,,
+344,ivu06-big,original/miplib2017/ivu06-big,derived,140.74*,miplib2017,dec<=4;best_known,T8,none,,,,,
+345,neos-1423785,original/miplib2017/neos-1423785,derived,21893.26*,miplib2017,dec<=4;best_known,T8,none,,,,,
+346,neos-2974461-ibar,original/miplib2017/neos-2974461-ibar,derived,468906174.771*,miplib2017,dec<=4;best_known,T8,none,,,,,
+347,neos-3009394-lami,original/miplib2017/neos-3009394-lami,verified,5.5*,miplib2017,dec<=4;best_known,T8,none,,,,,
+348,neos-4647032-veleka,original/miplib2017/neos-4647032-veleka,derived,27214.4801*,miplib2017,dec<=4;best_known,T8,none,,,,,
+349,neos-5189128-totara,original/miplib2017/neos-5189128-totara,derived,6459882.26*,miplib2017,dec<=4;best_known,T8,none,,,,,
+350,polygonpack4-10,original/miplib2017/polygonpack4-10,derived,-53594065.703*,miplib2017,dec<=4;best_known,T8,none,,,,,
+351,rmine11,original/miplib2017/rmine11,derived,-2508.404144*,miplib2017,dec5-6;best_known,T8,none,,,,,
+352,set3-09,original/miplib2017/set3-09,verified,176497.15*,miplib2017,dec<=4;best_known,T8,none,,,,,
+353,snp-06-004-052,original/miplib2017/snp-06-004-052,derived,1869531919.902*,miplib2017,dec<=4;best_known,T8,none,,,,,
+354,snp-10-004-052,original/miplib2017/snp-10-004-052,derived,5906642865.78*,miplib2017,dec<=4;best_known,T8,none,,,,,
+355,supportcase31,original/miplib2017/supportcase31,derived,-3720089.081*,miplib2017,dec<=4;best_known,T8,none,,,,,
+356,uccase10,original/miplib2017/uccase10,derived,39134.295915*,miplib2017,dec5-6;best_known,T8,none,,,,,
