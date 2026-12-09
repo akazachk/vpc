@@ -9,6 +9,7 @@
 #include "PartialBBDisjunction.hpp"
 #include "SolverHelper.hpp"
 #include "utility.hpp"
+#include "VPCError.hpp" // fail
 #include <memory> // unique_ptr, make_unique (C++14)
 
 #include <OsiAuxInfo.hpp> // solver characteristics OsiBab
@@ -1234,7 +1235,7 @@ bool VPCEventHandler::setupDisjunctiveTerm(
           "Term was not correctly set up for node %d with branching variable %d, branching way %d, and branching value %f.\n",
           orig_node_id, branching_variable, branching_way, branching_value);
       writeErrorToLog(errorstring, owner->params.logfile);
-      exit(1);
+      fail(errorstring, true);
     }
         
     DisjunctiveTerm& term = owner->terms[term_ind];
@@ -1417,7 +1418,7 @@ int VPCEventHandler::saveInformation() {
       error_msg(errorstring,
           "Warm start information not accepted for parent node %d.\n", tmp_ind);
       writeErrorToLog(errorstring, owner->params.logfile);
-      exit(1);
+      fail(errorstring, true);
     }
 
     // Resolve
@@ -1429,7 +1430,7 @@ int VPCEventHandler::saveInformation() {
       error_msg(errorstring, "Solver tmpSolverBase not proven optimal for node %d.\n",
           node_id);
       writeErrorToLog(errorstring, owner->params.logfile);
-      exit(1);
+      fail(errorstring, true);
     }
 #ifdef USE_CLP
     { // Try to check if secondary solver status is != 0
@@ -1442,9 +1443,11 @@ int VPCEventHandler::saveInformation() {
             error_msg(errorstring, "After initialSolve, solver tmpSolverBase not proven optimal for node %d.\n",
                 node_id);
             writeErrorToLog(errorstring, owner->params.logfile);
-            exit(1);
+            fail(errorstring, true);
           }
         }
+      } catch (const VPCError&) {
+        throw; // the error above, not a failed cast
       } catch (std::exception& e) {
        // Disregard
       }
@@ -1481,7 +1484,7 @@ int VPCEventHandler::saveInformation() {
             stringValue(stats_[node_id].obj, "%1.3f").c_str(),
             stringValue(tmpSolverBase->getObjValue(), "%1.3f").c_str());
         writeErrorToLog(errorstring, owner->params.logfile);
-        exit(1);
+        fail(errorstring, true);
       } else
 #endif // EXIT_ON_OBJECTIVE_MISMATCH
       {
@@ -1677,7 +1680,7 @@ int VPCEventHandler::saveInformationFromStats() {
       error_msg(errorstring,
           "Warm start information not accepted for parent node %d.\n", tmp_ind);
       writeErrorToLog(errorstring, owner->params.logfile);
-      exit(1);
+      fail(errorstring, true);
     }
 
     for (int b = branching_index; b < 2; b++) {

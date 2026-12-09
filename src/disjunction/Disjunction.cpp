@@ -9,6 +9,7 @@
 
 #include "SolverHelper.hpp" // checkSolverOptimality
 #include "utility.hpp" // error_msg, warning_msg, writeErrorToLogfile, stringValue
+#include "VPCError.hpp" // fail
 
 // Defining DisjunctiveTerm class
 /** Default constructor */
@@ -192,7 +193,7 @@ void Disjunction::getSolverForTerm(
     error_msg(errorstring,
         "Disjunction %d: Warm start information not accepted for term %d/%d.\n", this->id, term_ind+1, this->num_terms);
     writeErrorToLog(errorstring, logfile);
-    exit(1);
+    fail(errorstring, true);
   }
 
   // Resolve and check the objective matches
@@ -224,7 +225,7 @@ void Disjunction::getSolverForTerm(
             this->id, term_ind+1, this->num_terms, stringValue(term->obj, "%1.3f").c_str(),
             stringValue(termSolver->getObjValue(), "%1.3f").c_str());
         writeErrorToLog(errorstring, logfile);
-        exit(1);
+        fail(errorstring, true);
       } else {
         warning_msg(warnstring,
             "Disjunction %d: Objective at disjunctive term %d/%d is incorrect. Before, it was %s, now it is %s.\n",

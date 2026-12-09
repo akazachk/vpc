@@ -34,6 +34,7 @@
 #include "CglVPC.hpp" // get timer information too
 #include "SolverHelper.hpp"
 #include "utility.hpp"
+#include "VPCError.hpp" // fail
 #include "VPCEventHandler.hpp" // currently requires Cbc
 
 #ifdef TRACE
@@ -134,7 +135,7 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
     error_msg(errorstring,
         "Unable to clone solver into desired SolverInterface.\n");
     writeErrorToLog(errorstring, params.logfile);
-    exit(1);
+    fail(errorstring, true);
   }
 
   { // DEBUG DEBUG DEBUG
@@ -161,7 +162,7 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
       error_msg(errorstring,
           "Unable to create branch-and-bound solver into desired SolverInterface.\n");
       writeErrorToLog(errorstring, params.logfile);
-      exit(1);
+      fail(errorstring, true);
     }
 #endif
   } // DEBUG DEBUG DEBUG
@@ -180,7 +181,9 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
         dynamic_cast<OsiClpSolverInterface*>(BBSolver)->getModelPtr()->moreSpecialOptions() + 256);
   } catch (std::exception& e) {
     std::cerr << "Unable to cast solver as OsiClpSolverInterface." << std::endl;
-    exit(1);
+    // Message printed above; as before this change, it is not written to the log.
+    // (Unreachable in practice: a pointer dynamic_cast returns NULL rather than throwing.)
+    fail("Unable to cast solver as OsiClpSolverInterface.", true);
   }
 #endif
 
@@ -219,7 +222,7 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
   if (!eventHandler) {
     error_msg(errstr, "Could not get event handler.\n");
     writeErrorToLog(errstr, params.logfile);
-    exit(1);
+    fail(errstr, true);
   }
 
   // If the LP of a child ended neither optimal nor proven infeasible (e.g., numerical trouble),
@@ -317,7 +320,7 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
         num_terms, eventHandler->getNumLeafNodes(), static_cast<int>(terms.size()),
         eventHandler->isIntegerSolutionFound());
     writeErrorToLog(errstr, params.logfile);
-    exit(1);
+    fail(errstr, true);
   }
 
   if (BBSolver && !cbc_model->modelOwnsSolver()) { delete BBSolver; }

@@ -40,6 +40,7 @@
 using namespace VPCParametersNamespace;
 #include "TimeStats.hpp"
 #include "utility.hpp"
+#include "VPCError.hpp" // VPCError
 
 #ifdef CALC_COND_NUM
 #include "condition_number.hpp" // compute_condition_number
@@ -176,8 +177,36 @@ int processArgs(int argc, char** argv);
 void doCustomRoundOfCuts(int round_ind, OsiCuts& vpcs, CglVPC& gen, int& num_disj);
 int wrapUp(int retCode, int argc, char** argv);
 
+int runVPC(int argc, char** argv);
+
 /****************** MAIN FUNCTION **********************/
+/**
+ * Run VPC (#runVPC), and turn an error thrown by it into exit code 1, as exit(1) did.
+ * A VPCError raised with fail(msg, true) has already been printed and logged where it was raised;
+ * any other error is printed to stderr and written to the log here.
+ */
 int main(int argc, char** argv) {
+  std::string uncaught_msg;
+  try {
+    return runVPC(argc, argv);
+  } catch (const VPCError& e) {
+    if (e.alreadyLogged()) {
+      return 1;
+    }
+    uncaught_msg = e.what();
+  } catch (const std::exception& e) {
+    uncaught_msg = std::string("Exception: ") + e.what();
+  }
+  if (uncaught_msg.empty() || uncaught_msg.back() != '\n') {
+    uncaught_msg += "\n";
+  }
+  error_msg(errorstring, "%s", uncaught_msg.c_str());
+  writeErrorToLog(errorstring, params.logfile);
+  return 1;
+} /* main */
+
+/// Body of main: set up, generate cuts, and run the experiments
+int runVPC(int argc, char** argv) {
   // Do this early in your program's initialization
   std::signal(SIGABRT, signal_handler_with_error_msg);
   std::signal(SIGSEGV, signal_handler_with_error_msg);
@@ -1033,7 +1062,7 @@ int main(int argc, char** argv) {
   //====================================================================================================//
   // Finish up
   return wrapUp(0, argc, argv);
-} /* main */
+} /* runVPC */
 
 /**
  * Call this early to print welcome message, etc.
@@ -1291,6 +1320,7 @@ int wrapUp(int retCode, int argc, char** argv) {
     fprintf(logfile, "%s,", instname.c_str());
     fprintf(logfile, "DONE\n");
     fclose(logfile); // closes params.logfile
+    params.logfile = NULL; // so an error raised after this point is not written to the closed file
   }
 
 #ifdef TRACE
