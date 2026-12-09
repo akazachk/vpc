@@ -8,6 +8,7 @@
 // Project files
 #include "BBHelper.hpp"
 #include "CutHelper.hpp" // applyCuts
+#include "DisjunctionUtility.hpp" // createTmpFilename in TMPFOLDER
 #include "SolverHelper.hpp"
 #include "VPCParameters.hpp"
 using namespace VPCParametersNamespace;
@@ -21,13 +22,13 @@ using namespace VPCParametersNamespace;
 #include <gurobi_c++.h>
 
 /**
- * Creates temporary file (in /tmp) so that it can be read by a different solver
+ * Creates temporary file (in /tmp, or in TMPFOLDER if set) so that it can be read by a different solver
  * It does not delete the file
  */
 void createTmpFileCopy(const VPCParameters& params, GRBModel& model, std::string& f_name, const std::string add_ext = ".mps.gz") {
   if (f_name.empty()) {
     try {
-      createTmpFilename(f_name, add_ext);
+      createTmpFilename(f_name, add_ext, params.get(stringParam::TMPFOLDER));
     } catch (const std::exception &e) {
       error_msg(errorstring, "Could not generate temp file: %s.\n", e.what());
       writeErrorToLog(errorstring, params.logfile);

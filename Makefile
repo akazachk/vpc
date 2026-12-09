@@ -173,6 +173,7 @@ SOURCES = \
 		cut/CutIO.cpp \
     cut/PRLP.cpp \
     disjunction/Disjunction.cpp \
+    disjunction/DisjunctionUtility.cpp \
     disjunction/PartialBBDisjunction.cpp \
     disjunction/SplitDisjunction.cpp \
     disjunction/VPCDisjunction.cpp

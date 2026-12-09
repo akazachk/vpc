@@ -11,6 +11,7 @@
 // Project files 
 #include "BBHelper.hpp"
 #include "CutHelper.hpp" // applyCutsCustom
+#include "DisjunctionUtility.hpp" // createTmpFilename in TMPFOLDER
 #include "PartialBBDisjunction.hpp"
 #include "SolverHelper.hpp"
 #include "VPCEventHandler.hpp"
@@ -441,7 +442,7 @@ void createStringFromBBInfoVec(const std::vector<BBInfo>& vec_info,
 } /* createStringFromBBInfoVec */
 
 /**
- * Creates temporary file (in /tmp) so that it can be read by a different solver.
+ * Creates temporary file (in /tmp, or in TMPFOLDER if set) so that it can be read by a different solver.
  * It does not delete the file; on return, \p f_name is the name of the file written
  * (with extension .mps.gz, or .mps if CoinUtils was built without zlib), which the caller should remove.
  */
@@ -452,7 +453,7 @@ void createTmpFileCopy(
   const bool created_name = f_name.empty();
   if (created_name) {
     try {
-      createTmpFilename(f_name, "");
+      createTmpFilename(f_name, "", params.get(stringParam::TMPFOLDER));
     } catch (const std::exception &e) {
       error_msg(errorstring, "Could not generate temp file: %s.\n", e.what());
       writeErrorToLog(errorstring, params.logfile);
