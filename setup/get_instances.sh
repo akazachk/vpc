@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Usage: get_instances.sh [data_dir] [skip_download=0/1] [all / miplib2017 / miplib2010 / miplib2003 / miplib3 / miplib2 / coral / neos] [echo]
-#   data_dir       where each set goes, as <data_dir>/<set>/ (default: ${VPC_DIR}/data/instances/original)
+#   data_dir       where each set goes, as <data_dir>/<set>/ (default: <vpc>/data/instances/original);
+#                  a relative path is taken from the current folder, and nothing else depends on it
+#   <vpc> is $VPC_DIR if set, otherwise the folder above this script; neos is copied from
+#   <vpc>/data/instances/original/neos
 #   skip_download  0 (default): download each archive into data_dir, then unpack it
 #                  1: do not download; unpack archives already in data_dir
 #                     (miplib2017.zip, miplib2010.zip, miplib2003.tar, miplib3.tar.gz, miplib2.tar.gz, coral.tar)
@@ -13,24 +16,27 @@
 # Set debug mode (do not do anything; only print)
 DEBUG=
 
+# The vpc repo: VPC_DIR if set, otherwise the folder above this script (setup/..)
+if [ -z "$VPC_DIR" ]; then
+  VPC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+fi
+case "$VPC_DIR" in /*) ;; *) VPC_DIR="$(cd "$VPC_DIR" 2>/dev/null && pwd -P)" ;; esac
+if [ -z "$VPC_DIR" ] || [ ! -d "$VPC_DIR" ]; then
+  echo "*** VPC_DIR (the root vpc dir) is not a folder. Exiting."
+  exit 1
+fi
+
 if [ -z "$1" ]; then
-  if [ -z "$VPC_DIR" ]
-  then
-    if [ -n "${REPOS_DIR}" ]
-    then
-      echo "Please define VPC_DIR (the root vpc dir, possibly ${REPOS_DIR}/vpc):"
-    else
-      echo "Please define VPC_DIR (the root vpc dir):"
-    fi
-    read -r VPC_DIR
-    if [ -z "$VPC_DIR" ]
-      then echo "Need to define VPC_DIR. Exiting."
-      exit 1
-    fi
-  fi
   DATA_DIR="${VPC_DIR}/data/instances/original"
 else
   DATA_DIR="${1}"
+fi
+# Make DATA_DIR absolute, so nothing below depends on the folder the script is run from
+case "$DATA_DIR" in /*) ;; *) DATA_DIR="${PWD}/${DATA_DIR}" ;; esac
+DATA_DIR="${DATA_DIR%/}"
+if [ -z "$DATA_DIR" ]; then
+  echo "*** data_dir cannot be /. Exiting."
+  exit 1
 fi
 echo "DATA_DIR is set to $DATA_DIR"
 
@@ -252,21 +258,8 @@ if [ "$SETS" == "all" ] || [ "$SETS" == "neos" ]; then
   INSTANCES=neos
   echo ""
   echo "Processing ${INSTANCES}"
-  if [ -z "$VPC_DIR" ]
-  then
-    if [ -n "${REPOS_DIR}" ]
-    then
-      echo "Please define VPC_DIR (the root vpc dir, possibly ${REPOS_DIR}/vpc):"
-    else
-      echo "Please define VPC_DIR (the root vpc dir):"
-    fi
-    read -r VPC_DIR
-  fi
   SRC="${VPC_DIR}/data/instances/original/neos"
-  if [ -z "$VPC_DIR" ]; then
-    echo "*** Skipping ${INSTANCES}: VPC_DIR is not defined."
-    FAILED="${FAILED} ${INSTANCES}"
-  elif [ -z "$DEBUG" ] && [ ! -d "${SRC}" ]; then
+  if [ -z "$DEBUG" ] && [ ! -d "${SRC}" ]; then
     echo "*** Skipping ${INSTANCES}: ${SRC} not found."
     FAILED="${FAILED} ${INSTANCES}"
   elif [ "$(cd "${SRC}" 2>/dev/null && pwd -P)" == "$(cd "${DATA_DIR}/${INSTANCES}" 2>/dev/null && pwd -P)" ]; then
