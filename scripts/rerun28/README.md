@@ -131,7 +131,7 @@ Three more fixes to `src/test/GurobiHelper.cpp` were made on this branch for the
   error: ...)`, and k is logged in the results columns `... NUM_CUTS_NOT_ADDED` (e.g.,
   `ALL REF+V NUM_CUTS_NOT_ADDED`, one value per seed).
 
-`analyze_rerun.py` counts these warnings in each job's `log.out` (including any `could not be added`
+`analyze_rerun.py` counts these warnings in each job's `log.out` (including the `cuts could not be added` and `lazy copies could not be added`
 warning) and flags a pair whose `NUM_CUTS_NOT_ADDED` columns are non-zero; it reports them in `notes`.
 They do not change the test: a VPC run without all of its cuts still counts as a VPC run, as the plan
 tests the pair.

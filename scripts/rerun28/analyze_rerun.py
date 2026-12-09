@@ -156,9 +156,12 @@ def main():
       k = log_text.count('user cuts were not added')
       if k > 0:
         rec['notes'] += f'cuts not added in {k} VPC runs; '
-      k = log_text.count('could not be added')
+      k = log_text.count('cuts could not be added')
       if k > 0:
-        rec['notes'] += f'"could not be added" warning in {k} runs; '
+        rec['notes'] += f'"cuts could not be added" warning in {k} runs; '
+      k = log_text.count('lazy copies could not be added')
+      if k > 0:
+        rec['notes'] += f'"lazy copies could not be added" warning in {k} runs; '
       k = log_text.count('No feasible solution found before stopping')
       if k > 0:
         rec['notes'] += f'{k} runs stopped with no solution; '
