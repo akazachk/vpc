@@ -1508,7 +1508,7 @@ int processArgs(int argc, char** argv) {
   // has_arg: 0,1,2 for none, required, or optional
   // *flag: how results are returned; if NULL, getopt_long() returns val (e.g., can be the equivalent short option character), and o/w getopt_long() returns 0, and flag points to a var which is set to val if the option is found, but left unchanged if the option is not found
   // val: value to return, or to load into the variable pointed to by flag
-  const char* const short_opts = "b:B:c:d:D:f:g:hi:l:m:o:r:R:s:S:t:T:v:";
+  const char* const short_opts = "b:B:c:d:D:f:F:g:hi:l:m:o:r:R:s:S:t:T:v:";
   const struct option long_opts[] =
   {
       {"away",                  required_argument, 0, 'a'*'2'},
@@ -1541,13 +1541,14 @@ int processArgs(int argc, char** argv) {
       {"optfile",               required_argument, 0, 'o'},
       {"partial_bb_strategy",   required_argument, 0, 's'},
       {"partial_bb_num_strong", required_argument, 0, 'S'},
-      {"partial_bb_keep_pruned",required_argument, 0, 'S'*'1'},
+      {"partial_bb_keep_pruned",required_argument, 0, 'F'}, // older name for --save_full_tree
       {"partial_bb_timelimit",  required_argument, 0, 'T'},
       {"preprocess",            required_argument, 0, 'p'*'1'},
       {"random_seed",           required_argument, 0, 'r'*'1'},
       {"rounds",                required_argument, 0, 'r'},
       {"prlp_timelimit",        required_argument, 0, 'R'},
       {"save_cuts",             required_argument, 0, 'k'*'1'},
+      {"save_full_tree",        required_argument, 0, 'F'},
       {"solfile",               required_argument, 0, 's'*'1'},
       {"temp",                  required_argument, 0, 't'*'1'},
       {"tikz",                  required_argument, 0, 't'*'2'},
@@ -1964,7 +1965,7 @@ int processArgs(int argc, char** argv) {
                   params.set(param, val);
                   break;
                 }
-      case 'S'*'1': {
+      case 'F': {
                   int val;
                   intParam param = intParam::PARTIAL_BB_KEEP_PRUNED_NODES;
                   if (!parseInt(optarg, val)) {
@@ -2203,7 +2204,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "-v level, --verbosity=level\n\tVerbosity level (0: print little, 1: let solver output be visible).\n";
                 helpstring += "\n# General VPC options #\n";
                 helpstring += "-c num cuts, --cutlimit=num cuts\n\tMaximum number of cuts to generate (0+ = as given, -k = k * # fractional variables at root).\n";
-                helpstring += "-d num terms, --disj_terms=num terms\n\tMaximum number of disjunctive terms or disjunctions to generate (depending on mode).\n";
+                helpstring += "-d num terms, --disj_terms=num terms\n\tMaximum number of disjunctive terms or disjunctions to generate (depending on mode). For a partial b&b tree, the tree stops when it has this many active leaves; with -F 1, the pruned, infeasible, and complement terms are saved on top of these.\n";
                 helpstring += "--disj_options={num_terms1, num_terms2,...}\n\tNumber of terms to use in each round.\n";
                 helpstring += "-g -1/0/1, --gomory=-1/0/1\n\t0: do not use Gomory cuts before generating VPCs, +/-1: generate Gomory cuts before generating VPCs (-1: only gen, +1: also apply to LP).\n";
                 helpstring += "-m mode, --mode=mode\n\tMode for generating disjunction(s). 0: partial b&b tree, 1: splits, 2: crosses (not implemented), 3: custom, 4: do set of disj_terms.\n";
@@ -2214,6 +2215,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "-s strategy, --partial_bb_strategy=strategy\n\tPartial branch-and-bound strategy; this is a complicated parameter, and the user should check params.hpp for the description.\n";
                 helpstring += "-S num strong, --partial_bb_num_strong=num strong\n\tNumber of candidates for strong branching to consider during the creation of the partial branch-and-bound tree.\n";
                 helpstring += "-T num seconds, --partial_bb_timelimit=num seconds\n\tTotal number of seconds allotted for generating the partial branch-and-bound tree.\n";
+                helpstring += "-F 0/1, --save_full_tree=0/1 (or --partial_bb_keep_pruned=0/1)\n\tWhether to (1) save all leaves of the partial branch-and-bound tree as disjunctive terms (including pruned and infeasible ones, and the other sides of bounds tightened by strong branching), so that the terms form a full binary tree, or (0) only those required to generate VPCs. The tree branches the same either way: -d counts only its active leaves, so with 1 there are usually more terms than -d (the total is printed and is NUM DISJ TERMS in the log; NUM ACTIVE LEAF TERMS, NUM PRUNED TERMS, and NUM INFEASIBLE TERMS give the parts).\n";
                 helpstring += "--tikz=[GEN_TIKZ_STRING | GEN_TIKZ_STRING_WITH_VPCS | ... ]\n\tWhether to generate code that prints tree used in partial b&b tree.\n";
                 helpstring += "\n# Objective options #\n";
                 helpstring += "--use_all_ones=0/1\n\tUse all ones objective.\n";

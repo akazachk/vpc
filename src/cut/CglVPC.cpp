@@ -1115,14 +1115,16 @@ CglVPC::ExitReason CglVPC::setupConstraints(
   //const int num_disj_terms = disj->num_terms; // may be different from terms.size() due to integer-feasible terms?
   const int dim = vpcsolver->getNumCols(); // NB: treating fixed vars as at bound
 
-  // A partial branch-and-bound tree whose terms were discarded (an LP of a child ended neither optimal nor primal infeasible)
+  // A partial branch-and-bound tree whose terms were discarded (an LP of a child ended neither optimal nor primal infeasible,
+  // or the re-solve of a parent node's LP stopped on a time or iteration limit)
   // has no terms, so it must not be used for cuts (this can happen with a set of disjunctions)
   {
     const PartialBBDisjunction* const pbb_disj = dynamic_cast<const PartialBBDisjunction*>(disj);
     if (pbb_disj && pbb_disj->data.unsolved_child_lp) {
       warning_msg(warnstring,
-          "CglVPC::setupConstraints: Disjunction %d was discarded (an LP of a child in its partial branch-and-bound tree "
-          "ended neither optimal nor primal infeasible). No cuts will be generated from it.\n", currDisjID);
+          "CglVPC::setupConstraints: Disjunction %d was discarded (an LP in its partial branch-and-bound tree could not be solved: "
+          "a child's LP ended neither optimal nor primal infeasible, or a parent's LP re-solve stopped on a time or iteration limit). "
+          "No cuts will be generated from it.\n", currDisjID);
       return CglVPC::ExitReason::PRLP_NUMERICAL_ISSUES_EXIT;
     }
   }

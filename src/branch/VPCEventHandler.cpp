@@ -10,6 +10,7 @@
 #include "SolverHelper.hpp"
 #include "utility.hpp"
 #include "VPCError.hpp" // fail
+#include "DisjunctionUtility.hpp" // helpers for saving the full tree
 #include <memory> // unique_ptr, make_unique (C++14)
 
 #include <OsiAuxInfo.hpp> // solver characteristics OsiBab
@@ -326,13 +327,13 @@ VPCEventHandler::VPCEventHandler () : CbcEventHandler() {
 } /* default constructor */
 
 VPCEventHandler::VPCEventHandler(PartialBBDisjunction* const disj,
-    const int maxNumLeafNodes, const double maxTime, const bool keepPrunedNodes) :
+    const int maxNumLeafNodes, const double maxTime, const bool saveFullTree) :
     CbcEventHandler() {
   initialize(NULL);
   this->owner = disj;
   this->maxNumLeafNodes_ = maxNumLeafNodes;
   this->maxTime_ = maxTime;
-  this->keepPrunedNodes_ = keepPrunedNodes;
+  this->saveFullTree_ = saveFullTree;
 } /* VPCEventHandler-specific constructor */
 
 VPCEventHandler::VPCEventHandler (const VPCEventHandler & rhs) : CbcEventHandler(rhs) {
@@ -444,6 +445,15 @@ VPCEventHandler::event(CbcEvent whichEvent) {
       stats_.push_back(currNodeStats);
       numNodes_ = 1;
 
+      if (saveFullTree_) {
+        // Each integer bound tightened at the root (e.g., by strong branching) gives a complement term in the full tree
+        for (int i = 0; i < (int) currNodeStats.changed_var.size(); i++) {
+          if (model_->solver()->isInteger(currNodeStats.changed_var[i])) {
+            numPrunedNodes_++;
+          }
+        }
+      }
+
       // If any bounds were changed, let us update the originalLB and originalUB
       const int num_changed_bounds = stats_[0].changed_var.size();
       for (int i = 0; i < num_changed_bounds; i++) {
@@ -458,12 +468,17 @@ VPCEventHandler::event(CbcEvent whichEvent) {
     // Make sure the saved integer-feasible solution is Cbc's incumbent before counting it as a leaf or saving it
     updateIncumbent();
 
+    // With the full tree, find the nodes that Cbc removed from the tree since the last solution event
+    if (saveFullTree_) {
+      updateCleanedNodes();
+    }
+
     // Save the nodes currently on the tree so we can figure out the parent easily
     numNodesOnTree_ = model_->tree()->size();
-    numLeafNodes_ =
-      (this->owner->params.get(intParam::PARTIAL_BB_KEEP_PRUNED_NODES) == 0) ?
-        isIntegerSolutionFound() : // the best integer feasible solution should be a leaf
-        pruned_stats_.size();
+    // The best integer feasible solution should be a leaf
+    // (also with the full tree, so that the limit counts the same leaves as without it;
+    // there the solution is in one of the terms, e.g., a pruned term counted in numPrunedNodes_, so it is not a term of its own)
+    numLeafNodes_ = isIntegerSolutionFound();
     for (int i = 0; i < numNodesOnTree_; i++) {
       numLeafNodes_ += model_->tree()->nodePointer(i)->nodeInfo()->numberBranchesLeft();
     }
@@ -477,12 +492,18 @@ VPCEventHandler::event(CbcEvent whichEvent) {
     foundSolution_ = false;
 
     // Check if we are done
+    // The limit counts the active leaves (and the integer-feasible solution), also with the full tree,
+    // so a tree saved in full branches exactly as without it; its pruned and complement terms come on top
     if (numLeafNodes_ >= maxNumLeafNodes_ || model_->getCurrentSeconds() >= maxTime_) {
       // Save information
-      const int status =
-        (this->owner->params.get(intParam::PARTIAL_BB_KEEP_PRUNED_NODES) == 0) ?
-        saveInformation() :
-        saveInformationFromStats();
+      // With the full tree, first decide with #saveInformation, as without it, whether the tree stops here
+      // (it goes on, e.g., when too few of the children of the active nodes are feasible);
+      // if it does, save every leaf of the tree instead
+      const int numActiveLeafTerms = numLeafNodes_ - isIntegerSolutionFound(); // before saveInformation decrements numLeafNodes_
+      int status = saveInformation();
+      if (saveFullTree_ && status == 0 && !unsolvedChildLP_) {
+        status = saveInformationWithPrunes(numActiveLeafTerms);
+      }
       if (unsolvedChildLP_) {
         // The saved terms are incomplete; stop, and PartialBBDisjunction::prepareDisjunction discards them
         reachedEnd_ = true;
@@ -538,7 +559,7 @@ VPCEventHandler::event(CbcEvent whichEvent) {
 
         const CbcSimpleInteger* obj =
           dynamic_cast<const CbcSimpleInteger*>(branch->originalObject());
-        double prevLB, prevUB;
+        double prevLB = 0., prevUB = 0.;
         if (obj) {
           prevLB = obj->originalLowerBound();
           prevUB = obj->originalUpperBound();
@@ -551,7 +572,7 @@ VPCEventHandler::event(CbcEvent whichEvent) {
           } else {
             error_msg(errorstring, "Cannot access original object.\n");
             writeErrorToLog(errorstring, owner->params.logfile);
-            exit(1);
+            fail(errorstring, true);
           }
         }
         stats.lb = (stats.way > 0) ? std::ceil(branch->value()) : prevLB;
@@ -606,7 +627,7 @@ VPCEventHandler::event(CbcEvent whichEvent) {
     if (model_->solver()->isProvenDualInfeasible()) {
       error_msg(errorstring, "Did not think that dual infeasibility in the model solver could happen. Check this.\n");
       writeErrorToLog(errorstring, owner->params.logfile);
-      exit(1);
+      fail(errorstring, true);
     }
 #endif
     // When a solution is found, newNode is not null, but it has no branching object
@@ -630,12 +651,35 @@ VPCEventHandler::event(CbcEvent whichEvent) {
             model_->getNodeCount(), model_->getNodeCount2(),
             (child_->nodeInfo()->parent() ? child_->nodeInfo()->parent()->nodeNumber() : -1));
         writeErrorToLog(errorstring, owner->params.logfile);
-        exit(1);
+        fail(errorstring, true);
       }
       NodeStatistics currNodeStats;
       setNodeStatistics(currNodeStats, child_, model_, stats_, originalLB_, originalUB_, true, foundSolution_);
       stats_.push_back(currNodeStats);
       parentInfo_ = child_->nodeInfo()->parent(); // 2020-07-21: same as model_->parentNode()->nodeInfo() in trunk code
+
+      if (saveFullTree_) {
+        // Each integer bound tightened at the child beyond its parent's bounds and the parent's branching decision
+        // (e.g., by strong branching) gives a complement term in the full tree
+        const int p_id = currNodeStats.parent_id;
+        if (p_id >= 0 && p_id < (int) stats_.size()) {
+          const int p_orig_id = stats_[p_id].orig_id;
+          std::vector<int> p_var = stats_[p_orig_id].changed_var;
+          std::vector<int> p_bound = stats_[p_orig_id].changed_bound;
+          std::vector<double> p_value = stats_[p_orig_id].changed_value;
+          p_var.push_back(stats_[p_id].variable);
+          p_bound.push_back(stats_[p_id].way <= 0);
+          p_value.push_back(stats_[p_id].way <= 0 ? stats_[p_id].ub : stats_[p_id].lb);
+          const std::vector<int> idx_diff = findIndicesOfDifference(
+              currNodeStats.changed_var, p_var, currNodeStats.changed_bound, p_bound,
+              currNodeStats.changed_value, p_value);
+          for (const int idx : idx_diff) {
+            if (model_->solver()->isInteger(currNodeStats.changed_var[idx])) {
+              numPrunedNodes_++;
+            }
+          }
+        }
+      }
       if (currNodeStats.number >= numNodes_) {
         numNodes_ = currNodeStats.number + 1;
       }
@@ -669,7 +713,7 @@ VPCEventHandler::event(CbcEvent whichEvent) {
       if (!parentInfo_) {
         error_msg(errorstring, "Could not find parent node.\n");
         writeErrorToLog(errorstring, owner->params.logfile);
-        exit(1);
+        fail(errorstring, true);
       }
 #endif
 
@@ -679,7 +723,7 @@ VPCEventHandler::event(CbcEvent whichEvent) {
       if (solver_feasible && !solution_found && (pruneNode_ == PruneNodeOption::NO) && child_ && child_->active() && child_->branchingObject()) {
         error_msg(errorstring, "We should not get here, I think. Is it an integer-feasible solution? If so, it should be saved.\n");
         writeErrorToLog(errorstring, owner->params.logfile);
-        exit(1);
+        fail(errorstring, true);
       }
 
       // When !solver_feasible, this may be because it is actually integer-feasible
@@ -766,7 +810,7 @@ VPCEventHandler::event(CbcEvent whichEvent) {
           if (!isVal(activity, ref_activity)) {
             error_msg(errorstring, "Error calculating activity. Activity: %f. Reference activity: %f.\n", activity, ref_activity);
             writeErrorToLog(errorstring, owner->params.logfile);
-            exit(1);
+            fail(errorstring, true);
           }
           double rhs = model_->solver()->getRightHandSide()[row_ind];
           violation = std::abs(rhs - activity);
@@ -805,7 +849,7 @@ VPCEventHandler::event(CbcEvent whichEvent) {
         if (error >= 0) {
           error_msg(errorstring, "An integer-feasible solution was supposedly found, but it is infeasible somehow. Variable: %d. Violation: %f.\n", error, violation);
           writeErrorToLog(errorstring, owner->params.logfile);
-          exit(1);
+          fail(errorstring, true);
         }
 
         // Save the integer feasible solution if it cannot pruned by bound
@@ -816,7 +860,7 @@ VPCEventHandler::event(CbcEvent whichEvent) {
         if (pruneNode_ == PruneNodeOption::PRUNE_BY_INTEGRALITY && !isVal(objectiveValue, model_->getObjValue())) {
           error_msg(errorstring, "We are assuming that if pruning by integrality, the objective we calculated should be the same as the objective of the solver.\n");
           writeErrorToLog(errorstring, owner->params.logfile);
-          exit(1);
+          fail(errorstring, true);
         }
         // Code below is wrong, I think (2020-07-21)
         //if (pruneNode_ == PruneNodeOption::PRUNE_BY_INTEGRALITY || (!greaterThanVal(objectiveValue, model_->getCutoff() + model_->getCutoffIncrement()))) {
@@ -837,7 +881,7 @@ VPCEventHandler::event(CbcEvent whichEvent) {
         // The owner is the first node in this case, but I am not sure how to get to it
         error_msg(errorstring, "Owner CbcNode of parentInfo_ not found!\n");
         writeErrorToLog(errorstring, owner->params.logfile);
-        exit(1);
+        fail(errorstring, true);
       }
 
       // If no solution was found, then we are pruning by bound or by infeasibility
@@ -853,6 +897,9 @@ VPCEventHandler::event(CbcEvent whichEvent) {
         prunedNodeStats.way = model_->branchingMethod()->chooseMethod()->bestWhichWay();
       }
       pruned_stats_.push_back(prunedNodeStats);
+      if (saveFullTree_) {
+        numPrunedNodes_++; // a pruned term in the full tree
+      }
       if (prunedNodeStats.number >= numNodes_) {
         numNodes_ = prunedNodeStats.number + 1;
       }
@@ -896,7 +943,7 @@ VPCEventHandler::event(CbcEvent whichEvent) {
           "child_ reference should not be NULL within beforeSolution2. model_->getNodeCount2() = %d.\n",
           model_->getNodeCount2());
       writeErrorToLog(errorstring, owner->params.logfile);
-      exit(1);
+      fail(errorstring, true);
     }
 
     double objectiveValue = model_->savedSolutionObjective(0); // eventHandler replaces bestObjective_ temporarily, so we are accessing the solution's objective here
@@ -1012,6 +1059,20 @@ VPCEventHandler::event(CbcEvent whichEvent) {
     }
   } // (whichEvent == generatedCuts)
 #endif
+  else if (whichEvent == CbcEventHandler::solution) {
+    // A better integer-feasible solution was found; next, Cbc removes from the tree the nodes it cuts off
+    // (CbcTree::cleanTree), without a node event for them. With the full tree, their children are pruned terms,
+    // so note which nodes are on the tree now; #updateCleanedNodes (at the next tree status event) finds those removed.
+    if (saveFullTree_ && model_->tree()) {
+      nodesBeforeClean_.clear();
+      for (int i = 0; i < model_->tree()->size(); i++) {
+        const CbcNode* const node = model_->tree()->nodePointer(i);
+        if (node && node->nodeInfo()) {
+          nodesBeforeClean_.push_back(std::make_pair(node->nodeInfo()->nodeNumber(), node->nodeInfo()->numberBranchesLeft()));
+        }
+      }
+    }
+  } // (whichEvent == solution)
   else if (whichEvent == CbcEventHandler::endSearch) {
     // If we get here,
     // this means that a solution has been found prior to the maximum number of leaf nodes,
@@ -1083,7 +1144,7 @@ void VPCEventHandler::initialize(const VPCEventHandler* const source) {
     this->maxNumLeafNodes_ = source->maxNumLeafNodes_;
     this->numCuts_ = source->numCuts_;
     this->maxTime_ = source->maxTime_;
-    this->keepPrunedNodes_ = source->keepPrunedNodes_;
+    this->saveFullTree_ = source->saveFullTree_;
     this->numNodesOnTree_ = source->numNodesOnTree_;
     this->numLeafNodes_ = source->numLeafNodes_;
     this->numNodes_ = source->numNodes_;
@@ -1104,12 +1165,17 @@ void VPCEventHandler::initialize(const VPCEventHandler* const source) {
     this->reachedEnd_ = source->reachedEnd_;
     this->foundSolution_ = source->foundSolution_;
     this->unsolvedChildLP_ = source->unsolvedChildLP_;
+    this->numPrunedNodes_ = source->numPrunedNodes_;
+    this->checked_nodes_ = source->checked_nodes_;
+    this->sorted_nodes_ = source->sorted_nodes_;
+    this->nodesBeforeClean_ = source->nodesBeforeClean_;
+    this->cleanedNodes_ = source->cleanedNodes_;
   } else {
     this->owner = NULL;
     this->maxNumLeafNodes_ = 0;
     this->numCuts_ = 0;
     this->maxTime_ = 0;
-    this->keepPrunedNodes_ = false;
+    this->saveFullTree_ = false;
     this->numNodesOnTree_ = 0;
     this->numLeafNodes_ = 0;
     this->numNodes_ = 0;
@@ -1130,6 +1196,11 @@ void VPCEventHandler::initialize(const VPCEventHandler* const source) {
     this->reachedEnd_ = false;
     this->foundSolution_ = false;
     this->unsolvedChildLP_ = false;
+    this->numPrunedNodes_ = 0;
+    this->checked_nodes_.clear();
+    this->sorted_nodes_.clear();
+    this->nodesBeforeClean_.clear();
+    this->cleanedNodes_.clear();
   }
 } /* initialize */
 
@@ -1223,7 +1294,7 @@ bool VPCEventHandler::setupDisjunctiveTerm(
     return false;
   }
 
-  if (isFeasible || this->keepPrunedNodes_) {
+  if (isFeasible) {
     const int term_ind = setupDisjunctiveTermFromStats(orig_node_id, branching_variable,
         branching_way, branching_value, parent_num_changed_bounds,
         parentTermIndices, parentTermCoeff, parentTermRHS,
@@ -1312,7 +1383,54 @@ void VPCEventHandler::updateIncumbent() {
 
 void VPCEventHandler::clearInformation() {
   owner->setupAsNew();
+  checked_nodes_.clear();
+  sorted_nodes_.clear();
 } /* clearInformation */
+
+/**
+ * @details Whether \p solver stopped on a time or iteration limit (rather than, e.g., on numerical trouble).
+ * For Clp, isIterationLimitReached() is false for a stop on time (status 3, secondary status 9), so check the status itself.
+ * A dual objective limit stop (status 1, secondary status 1) or any other status is not treated as a limit stop.
+ *
+ * @param[out] onTime Whether the stop was on time
+ */
+static bool lpStoppedOnLimit(const OsiSolverInterface* const solver, bool& onTime) {
+  bool stoppedOnLimit = solver->isIterationLimitReached();
+  onTime = false;
+#ifdef USE_CLP
+  const OsiClpSolverInterface* const clpsolver = dynamic_cast<const OsiClpSolverInterface*>(solver);
+  if (clpsolver && clpsolver->getModelPtr()->status() == 3) {
+    stoppedOnLimit = true;
+    onTime = (clpsolver->getModelPtr()->secondaryStatus() == 9);
+  }
+#endif
+  return stoppedOnLimit;
+} /* lpStoppedOnLimit */
+
+/**
+ * @details Called when the re-solve of a parent node's LP in #saveInformation is not proven optimal.
+ * The re-solve runs on a clone of #originalSolver_ with the run's Clp time limit (TIMELIMIT),
+ * so with a tight time limit it can stop on time (Clp status 3, secondary status 9) or on an iteration limit.
+ * The parent LP is feasible (it is a node of the tree), so such a stop is not an error:
+ * as for a child LP that stops without a proof (see #setupDisjunctiveTerm), set #unsolvedChildLP_,
+ * so that the tree stops and PartialBBDisjunction::prepareDisjunction discards its terms
+ * (CglVPC then reports TIME_LIMIT_EXIT if the time is up).
+ * A dual objective limit stop (status 1, secondary status 1) or any other status is not treated as a limit stop.
+ *
+ * @return true if the solve stopped on a time or iteration limit (and #unsolvedChildLP_ is now set), false otherwise
+ */
+bool VPCEventHandler::stopOnParentLPLimit(const SolverInterface* const solver, const int tmp_ind, const int node_id) {
+  bool stoppedOnTime = false;
+  if (!lpStoppedOnLimit(solver, stoppedOnTime)) {
+    return false;
+  }
+  warning_msg(warnstring,
+      "LP of parent node %d/%d (node id %d) stopped on %s limit when re-solved. "
+      "No cuts will be generated from this partial branch-and-bound tree.\n",
+      tmp_ind + 1, this->numNodesOnTree_, node_id, stoppedOnTime ? "the time" : "an iteration");
+  this->unsolvedChildLP_ = true;
+  return true;
+} /* stopOnParentLPLimit */
 
 /**
  * Save all relevant information before it gets deleted by BB finishing
@@ -1427,6 +1545,11 @@ int VPCEventHandler::saveInformation() {
 #endif
     tmpSolverBase->initialSolve();
     if (!checkSolverOptimality(tmpSolverBase, false)) {
+      if (stopOnParentLPLimit(tmpSolverBase, tmp_ind, node_id)) {
+        delete tmpSolverBase;
+        delete parent_basis;
+        break;
+      }
       error_msg(errorstring, "Solver tmpSolverBase not proven optimal for node %d.\n",
           node_id);
       writeErrorToLog(errorstring, owner->params.logfile);
@@ -1434,22 +1557,32 @@ int VPCEventHandler::saveInformation() {
     }
 #ifdef USE_CLP
     { // Try to check if secondary solver status is != 0
+      bool stopped = false;
       try {
         OsiClpSolverInterface* clpsolver = dynamic_cast<OsiClpSolverInterface*>(tmpSolverBase);
         const int secondaryStatus = clpsolver->getModelPtr()->secondaryStatus();
         if (secondaryStatus != 0) {
           tmpSolverBase->initialSolve();
           if (!checkSolverOptimality(tmpSolverBase, false)) {
-            error_msg(errorstring, "After initialSolve, solver tmpSolverBase not proven optimal for node %d.\n",
-                node_id);
-            writeErrorToLog(errorstring, owner->params.logfile);
-            fail(errorstring, true);
+            if (stopOnParentLPLimit(tmpSolverBase, tmp_ind, node_id)) {
+              stopped = true;
+            } else {
+              error_msg(errorstring, "After initialSolve, solver tmpSolverBase not proven optimal for node %d.\n",
+                  node_id);
+              writeErrorToLog(errorstring, owner->params.logfile);
+              fail(errorstring, true);
+            }
           }
         }
       } catch (const VPCError&) {
         throw; // the error above, not a failed cast
       } catch (std::exception& e) {
        // Disregard
+      }
+      if (stopped) {
+        delete tmpSolverBase;
+        delete parent_basis;
+        break;
       }
     }
 #endif
@@ -1587,173 +1720,756 @@ int VPCEventHandler::saveInformation() {
 } /* saveInformation */
 
 /**
- * Save all relevant information before it gets deleted by BB finishing
+ * @details Ported from spkelle2/vpc (theme A: 3b6c131, 765904a, c05a931, 1531bee, and later fixes).
  *
- * @return status: 0 if everything is okay, otherwise 1 (e.g., if all but one of the terms is infeasible)
+ * A partial tree saved this way is a disjunction whose terms are all the leaves of a full binary tree:
+ *   - "leaf": a child of a node that is still active (as in #saveInformation),
+ *   - "pruned": a node pruned during the tree (by bound, infeasibility, or integrality),
+ *   - "complement": the other side of a bound tightened at a node (e.g., by strong branching),
+ *     beyond the node's branching decision; the root's tightened bounds give complement terms too.
+ * Each term's changed_var / changed_bound / changed_value lists its decisions from the root in the order they were made,
+ * and nothing is common to all terms (Disjunction::common_changed_var etc. stay empty),
+ * so the terms cover every integer-feasible point of the original problem and can be re-solved on a changed problem.
+ * Bounds tightened on continuous variables are dropped (a term must be defined by integer variable bounds).
+ *
+ * Every term is solved on the original LP with its bounds: an optimal term is feasible, a proven infeasible term is kept
+ * with is_feasible = false (and counted in Disjunction::num_infeasible_terms), and a term whose LP stops without a proof
+ * (a time or iteration limit, or numerical trouble) ends the saving: #unsolvedChildLP_ is set and
+ * PartialBBDisjunction::prepareDisjunction discards the disjunction (no cuts from it, the run goes on).
+ * The same happens when TIMELIMIT is reached while the terms are saved.
+ * Each term also gets basis_extended, its optimal basis with the term's bounds added as rows (a warm start for reuse).
+ *
+ * The tree stops at the same point as without the full tree (event() calls this only after #saveInformation returned 0):
+ * the leaf limit (-d) counts the active leaves only, and the pruned and complement terms come on top of them.
+ * A line with the number of each kind of term, and the total, is printed after the terms are saved.
+ *
+ * @param numActiveLeafTerms Number of children of the active nodes (the "leaf" terms to expect), as counted for the limit
+ *   (without the integer-feasible solution, which is in one of the terms, not a term of its own)
+ * @return 0 when the terms were saved (or saving stopped; then #unsolvedChildLP_ is set). The tree always stops after this.
  */
-int VPCEventHandler::saveInformationFromStats() {
-  int status = 0;
-  // const bool hitTimeLimit = model_->getCurrentSeconds() >= maxTime_;
-  // const bool hitHardNodeLimit = false;
-  //const bool hitHardNodeLimit = model_->getNodeCount2() > maxNumLeafNodes_ * 10;
-
+int VPCEventHandler::saveInformationWithPrunes(const int numActiveLeafTerms) {
+  // Drop what #saveInformation saved (it decided that the tree stops here); clearInformation also reinitializes the root
   clearInformation();
+  finalNodeIndices_.clear();
   this->owner->data.num_nodes_on_tree = this->getNumNodesOnTree();
   this->owner->data.num_partial_bb_nodes = model_->getNodeCount(); // save number of nodes looked at
-  this->owner->data.num_pruned_nodes = this->getPrunedStatsVector().size();
+  // Pruned by bound, infeasibility, or integrality when processed, or removed from the tree by a better solution
+  this->owner->data.num_pruned_nodes = this->getPrunedStatsVector().size() + cleanedNodes_.size();
+  this->owner->data.num_cleaned_nodes = cleanedNodes_.size();
   this->owner->data.num_fixed_vars = model_->strongInfo()[1]; // number fixed during b&b
 
-  const std::vector<NodeStatistics>& stats = this->getStatsVector();
-  const std::vector<NodeStatistics>& pruned_stats = this->getPrunedStatsVector();
-  // const int numLeafNodes = 2 * this->getNumNodesOnTree() + pruned_stats.size();
+  // Terms only change bounds of integer variables
+  removeContinuousVariableTightenedBounds(stats_);
+  removeContinuousVariableTightenedBounds(pruned_stats_);
 
-  // Save variables with bounds that were changed at the root
-  const int num_stats = stats.size();
-  if (num_stats > 0) {
-    this->owner->common_changed_bound = stats[0].changed_bound;
-    this->owner->common_changed_value = stats[0].changed_value;
-    this->owner->common_changed_var = stats[0].changed_var;
-    this->owner->root.var = stats[0].variable;
-    this->owner->root.val = stats[0].value;
+  // The bounds changed at the root are not saved as common to all terms: each term starts with them,
+  // and their other sides are complement terms
+  std::vector<int> common_var, common_bound;
+  std::vector<double> common_value;
+  if (!this->stats_.empty()) {
+    common_var = this->stats_[0].changed_var;
+    common_bound = this->stats_[0].changed_bound;
+    common_value = this->stats_[0].changed_value;
+    this->owner->root_obj = this->stats_[0].obj;
+    this->owner->root.var = this->stats_[0].variable;
+    this->owner->root.val = this->stats_[0].value;
   }
 
-  // Add the leaf nodes that have not already been pruned
-  // For each node on the tree, add a term for the two branches
-  // Set up original basis including bounds changed at root
-  CoinWarmStartBasis* original_basis = dynamic_cast<CoinWarmStartBasis*>(originalSolver_->getWarmStart());
-  const int numActiveNodes = this->getNumNodesOnTree();
-  for (int tmp_ind = 0; tmp_ind < numActiveNodes; tmp_ind++) {
-    CoinWarmStartBasis* parent_basis = dynamic_cast<CoinWarmStartBasis*>(original_basis->clone());
-    CbcNode* node = model_->tree()->nodePointer(tmp_ind);
-    CbcNodeInfo* nodeInfo = node->nodeInfo();
-    nodeInfo->buildRowBasis(*parent_basis);
-    finalNodeIndices_.push_back(stats[nodeInfo->nodeNumber()].id);
+  // The LP relaxation of the original problem (the extended solver of each term adds rows to it)
+  std::unique_ptr<SolverInterface> tmpSolverRoot(dynamic_cast<SolverInterface*>(originalSolver_->clone()));
+  setLPSolverParameters(tmpSolverRoot.get(), owner->params.get(VERBOSITY), owner->params.get(TIMELIMIT));
+  std::unique_ptr<CoinWarmStartBasis> original_basis(dynamic_cast<CoinWarmStartBasis*>(originalSolver_->getWarmStart()));
+  if (!setWarmStartAndResolve(tmpSolverRoot.get(), original_basis.get(), -1, 0, "root")) {
+    return 0;
+  }
 
-    const int i = this->getNodeIndex(tmp_ind);
-    const int node_id = stats[i].id;
-    const int orig_node_id = stats[node_id].orig_id;
-    const int branching_index = stats[node_id].branch_index;
-    const int branching_variable = stats[node_id].variable;
-    const int init_branching_way = (stats[orig_node_id].way == 1);
-    const double init_branching_value = (init_branching_way <= 0) ? stats[orig_node_id].ub : stats[orig_node_id].lb;
+  // Complement terms for the bounds tightened at the root
+  createStrongBranchingTerms(common_var, common_bound, common_value, tmpSolverRoot.get(), tmpSolverRoot.get());
 
-    SolverInterface* tmpSolverBase =
-        dynamic_cast<SolverInterface*>(originalSolver_->clone());
-    setLPSolverParameters(tmpSolverBase, owner->params.get(VERBOSITY), owner->params.get(TIMELIMIT));
-//    tmpSolverBase->disableFactorization(); // seg fault
-
-    // Change bounds in the solver
-    // First the root node bounds
-    const int init_num_changed_bounds = this->owner->common_changed_var.size();
-    for (int i = 0; i < init_num_changed_bounds; i++) {
-      const int col = this->owner->common_changed_var[i];
-      const double val = this->owner->common_changed_value[i];
-      if (this->owner->common_changed_bound[i] <= 0) {
-        tmpSolverBase->setColLower(col, val);
-      } else {
-        tmpSolverBase->setColUpper(col, val);
-      }
-    }
-
-    // Collect and apply the parent changed node bounds
-    const int parent_num_changed_bounds =
-        (orig_node_id == 0) ? 0 : stats_[orig_node_id].changed_var.size();
-    std::vector < std::vector<int> > parentTermIndices(parent_num_changed_bounds);
-    std::vector < std::vector<double> > parentTermCoeff(parent_num_changed_bounds);
-    std::vector<double> parentTermRHS(parent_num_changed_bounds);
-    for (int i = 0; i < parent_num_changed_bounds; i++) {
-      const int col = stats_[orig_node_id].changed_var[i];
-      const double coeff = (stats_[orig_node_id].changed_bound[i] <= 0) ? 1. : -1.;
-      const double val = stats_[orig_node_id].changed_value[i];
-      parentTermIndices[i].resize(1, col);
-      parentTermCoeff[i].resize(1, coeff);
-      parentTermRHS[i] = coeff * val;
-      if (stats_[orig_node_id].changed_bound[i] <= 0) {
-        tmpSolverBase->setColLower(col, val);
-      } else {
-        tmpSolverBase->setColUpper(col, val);
-      }
-    }
-
-    // Set the parent node warm start
-    if (!(tmpSolverBase->setWarmStart(parent_basis))) {
-      error_msg(errorstring,
-          "Warm start information not accepted for parent node %d.\n", tmp_ind);
+  // Pruned terms (and the complement terms on the way to them)
+  // For each pruned node, rebuild its bounds from its parent's, since the parent's basis may be gone
+  for (int tmp_ind = 0; !unsolvedChildLP_ && tmp_ind < (int) pruned_stats_.size(); tmp_ind++) {
+    std::unique_ptr<SolverInterface> tmpSolverPruned(dynamic_cast<SolverInterface*>(originalSolver_->clone()));
+    setLPSolverParameters(tmpSolverPruned.get(), owner->params.get(VERBOSITY), owner->params.get(TIMELIMIT));
+    if (!tmpSolverPruned->setWarmStart(original_basis.get())) {
+      error_msg(errorstring, "Warm start information not accepted for the root while saving the full tree.\n");
       writeErrorToLog(errorstring, owner->params.logfile);
       fail(errorstring, true);
     }
-
-    for (int b = branching_index; b < 2; b++) {
-      const int branching_way = (b == 0) ? init_branching_way : 1 - init_branching_way;
-      const double branching_value = 
-          (b == 0) 
-              ? init_branching_value 
-              : ((branching_way <= 0) ? init_branching_value - 1 : init_branching_value + 1);
-      
-      setupDisjunctiveTerm(orig_node_id,
-          branching_variable, branching_way, branching_value, parent_num_changed_bounds,
-          parentTermIndices, parentTermCoeff, parentTermRHS, tmpSolverBase);
-      if (this->unsolvedChildLP_) {
-        break;
-      }
-    } // loop over branching ways
-
-    // setupDisjunctiveTerm works on its own copy of tmpSolverBase
-    delete tmpSolverBase;
-    if (parent_basis != NULL) {
-      delete parent_basis;
-      parent_basis = NULL;
+    for (int i = 0; i < (int) common_var.size(); i++) {
+      addVarBound(tmpSolverPruned.get(), common_var[i], common_bound[i], common_value[i]);
     }
-    if (this->unsolvedChildLP_) {
+
+    const int node_id = pruned_stats_[tmp_ind].parent_id;
+    verify(0 <= node_id && node_id < (int) stats_.size(),
+        "saveInformationWithPrunes: the parent of pruned node " + std::to_string(tmp_ind) + " is not in the tree statistics.");
+    const int orig_node_id = stats_[node_id].orig_id;
+    const int branching_variable = stats_[node_id].variable;
+    const int branching_way = (stats_[node_id].way == 1);
+    const double branching_value = (branching_way <= 0) ? stats_[node_id].ub : stats_[node_id].lb;
+
+    // Order the decisions leading to the parent, and create the complement terms on the way from the root
+    sortBranchingDecisions(node_id);
+    recursivelyCreateStrongBranchingTerms(node_id, common_var, common_bound,
+        common_value, tmpSolverPruned.get(), tmpSolverRoot.get());
+    if (unsolvedChildLP_) {
       break;
     }
-  } // loop over active nodes
 
-  if (this->unsolvedChildLP_) {
-    // The terms saved so far are incomplete; event() stops the tree and PartialBBDisjunction::prepareDisjunction discards them
-    if (original_basis != NULL) {
-      delete original_basis;
-      original_basis = NULL;
-    }
-    return 1;
-  }
-
-  // Add the pruned nodes
-  // For each pruned node, to get the changes to arrive at the node, 
-  // we retrieve the parent node and then branch using the parent's info
-  // 2023-05-14 amk: we might not be able to compute basis since parent may be gone
-  for (int tmp_ind = 0; tmp_ind < (int) pruned_stats.size(); tmp_ind++) {
-    const int parent_id = pruned_stats[tmp_ind].parent_id;
-    const int node_id = parent_id;
-    const int orig_node_id = stats[node_id].orig_id;
-    const int branching_variable = stats[node_id].variable;
-    const int branching_way = (stats[node_id].way == 1);
-    const double branching_value = (branching_way <= 0) ? stats[node_id].ub : stats[node_id].lb;
-
-    // Collect the parent changed node bounds
-    const int parent_num_changed_bounds =
-        (orig_node_id == 0) ? 0 : stats_[orig_node_id].changed_var.size();
-    std::vector < std::vector<int> > parentTermIndices(parent_num_changed_bounds);
-    std::vector < std::vector<double> > parentTermCoeff(parent_num_changed_bounds);
-    std::vector<double> parentTermRHS(parent_num_changed_bounds);
-    for (int i = 0; i < parent_num_changed_bounds; i++) {
-      const int col = stats_[orig_node_id].changed_var[i];
-      const double coeff = (stats_[orig_node_id].changed_bound[i] <= 0) ? 1. : -1.;
-      const double val = stats_[orig_node_id].changed_value[i];
-      parentTermIndices[i].resize(1, col);
-      parentTermCoeff[i].resize(1, coeff);
-      parentTermRHS[i] = coeff * val;
+    // Apply the parent's bounds
+    const int curr_num_changed_bounds = (orig_node_id == 0) ? 0 : stats_[orig_node_id].changed_var.size();
+    std::vector<int> term_var = common_var, term_bound = common_bound;
+    std::vector<double> term_value = common_value;
+    for (int i = 0; i < curr_num_changed_bounds; i++) {
+      addVarBound(tmpSolverPruned.get(), stats_[orig_node_id].changed_var[i],
+          stats_[orig_node_id].changed_bound[i], stats_[orig_node_id].changed_value[i],
+          term_var, term_bound, term_value);
     }
 
-    setupDisjunctiveTerm(orig_node_id,
-        branching_variable, branching_way, branching_value, parent_num_changed_bounds,
-        parentTermIndices, parentTermCoeff, parentTermRHS, NULL);
+    setupDisjunctiveTerm(tmpSolverPruned.get(), term_var, term_bound, term_value,
+        branching_variable, branching_way == 1 ? 0 : 1, branching_value, "pruned", tmpSolverRoot.get());
   } // loop over pruned nodes
 
-  if (original_basis != NULL) {
-    delete original_basis;
-    original_basis = NULL;
+  // The best integer-feasible solution found is in a pruned term, so it is not a separate term here (unlike in saveInformation);
+  // it is still kept, e.g., for the bound on the optimal value
+  if (!unsolvedChildLP_ && isIntegerSolutionFound()) {
+    this->owner->integer_sol = savedSolution_;
   }
 
-  return status;
-} /* saveInformationFromStats */  
+  // Leaf terms: for each node on the tree, use the warm start basis and branching directions
+  // to create the term(s) for its child(ren), and the complement terms on the way from the root
+  for (int tmp_ind = 0; !unsolvedChildLP_ && tmp_ind < numNodesOnTree_; tmp_ind++) {
+    // This node's final basis
+    std::unique_ptr<CoinWarmStartBasis> parent_basis(dynamic_cast<CoinWarmStartBasis*>(original_basis->clone()));
+    CbcNode* node = model_->tree()->nodePointer(tmp_ind);
+    CbcNodeInfo* nodeInfo = node->nodeInfo();
+    nodeInfo->buildRowBasis(*parent_basis);
+    finalNodeIndices_.push_back(stats_[nodeInfo->nodeNumber()].id);
+
+    // node_id is the node's latest record; orig_id is its first
+    // (they differ if one branching direction of the node has already been explored)
+    const int node_id = stats_[nodeInfo->nodeNumber()].id;
+    saveTermsOfNode(node_id, tmp_ind, parent_basis.get(), "leaf", common_var, common_bound, common_value, tmpSolverRoot.get());
+  } // loop over nodes on tree
+
+  // Pruned terms for the nodes that Cbc removed from the tree when a better integer-feasible solution was found
+  // (CbcTree::cleanTree, after the solution event); they never reach the node event, so they are not in #pruned_stats_
+  for (int tmp_ind = 0; !unsolvedChildLP_ && tmp_ind < (int) cleanedNodes_.size(); tmp_ind++) {
+    const int node_id = stats_[cleanedNodes_[tmp_ind]].id;
+    saveTermsOfNode(node_id, tmp_ind, original_basis.get(), "pruned", common_var, common_bound, common_value, tmpSolverRoot.get());
+  } // loop over nodes removed from the tree
+
+  if (unsolvedChildLP_) {
+    // The terms saved so far are incomplete; event() stops the tree and PartialBBDisjunction::prepareDisjunction discards them
+    return 0;
+  }
+
+#ifdef TRACE
+  printf("Full tree: %d terms (%d pruned or complement, %d infeasible); expected %d leaf and %d pruned or complement terms.\n",
+      this->owner->num_terms, this->owner->num_pruned_terms, this->owner->num_infeasible_terms,
+      numActiveLeafTerms, numPrunedNodes_);
+  for (int i = 0; i < this->owner->num_terms; i++) {
+    printf("  Term %d (%s, %s): %s\n", i, this->owner->terms[i].type.c_str(),
+        this->owner->terms[i].is_feasible ? "feasible" : "infeasible", this->owner->terms[i].name.c_str());
+  }
+  printNodeStatistics(stats_, false);
+  printNodeStatistics(pruned_stats_, false);
+#endif
+  // The terms must be the leaves of a full binary tree; otherwise they might not cover every integer-feasible point
+  std::string reason;
+  if (!isFullBinaryTree(this->owner->terms, &reason)) {
+    error_msg(errorstring,
+        "saveInformationWithPrunes: the %d saved terms are not the leaves of a full binary tree: %s.\n",
+        this->owner->num_terms, reason.c_str());
+    writeErrorToLog(errorstring, owner->params.logfile);
+    fail(errorstring, true);
+  }
+  if (numActiveLeafTerms + numPrunedNodes_ != this->owner->num_terms) {
+    // The counts are kept during the tree only as a check of the saved terms
+    warning_msg(warnstring,
+        "saveInformationWithPrunes: expected %d terms (%d leaf and %d pruned or complement), but saved %d.\n",
+        numActiveLeafTerms + numPrunedNodes_, numActiveLeafTerms, numPrunedNodes_, this->owner->num_terms);
+  }
+  this->owner->built_as_full_tree = true;
+  // The limit on leaves (-d) counts the active leaves only; show the size of the full tree as well
+  printf("Full tree saved: %d active leaf terms, %d pruned or complement terms, %d infeasible terms (of all kinds); %d terms in total (leaf limit %d).\n",
+      this->owner->num_terms - this->owner->num_pruned_terms, this->owner->num_pruned_terms,
+      this->owner->num_infeasible_terms, this->owner->num_terms, maxNumLeafNodes_);
+  return 0;
+} /* saveInformationWithPrunes */
+
+/**
+ * @details Save the term(s) for the branch(es) left at a node that was on the tree:
+ * each child is a "leaf" for a node still on the tree, or "pruned" for a node that Cbc removed from it
+ * (see #cleanedNodes_). The complement terms on the way from the root are created first.
+ *
+ * @param node_id The node's latest record in #stats_
+ * @param tmp_ind Index of the node (for messages)
+ * @param basis Warm start for the node's LP
+ * @param common_var The bounds tightened at the root (and similarly \p common_bound, \p common_value)
+ * @param tmpSolverRoot The LP relaxation of the original problem, without any of the bounds
+ */
+void VPCEventHandler::saveTermsOfNode(const int node_id, const int tmp_ind, const CoinWarmStartBasis* const basis,
+    const std::string& term_type, const std::vector<int>& common_var, const std::vector<int>& common_bound,
+    const std::vector<double>& common_value, const SolverInterface* const tmpSolverRoot) {
+  verify(0 <= node_id && node_id < (int) stats_.size(), "saveTermsOfNode: node_id must be in stats_.");
+  const int orig_node_id = stats_[node_id].orig_id;
+  std::unique_ptr<SolverInterface> tmpSolverBase(dynamic_cast<SolverInterface*>(originalSolver_->clone()));
+  setLPSolverParameters(tmpSolverBase.get(), owner->params.get(VERBOSITY), owner->params.get(TIMELIMIT));
+  for (int i = 0; i < (int) common_var.size(); i++) {
+    addVarBound(tmpSolverBase.get(), common_var[i], common_bound[i], common_value[i]);
+  }
+
+  // Order the decisions leading to the node, and create the complement terms on the way from the root
+  sortBranchingDecisions(node_id);
+  recursivelyCreateStrongBranchingTerms(node_id, common_var, common_bound,
+      common_value, tmpSolverBase.get(), tmpSolverRoot);
+  if (unsolvedChildLP_) {
+    return;
+  }
+
+  // Apply the bounds changed between the root and this node
+  const int curr_num_changed_bounds = (orig_node_id == 0) ? 0 : stats_[orig_node_id].changed_var.size();
+  std::vector<int> term_var = common_var, term_bound = common_bound;
+  std::vector<double> term_value = common_value;
+  for (int i = 0; i < curr_num_changed_bounds; i++) {
+    addVarBound(tmpSolverBase.get(), stats_[orig_node_id].changed_var[i],
+        stats_[orig_node_id].changed_bound[i], stats_[orig_node_id].changed_value[i],
+        term_var, term_bound, term_value);
+  }
+
+  // The node's LP (bounds on continuous variables were dropped, so its value may be below the one in the tree)
+  if (!setWarmStartAndResolve(tmpSolverBase.get(), basis, tmp_ind, node_id, term_type == "leaf" ? "parent" : "pruned")) {
+    return;
+  }
+
+  // Now we check the branch or branches left for this node
+  const bool isLeaf = (term_type == "leaf");
+  const int branching_index = stats_[node_id].branch_index;
+  const int branching_variable = stats_[node_id].variable;
+  int branching_way = stats_[node_id].way;
+  double branching_value = (branching_way <= 0) ? stats_[node_id].ub : stats_[node_id].lb;
+
+#ifdef TRACE
+  printf("\n## Solving first child of %s node %d (term %d). ##\n",
+      isLeaf ? "parent" : "pruned", tmp_ind + 1, this->owner->num_terms);
+#endif
+  bool hasFeasibleChild = setupDisjunctiveTerm(tmpSolverBase.get(), term_var, term_bound, term_value,
+      branching_variable, branching_way == 1 ? 0 : 1, branching_value, term_type, tmpSolverRoot,
+      isLeaf ? node_id : -1);
+  if (unsolvedChildLP_) {
+    return;
+  }
+
+  if (branching_index == 0) { // should we compute a second branch?
+#ifdef TRACE
+    printf("\n## Solving second child of %s node %d (term %d). ##\n",
+        isLeaf ? "parent" : "pruned", tmp_ind + 1, this->owner->num_terms);
+#endif
+    branching_way = (stats_[node_id].way <= 0) ? 1 : 0;
+    branching_value = (branching_way <= 0) ? branching_value - 1 : branching_value + 1;
+    const bool childIsFeasible = setupDisjunctiveTerm(tmpSolverBase.get(), term_var, term_bound, term_value,
+        branching_variable, branching_way == 1 ? 0 : 1, branching_value, term_type, tmpSolverRoot,
+        isLeaf ? node_id : -1);
+    hasFeasibleChild = hasFeasibleChild || childIsFeasible;
+  } // end second branch computation
+
+  if (hasFeasibleChild) {
+    if (stats_[node_id].depth + 1 < owner->data.min_node_depth) {
+      owner->data.min_node_depth = stats_[node_id].depth + 1;
+    }
+    if (stats_[node_id].depth + 1 > owner->data.max_node_depth) {
+      owner->data.max_node_depth = stats_[node_id].depth + 1;
+    }
+  }
+} /* saveTermsOfNode */
+
+/**
+ * @details With the full tree: the nodes on the tree at the last solution event (#nodesBeforeClean_) that are
+ * no longer on it were removed by Cbc (CbcTree::cleanTree), because the new incumbent cuts them off.
+ * Add them to #cleanedNodes_, and count each branch they had left as a pruned term (#numPrunedNodes_).
+ * Called at the tree status event, which comes after the clean and before the next node is processed.
+ */
+void VPCEventHandler::updateCleanedNodes() {
+  if (nodesBeforeClean_.empty()) {
+    return;
+  }
+  std::set<int> onTree;
+  for (int i = 0; i < model_->tree()->size(); i++) {
+    const CbcNode* const node = model_->tree()->nodePointer(i);
+    if (node && node->nodeInfo()) {
+      onTree.insert(node->nodeInfo()->nodeNumber());
+    }
+  }
+  for (const std::pair<int, int>& node : nodesBeforeClean_) {
+    if (onTree.find(node.first) == onTree.end() && node.second > 0) {
+      verify(0 <= node.first && node.first < (int) stats_.size(),
+          "updateCleanedNodes: a node removed from the tree is not in the tree statistics.");
+      cleanedNodes_.push_back(node.first);
+      numPrunedNodes_ += node.second;
+    }
+  }
+  nodesBeforeClean_.clear();
+} /* updateCleanedNodes */
+
+/**
+ * @details Drop all tightened bounds on continuous variables: terms are defined by bounds on integer variables.
+ * Dropping a bound only enlarges a term, so the terms still cover every integer-feasible point.
+ * The bounds kept are stored as exact integers (#integerBoundValue).
+ */
+void VPCEventHandler::removeContinuousVariableTightenedBounds(std::vector<NodeStatistics>& stat_vec) {
+  for (NodeStatistics& stats : stat_vec) {
+    const int branch_var = stats.variable;
+    verify(stats.found_integer_solution || branch_var < 0 || originalSolver_->isInteger(branch_var),
+        "removeContinuousVariableTightenedBounds: branching variable " + std::to_string(branch_var) + " is not integer.");
+    std::vector<int> var, bound;
+    std::vector<double> value;
+    for (int i = 0; i < (int) stats.changed_var.size(); i++) {
+      if (originalSolver_->isInteger(stats.changed_var[i])) {
+        var.push_back(stats.changed_var[i]);
+        bound.push_back(stats.changed_bound[i]);
+        value.push_back(integerBoundValue(stats.changed_bound[i], stats.changed_value[i]));
+      }
+    }
+    stats.changed_var = var;
+    stats.changed_bound = bound;
+    stats.changed_value = value;
+  }
+} /* removeContinuousVariableTightenedBounds */
+
+/**
+ * @details Reorder the bound changes leading to node \p node_id as: the parent's (in order, from the root),
+ * then the parent's branching decision, then the bounds tightened at this node.
+ * The bounds changed at the root are not included (they are in the common vectors of #saveInformationWithPrunes).
+ */
+void VPCEventHandler::sortBranchingDecisions(const int node_id) {
+  verify(0 <= node_id && node_id < (int) stats_.size(), "sortBranchingDecisions: node_id must be in stats_.");
+
+  // The tightenings at this node are in its first record (orig_id).
+  // Use the parent of that record: a later record of the parent may have been made after it branched again.
+  const int orig_node_id = stats_[node_id].orig_id;
+  const int parent_id = stats_[orig_node_id].parent_id; // to get the parent's branching decision
+  const int orig_parent_id = (parent_id >= 0) ? stats_[parent_id].orig_id : -1; // to get the tightenings at the parent
+
+  if (sorted_nodes_.find(orig_node_id) == sorted_nodes_.end()) {
+    // Sort the parent first, unless it is the root
+    if (orig_parent_id > 0) {
+      sortBranchingDecisions(parent_id);
+    }
+
+    // Start with the parent's decisions (not the root's, which are common to all terms)
+    std::vector<int> parent_var, parent_bound;
+    std::vector<double> parent_value;
+    if (orig_parent_id > 0) {
+      parent_var = stats_[orig_parent_id].changed_var;
+      parent_bound = stats_[orig_parent_id].changed_bound;
+      parent_value = stats_[orig_parent_id].changed_value;
+    }
+
+    // Then the parent's branching decision
+    if (orig_parent_id >= 0) {
+      const int bound = (stats_[parent_id].way == 1) ? 0 : 1;
+      const double val = (bound == 0) ? stats_[parent_id].lb : stats_[parent_id].ub;
+      parent_var.push_back(stats_[parent_id].variable);
+      parent_bound.push_back(bound);
+      parent_value.push_back(val);
+    }
+
+    // End with the bounds tightened at this node
+    const std::vector<int> differing_indices =
+        findIndicesOfDifference(stats_[orig_node_id].changed_var, parent_var,
+            stats_[orig_node_id].changed_bound, parent_bound,
+            stats_[orig_node_id].changed_value, parent_value);
+    const std::vector<int> node_exclusive_var = subselectVector(stats_[orig_node_id].changed_var, differing_indices);
+    const std::vector<int> node_exclusive_bound = subselectVector(stats_[orig_node_id].changed_bound, differing_indices);
+    const std::vector<double> node_exclusive_val = subselectVector(stats_[orig_node_id].changed_value, differing_indices);
+
+    stats_[orig_node_id].changed_var = parent_var;
+    stats_[orig_node_id].changed_bound = parent_bound;
+    stats_[orig_node_id].changed_value = parent_value;
+    stats_[orig_node_id].changed_var.insert(stats_[orig_node_id].changed_var.end(),
+        node_exclusive_var.begin(), node_exclusive_var.end());
+    stats_[orig_node_id].changed_bound.insert(stats_[orig_node_id].changed_bound.end(),
+        node_exclusive_bound.begin(), node_exclusive_bound.end());
+    stats_[orig_node_id].changed_value.insert(stats_[orig_node_id].changed_value.end(),
+        node_exclusive_val.begin(), node_exclusive_val.end());
+  }
+
+  sorted_nodes_.insert(orig_node_id);
+} /* sortBranchingDecisions */
+
+/**
+ * @details Find whether the node with id \p orig_node_id is under the down or the up branch of the root,
+ * and update the bound on that side (RootTerm::boundD or RootTerm::boundU) with the objective of \p term.
+ */
+void VPCEventHandler::updateDualBound(const int orig_node_id, const DisjunctiveTerm& term) {
+  // stats_[0].way tells us which is the first child of the root node;
+  // the other node with -1 as a parent is therefore the second child
+  bool is_down = false, is_up = false;
+  int curr_id = orig_node_id;
+  const int way = stats_[0].way;
+  for (int iter = 0; !is_down && !is_up; iter++) {
+    if (curr_id < 0 || curr_id >= (int) stats_.size() || iter > (int) stats_.size()) {
+      return; // malformed statistics; leave the bounds as they are
+    }
+    if (stats_[curr_id].parent_id == -1) {
+      if (curr_id == 0) { // the first child of the root
+        if (way <= 0)
+          is_down = true;
+        else
+          is_up = true;
+      } else { // the second child
+        if (way <= 0)
+          is_up = true;
+        else
+          is_down = true;
+      }
+    } else {
+      curr_id = stats_[curr_id].parent_id;
+    }
+  }
+  double& bound = is_down ? this->owner->root.boundD : this->owner->root.boundU;
+  if (lessThanVal(term.obj, bound)) {
+    bound = term.obj;
+  }
+} /* updateDualBound */
+
+/**
+ * @details Solve the term that adds one branching decision (\p branching_variable, \p branching_bound, \p branching_value)
+ * to the bounds already applied in \p tmpSolverParent (listed in \p term_var, \p term_bound, \p term_val), and save it.
+ *
+ * @param tmpSolverParent Solver with the term's bounds (except the last decision) applied; not changed
+ * @param term_type "leaf" (a child of an active node), "pruned", or "complement"
+ * @param tmpSolverRoot The LP relaxation of the original problem, without any of the bounds; used for basis_extended
+ * @param orig_node_id For a leaf, the id of its parent node in #stats_; -1 otherwise
+ *
+ * @return Whether the term is a feasible leaf. If the term's LP stops without a proof, or the time limit is reached,
+ * #unsolvedChildLP_ is set, the term is not saved, and false is returned.
+ */
+bool VPCEventHandler::setupDisjunctiveTerm(
+    const SolverInterface* const tmpSolverParent, const std::vector<int>& term_var,
+    const std::vector<int>& term_bound, const std::vector<double>& term_val,
+    const int branching_variable, const int branching_bound, const double branching_value,
+    const std::string& term_type, const SolverInterface* const tmpSolverRoot, const int orig_node_id) {
+  if (stopOnTimeLimitWhileSaving()) {
+    return false;
+  }
+
+  // tmpSolverParent has the term_ bounds applied
+  checkBounds(tmpSolverParent, term_var, term_bound, term_val);
+  verify(-1 <= orig_node_id && orig_node_id < static_cast<int>(stats_.size()),
+      "setupDisjunctiveTerm: orig_node_id must be -1 or a node in stats_.");
+  verify(term_type == "pruned" || term_type == "complement" || term_type == "leaf",
+      "setupDisjunctiveTerm: term_type must be pruned, complement, or leaf.");
+  verify((0 <= orig_node_id) == (term_type == "leaf"),
+      "setupDisjunctiveTerm: orig_node_id must be nonnegative if and only if term_type is leaf.");
+  checkColumnAndBound(tmpSolverParent, branching_variable, branching_bound);
+
+  // Solve the term
+  std::unique_ptr<SolverInterface> tmpSolverNode(dynamic_cast<SolverInterface*>(tmpSolverParent->clone()));
+  addVarBound(tmpSolverNode.get(), branching_variable, branching_bound, branching_value);
+  tmpSolverNode->resolve();
+  const bool isOptimal = checkSolverOptimality(tmpSolverNode.get(), true);
+  if (!isOptimal && stopOnUnsolvedTermLP(tmpSolverNode.get(), "a disjunctive term")) {
+    return false;
+  }
+  if (isOptimal) {
+    enableFactorization(tmpSolverNode.get(), owner->params.get(doubleParam::EPS)); // this may change the solution slightly
+  }
+
+  // Create the term
+  DisjunctiveTerm term;
+  term.type = term_type;
+  term.is_feasible = isOptimal;
+  term.obj = isOptimal ? tmpSolverNode->getObjValue() : std::numeric_limits<double>::max();
+  term.basis = dynamic_cast<CoinWarmStartBasis*>(tmpSolverNode->getWarmStart());
+  // Bound values of integer variables, stored as exact integers (as addVarBound sets them)
+  term.changed_var = term_var;
+  term.changed_bound = term_bound;
+  term.changed_value.resize(term_val.size());
+  for (int i = 0; i < static_cast<int>(term_val.size()); i++) {
+    term.changed_value[i] = integerBoundValue(term_bound[i], term_val[i]);
+  }
+  term.changed_var.push_back(branching_variable);
+  term.changed_bound.push_back(branching_bound);
+  term.changed_value.push_back(integerBoundValue(branching_bound, branching_value));
+  {
+    const int num_changed = term.changed_var.size();
+    std::vector<std::vector<int> > indices(num_changed);
+    std::vector<std::vector<double> > coeff(num_changed);
+    std::vector<double> rhs(num_changed);
+    for (int i = 0; i < num_changed; i++) {
+      indices[i].assign(1, term.changed_var[i]);
+      coeff[i].assign(1, (term.changed_bound[i] <= 0) ? 1. : -1.);
+      rhs[i] = coeff[i][0] * term.changed_value[i];
+    }
+    Disjunction::setCgsName(term.name, num_changed, indices, coeff, rhs, false);
+    if (!this->owner->name.empty()) {
+      this->owner->name += " V ";
+    }
+    this->owner->name += term.name;
+  }
+  owner->terms.push_back(term);
+  owner->num_terms++;
+  if (!term.is_feasible) {
+    owner->num_infeasible_terms++;
+  }
+  if (term.type != "leaf") {
+    owner->num_pruned_terms++;
+  }
+  const int term_ind = owner->terms.size() - 1;
+
+  // The term's basis with its bounds added as rows to the original LP (the "extended" solver), as a warm start for reuse
+  OsiSolverInterface* extSolverPtr = NULL;
+  owner->getSolverForTerm(extSolverPtr, term_ind, tmpSolverRoot, false,
+      owner->params.get(doubleConst::DIFFEPS), owner->params.logfile, true);
+  std::unique_ptr<OsiSolverInterface> extSolver(extSolverPtr);
+  bool keepExtendedBasis = (extSolver != nullptr);
+  if (keepExtendedBasis && term.is_feasible) {
+    bool extIsOptimal = checkSolverOptimality(extSolver.get(), true);
+    if (extIsOptimal) {
+      enableFactorization(extSolver.get(), owner->params.get(doubleParam::EPS));
+      extIsOptimal = checkSolverOptimality(extSolver.get(), true);
+    }
+    if (!extIsOptimal) {
+      bool onTime = false;
+      if (lpStoppedOnLimit(extSolver.get(), onTime) && onTime) {
+        stopOnUnsolvedTermLP(extSolver.get(), "a disjunctive term with its bounds as rows");
+        return false;
+      }
+      warning_msg(warnstring,
+          "Term %d of the full tree is optimal with its bounds changed, but not with its bounds added as rows; "
+          "its basis_extended is not saved.\n", term_ind + 1);
+      keepExtendedBasis = false;
+    } else {
+      // Both solvers have the same feasible region, so the values should match (#68: compare by ratio)
+      const double diffeps = owner->params.get(doubleConst::DIFFEPS);
+      if (!isVal(extSolver->getObjValue(), term.obj, diffeps)) {
+        extSolver->resolve();
+      }
+      const double ratio = objectiveMismatchRatio(extSolver->getObjValue(), term.obj, diffeps);
+      if (greaterThanVal(ratio, 1.03) || !checkSolverOptimality(extSolver.get(), true)) {
+        warning_msg(warnstring,
+            "Objective of term %d of the full tree with its bounds added as rows is %s, but %s with its bounds changed; "
+            "its basis_extended is not saved.\n", term_ind + 1,
+            stringValue(extSolver->getObjValue(), "%1.6f").c_str(), stringValue(term.obj, "%1.6f").c_str());
+        keepExtendedBasis = false;
+      } else if (!isVal(extSolver->getObjValue(), term.obj, diffeps) && owner->params.get(intParam::VERBOSITY) > 0) {
+        warning_msg(warnstring,
+            "Objective of term %d of the full tree with its bounds added as rows is %s, but %s with its bounds changed.\n",
+            term_ind + 1, stringValue(extSolver->getObjValue(), "%1.6f").c_str(), stringValue(term.obj, "%1.6f").c_str());
+      }
+    }
+  } else if (keepExtendedBasis) {
+    // The term is infeasible: its extended basis is kept only if the extended LP is proven infeasible too.
+    // On any other status (including a stop on the time or iteration limit), it is dropped;
+    // the term itself is still valid, and the time limit is checked again before the next term.
+    if (!extSolver->isProvenPrimalInfeasible()) {
+      bool onTime = false;
+      const bool onLimit = lpStoppedOnLimit(extSolver.get(), onTime);
+      if (owner->params.get(intParam::VERBOSITY) > 0 || !onLimit) {
+        warning_msg(warnstring,
+            "Term %d of the full tree is infeasible with its bounds changed, but its LP with its bounds added as rows "
+            "is not proven infeasible%s; its basis_extended is not saved.\n", term_ind + 1,
+            onLimit ? (onTime ? " (stopped on the time limit)" : " (stopped on the iteration limit)") : "");
+      }
+      keepExtendedBasis = false;
+    }
+  }
+  if (keepExtendedBasis) {
+    owner->terms[term_ind].basis_extended = extSolver->getWarmStart();
+  }
+
+  if (term.type == "leaf" && term.is_feasible) {
+    updateDualBound(orig_node_id, term);
+    return true;
+  }
+  return false;
+} /* setupDisjunctiveTerm (full tree) */
+
+/**
+ * @details Given the bounds tightened at a node beyond its parent's (\p child_exclusive_var etc.),
+ * create a complement term for each, in order: the term with the bounds of the parent,
+ * the earlier tightened bounds, and the other side of this one.
+ *
+ * @param tmpSolver Solver with the parent's bounds (\p parent_var etc.) applied, but not the child's; not changed
+ * @param tmpSolverRoot The LP relaxation of the original problem, without any of the bounds
+ */
+void VPCEventHandler::createStrongBranchingTerms(
+    const std::vector<int>& child_exclusive_var, const std::vector<int>& child_exclusive_bound,
+    const std::vector<double>& child_exclusive_val, const SolverInterface* const tmpSolver,
+    const SolverInterface* const tmpSolverRoot, const std::vector<int>& parent_var,
+    const std::vector<int>& parent_bound, const std::vector<double>& parent_val) {
+  if (unsolvedChildLP_) {
+    return;
+  }
+  checkBounds(tmpSolver, parent_var, parent_bound, parent_val);
+  checkBounds(tmpSolver, child_exclusive_var, child_exclusive_bound, child_exclusive_val, false);
+  checkBounds(tmpSolverRoot, parent_var, parent_bound, parent_val, false);
+
+  // Solver and bounds of the parent of each complement term
+  std::unique_ptr<SolverInterface> tmpSolverParent(dynamic_cast<SolverInterface*>(tmpSolver->clone()));
+  std::vector<int> term_var = parent_var, term_bound = parent_bound;
+  std::vector<double> term_val = parent_val;
+  for (int idx = 0; idx < (int) child_exclusive_var.size() && !unsolvedChildLP_; idx++) {
+    // The other side of x >= v is x <= v - 1, and of x <= v it is x >= v + 1
+    const int bound = (child_exclusive_bound[idx] == 0) ? 1 : 0;
+    const double val = child_exclusive_val[idx] + ((child_exclusive_bound[idx] == 0) ? -1 : 1);
+    setupDisjunctiveTerm(tmpSolverParent.get(), term_var, term_bound, term_val,
+        child_exclusive_var[idx], bound, val, "complement", tmpSolverRoot);
+    addVarBound(tmpSolverParent.get(), child_exclusive_var[idx], child_exclusive_bound[idx],
+        child_exclusive_val[idx], term_var, term_bound, term_val);
+  }
+} /* createStrongBranchingTerms */
+
+/**
+ * @details Create the complement terms for the bounds tightened at node \p node_id and at each of its ancestors
+ * (each node only once, tracked by #checked_nodes_).
+ *
+ * @param common_var The bounds tightened at the root (and similarly \p common_bound, \p common_value)
+ * @param tmpSolverBase Solver with the common bounds applied; not changed
+ * @param tmpSolverRoot The LP relaxation of the original problem, without any of the bounds
+ */
+void VPCEventHandler::recursivelyCreateStrongBranchingTerms(
+    const int node_id, const std::vector<int>& common_var,
+    const std::vector<int>& common_bound, const std::vector<double>& common_value,
+    const SolverInterface* const tmpSolverBase, const SolverInterface* const tmpSolverRoot) {
+  if (unsolvedChildLP_) {
+    return;
+  }
+  checkBounds(tmpSolverBase, common_var, common_bound, common_value);
+  checkBounds(tmpSolverRoot, common_var, common_bound, common_value, false);
+  verify(0 <= node_id && node_id < (int) stats_.size(), "recursivelyCreateStrongBranchingTerms: node_id must be in stats_.");
+
+  // Use the first record of the node (orig_id) and the parent of that record, as in #sortBranchingDecisions
+  const int orig_node_id = stats_[node_id].orig_id;
+  const int parent_id = stats_[orig_node_id].parent_id;
+  if (parent_id < 0 || checked_nodes_.find(orig_node_id) != checked_nodes_.end()) {
+    return; // the root (its tightened bounds are handled by the caller), or already done
+  }
+  const int orig_parent_id = stats_[parent_id].orig_id;
+
+  // The ancestors first
+  recursivelyCreateStrongBranchingTerms(parent_id, common_var, common_bound,
+      common_value, tmpSolverBase, tmpSolverRoot);
+  if (unsolvedChildLP_) {
+    return;
+  }
+
+  // Are more bounds tightened at the node than its parent's and the parent's branching decision?
+  // (For a child of the root, the root's own tightened bounds are in the common vectors, not in the root's record.)
+  if ((stats_[orig_node_id].changed_var.size() > 1 && orig_parent_id == 0) ||
+      (stats_[orig_node_id].changed_var.size() > stats_[orig_parent_id].changed_var.size() + 1)) {
+    std::unique_ptr<SolverInterface> tmpSolver(dynamic_cast<SolverInterface*>(tmpSolverBase->clone()));
+    std::vector<int> term_var = common_var, term_bound = common_bound;
+    std::vector<double> term_value = common_value;
+
+    // The parent's bounds (not for a child of the root)
+    if (orig_parent_id > 0) {
+      for (int idx = 0; idx < (int) stats_[orig_parent_id].changed_var.size(); idx++) {
+        addVarBound(tmpSolver.get(), stats_[orig_parent_id].changed_var[idx],
+            stats_[orig_parent_id].changed_bound[idx], stats_[orig_parent_id].changed_value[idx],
+            term_var, term_bound, term_value);
+      }
+    }
+
+    // The parent's branching decision
+    addVarBound(tmpSolver.get(), stats_[parent_id].variable, stats_[parent_id].way <= 0 ? 1 : 0,
+        stats_[parent_id].way <= 0 ? stats_[parent_id].ub : stats_[parent_id].lb,
+        term_var, term_bound, term_value);
+
+    // The bounds tightened at the node
+    const std::vector<int> differing_indices =
+        findIndicesOfDifference(stats_[orig_node_id].changed_var, term_var,
+            stats_[orig_node_id].changed_bound, term_bound,
+            stats_[orig_node_id].changed_value, term_value);
+    const std::vector<int> child_exclusive_var = subselectVector(stats_[orig_node_id].changed_var, differing_indices);
+    const std::vector<int> child_exclusive_bound = subselectVector(stats_[orig_node_id].changed_bound, differing_indices);
+    const std::vector<double> child_exclusive_val = subselectVector(stats_[orig_node_id].changed_value, differing_indices);
+
+    createStrongBranchingTerms(child_exclusive_var, child_exclusive_bound,
+        child_exclusive_val, tmpSolver.get(), tmpSolverRoot, term_var, term_bound, term_value);
+  }
+
+  checked_nodes_.insert(orig_node_id);
+} /* recursivelyCreateStrongBranchingTerms */
+
+/**
+ * @details As in #saveInformation (#81 / PR #100), an LP that stops on a time or iteration limit
+ * ends the saving (#unsolvedChildLP_ is set and false is returned); any other status that is not optimal is an error.
+ * No objective is compared: bounds on continuous variables were dropped, so the value may differ from the one in the tree.
+ *
+ * @param tmp_ind Index of the node among the nodes on the tree (-1 for the root LP)
+ * @param what "root" or "parent", for messages
+ */
+bool VPCEventHandler::setWarmStartAndResolve(SolverInterface* const solver, const CoinWarmStartBasis* const basis,
+    const int tmp_ind, const int node_id, const char* const what) {
+  if (basis && !(solver->setWarmStart(basis))) {
+    error_msg(errorstring, "Warm start information not accepted for %s node %d/%d (node id %d) while saving the full tree.\n",
+        what, tmp_ind + 1, numNodesOnTree_, node_id);
+    writeErrorToLog(errorstring, owner->params.logfile);
+    fail(errorstring, true);
+  }
+  solver->resolve();
+  if (checkSolverOptimality(solver, false)) {
+    return true;
+  }
+  bool onTime = false;
+  if (lpStoppedOnLimit(solver, onTime)) {
+    warning_msg(warnstring,
+        "LP of %s node %d/%d (node id %d) stopped on %s limit while saving the full tree. "
+        "No cuts will be generated from this partial branch-and-bound tree.\n",
+        what, tmp_ind + 1, numNodesOnTree_, node_id, onTime ? "the time" : "an iteration");
+    this->unsolvedChildLP_ = true;
+    return false;
+  }
+  error_msg(errorstring, "LP of %s node %d/%d (node id %d) not proven optimal while saving the full tree.\n",
+      what, tmp_ind + 1, numNodesOnTree_, node_id);
+  writeErrorToLog(errorstring, owner->params.logfile);
+  fail(errorstring, true);
+} /* setWarmStartAndResolve */
+
+/**
+ * @details Called for an LP of the full tree that is not proven optimal.
+ * A proven infeasible LP is a valid (infeasible) term: return false.
+ * Anything else (time or iteration limit, numerical trouble) is not treated as infeasible (#72),
+ * and does not stop the run (#80): warn, set #unsolvedChildLP_ (so the disjunction is discarded), and return true.
+ */
+bool VPCEventHandler::stopOnUnsolvedTermLP(const OsiSolverInterface* const solver, const char* const what) {
+  if (solver->isProvenPrimalInfeasible()) {
+    return false;
+  }
+  bool onTime = false;
+  const bool onLimit = lpStoppedOnLimit(solver, onTime);
+  warning_msg(warnstring,
+      "LP of %s of the full tree (term %d) %s. No cuts will be generated from this partial branch-and-bound tree.\n",
+      what, this->owner->num_terms + 1,
+      onLimit ? (onTime ? "stopped on the time limit" : "stopped on an iteration limit")
+              : "ended neither optimal nor proven infeasible");
+  this->unsolvedChildLP_ = true;
+  return true;
+} /* stopOnUnsolvedTermLP */
+
+/**
+ * @details Saving the full tree solves two LPs per term, and the tree can have many more terms than active leaves,
+ * so check the cut-generation time limit (TIMELIMIT, on the timer shared with CglVPC) before each term.
+ * Without a timer (e.g., a PartialBBDisjunction used on its own), nothing is checked.
+ */
+bool VPCEventHandler::stopOnTimeLimitWhileSaving() {
+  if (unsolvedChildLP_) {
+    return true;
+  }
+  if (!owner || !owner->timer) {
+    return false;
+  }
+  // As CglVPC::reachedTimeLimit does
+  if (!owner->timer->reachedTimeLimit(CglVPC::VPCTimeStatsName[static_cast<int>(CglVPC::VPCTimeStats::TOTAL_TIME)],
+        owner->params.get(doubleParam::TIMELIMIT))) {
+    return false;
+  }
+  warning_msg(warnstring,
+      "Time limit reached while saving the full tree (after %d terms). No cuts will be generated from this partial branch-and-bound tree.\n",
+      this->owner->num_terms);
+  this->unsolvedChildLP_ = true;
+  return true;
+} /* stopOnTimeLimitWhileSaving */

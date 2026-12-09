@@ -7,12 +7,16 @@
  */
 #pragma once
 
+#include <set>
+#include <utility> // pair
 #include <string>
 #include <vector>
 #include <memory> // unique_ptr
 
 class PartialBBDisjunction;
 class OsiCuts;
+class DisjunctiveTerm;
+class CoinWarmStartBasis;
 #include "SolverInterface.hpp"
 
 #ifdef USE_CBC
@@ -96,8 +100,10 @@ public:
   /** @brief Default constructor */
   VPCEventHandler();
   /** @brief VPC special constructors */
+  /// @param saveFullTree Save every leaf of the tree, including pruned nodes and the other sides of bounds tightened
+  ///   during the tree, as disjunctive terms (--save_full_tree; see #saveInformationWithPrunes)
   VPCEventHandler(PartialBBDisjunction* const disj, const int maxNumLeafNodes,
-      const double maxTime, const bool keepPrunedNodes = false);
+      const double maxTime, const bool saveFullTree = false);
   /// @brief Constructor with pointer to model (redundant as setEventHandler does)
   VPCEventHandler(CbcModel* model);
   /** Destructor */
@@ -168,21 +174,31 @@ public:
     return !savedSolution_.empty();
   }
   /// @brief Whether the LP of a child node ended neither optimal nor proven infeasible while saving the terms
+  /// (or the re-solve of a parent node's LP stopped on a time or iteration limit)
   inline bool hasUnsolvedChildLP() const {
     return unsolvedChildLP_;
+  }
+  /// @brief Whether the full tree is saved (#saveInformationWithPrunes) rather than only the active leaves (#saveInformation)
+  inline bool savesFullTree() const {
+    return saveFullTree_;
+  }
+  /// @brief With #savesFullTree: number of leaves of the full tree that are not children of an active node,
+  /// i.e., pruned nodes and the other sides of bounds tightened at a node (e.g., by strong branching)
+  inline int getNumPrunedNodes() const {
+    return numPrunedNodes_;
   }
   //@}
 
 protected:
-  int maxNumLeafNodes_; ///< stop when we reach this many leaf nodes
+  int maxNumLeafNodes_; ///< stop when we reach this many leaf nodes (active leaves, see #numLeafNodes_; also with #saveFullTree_)
   int numCuts_; ///< number of cuts generated
   double maxTime_; ///< maximum allowable time
-  bool keepPrunedNodes_; ///< add terms for pruned nodes?
+  bool saveFullTree_; ///< save all leaves of the full tree (pruned and complement terms too)? See #saveInformationWithPrunes
 
   ///@{
   /// @name Things that will be saved at the end
   int numNodesOnTree_; ///< number of active nodes on the tree
-  int numLeafNodes_; ///< number of leaf nodes
+  int numLeafNodes_; ///< number of leaf nodes: branches left at the active nodes, plus one if an integer-feasible solution was found (the same with #saveFullTree_, where the pruned and complement leaves are not counted and the solution is not a term of its own)
   int numNodes_; ///< total number of nodes explored
   double obj_; ///< integer-feasible solution value
   SolverInterface* originalSolver_; ///< pointer to original solver to compare bounds
@@ -205,7 +221,12 @@ protected:
   PruneNodeOption pruneNode_ = PruneNodeOption::NO; ///< reason a node is pruned
   bool reachedEnd_ = false; ///< are we done?
   bool foundSolution_ = false; ///< was an integer-feasible solution found?
-  bool unsolvedChildLP_ = false; ///< did the LP of a child end neither optimal nor proven infeasible? (then the saved terms must not be used)
+  bool unsolvedChildLP_ = false; ///< did the LP of a child end neither optimal nor proven infeasible, or a parent LP re-solve stop on a limit? (then the saved terms must not be used)
+  int numPrunedNodes_ = 0; ///< with #saveFullTree_: number of leaves that will be pruned or complement terms (see #getNumPrunedNodes); not counted toward the leaf limit, only a check of the saved terms
+  std::set<int> checked_nodes_; ///< with #saveFullTree_: nodes whose complement terms were already created
+  std::set<int> sorted_nodes_; ///< with #saveFullTree_: nodes whose bound changes were already put in the order they were made
+  std::vector<std::pair<int, int> > nodesBeforeClean_; ///< with #saveFullTree_: (node number, branches left) of the nodes on the tree at the last solution event
+  std::vector<int> cleanedNodes_; ///< with #saveFullTree_: node numbers of the nodes Cbc removed from the tree after a better solution was found (CbcTree::cleanTree); their children are pruned terms
   ///@}
 
   ///@{
@@ -240,9 +261,67 @@ protected:
   /// @brief Save node information before we reach endSearch_
   int saveInformation();
 
-  /// @brief Save node information using only #stats_ and #pruned_stats_ vectors
-  int saveInformationFromStats();
-  //@}
+  /// @brief If the re-solve of a parent node's LP in #saveInformation stopped on a time or iteration limit, set #unsolvedChildLP_ and return true
+  bool stopOnParentLPLimit(const SolverInterface* const solver, const int tmp_ind, const int node_id);
+
+  ///@}
+
+  ///@{
+  /// @name Saving the full tree (--save_full_tree), ported from spkelle2/vpc
+
+  /// @brief Save every leaf of the tree as a disjunctive term: the children of the active nodes ("leaf"),
+  /// the pruned nodes ("pruned"), and the other side of each bound tightened at a node ("complement");
+  /// \p numActiveLeafTerms is the number of "leaf" terms expected
+  int saveInformationWithPrunes(const int numActiveLeafTerms);
+
+  /// @brief Drop the bound changes on continuous variables from each node of \p stat_vec (terms only change integer bounds)
+  void removeContinuousVariableTightenedBounds(std::vector<NodeStatistics>& stat_vec);
+
+  /// @brief Put the bound changes leading to node \p node_id in the order they were made (ancestors first)
+  void sortBranchingDecisions(const int node_id);
+
+  /// @brief Update the bound on the down or up side of the root split with the objective of \p term
+  void updateDualBound(const int orig_node_id, const DisjunctiveTerm& term);
+
+  /// @brief Solve and save one term of the full tree
+  /// @return Whether the term is a feasible "leaf" term; check #unsolvedChildLP_ after the call
+  bool setupDisjunctiveTerm(
+      const SolverInterface* const tmpSolverParent, const std::vector<int>& term_var,
+      const std::vector<int>& term_bound, const std::vector<double>& term_val,
+      const int branching_variable, const int branching_bound, const double branching_value,
+      const std::string& term_type, const SolverInterface* const tmpSolverRoot,
+      const int orig_node_id = -1);
+
+  /// @brief Create the complement terms for the bounds tightened at a node (in addition to its parent's)
+  void createStrongBranchingTerms(
+      const std::vector<int>& child_exclusive_var, const std::vector<int>& child_exclusive_bound,
+      const std::vector<double>& child_exclusive_val, const SolverInterface* const tmpSolver,
+      const SolverInterface* const tmpSolverRoot,
+      const std::vector<int>& parent_var = std::vector<int>(),
+      const std::vector<int>& parent_bound = std::vector<int>(),
+      const std::vector<double>& parent_val = std::vector<double>());
+
+  /// @brief Create the complement terms for the bounds tightened at node \p node_id and its ancestors
+  void recursivelyCreateStrongBranchingTerms(
+      const int node_id, const std::vector<int>& common_var,
+      const std::vector<int>& common_bound, const std::vector<double>& common_value,
+      const SolverInterface* const tmpSolverBase, const SolverInterface* const tmpSolverRoot);
+
+  /// @brief Set warm start \p basis in \p solver and re-solve; returns false (and sets #unsolvedChildLP_) if the LP stopped on a limit
+  bool setWarmStartAndResolve(SolverInterface* const solver, const CoinWarmStartBasis* const basis,
+      const int tmp_ind, const int node_id, const char* const what);
+
+  /// @brief If an LP solved while saving the full tree is neither optimal nor proven infeasible, warn, set #unsolvedChildLP_, and return true
+  bool stopOnUnsolvedTermLP(const OsiSolverInterface* const solver, const char* const what);
+
+  /// @brief Whether the cut-generation time limit (TIMELIMIT, on the owner's timer) is reached while saving the full tree;
+  /// if so, warn (once) and set #unsolvedChildLP_
+  bool stopOnTimeLimitWhileSaving();
+  void saveTermsOfNode(const int node_id, const int tmp_ind, const CoinWarmStartBasis* const basis,
+      const std::string& term_type, const std::vector<int>& common_var, const std::vector<int>& common_bound,
+      const std::vector<double>& common_value, const SolverInterface* const tmpSolverRoot);
+  void updateCleanedNodes();
+  ///@}
 };
 /* VPCEventHandler definition */
 #endif // USE_CBC

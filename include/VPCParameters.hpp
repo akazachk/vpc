@@ -50,7 +50,7 @@ namespace VPCParametersNamespace {
 /// Integer-valued parameters
 enum intParam {
   CUTLIMIT, ///< max number of cuts generated; 0 = none, -k = k * # fractional variables at root
-  DISJ_TERMS, ///< number of disjunctive terms or number of disjunctions, depending on ::MODE
+  DISJ_TERMS, ///< number of disjunctive terms or number of disjunctions, depending on ::MODE; for a partial b&b tree, the number of active leaves at which the tree stops (also with ::PARTIAL_BB_KEEP_PRUNED_NODES, whose pruned, infeasible, and complement terms come on top)
   GOMORY, ///< Gomory cut mode, 0: none, +/-1: use CglGMI class to generate cuts (-1: do not add them to LP before generating VPCs; 1: do add them)
   MAX_NUM_HOT_START_VIOL, ///< maximum number of violations to allow before hot start is disabled and use solver resolve instead
   MODE, ///< 0: partial b&b tree, 1: splits, 2: crosses (not implemented), 3: custom, 4: disj_set_partial_bb
@@ -60,7 +60,7 @@ enum intParam {
   /// \li node comparison decision => ones digit: 0: default: 1: bfs, 2: depth, 3: estimate, 4: objective
   PARTIAL_BB_STRATEGY,
   PARTIAL_BB_NUM_STRONG, ///< -1: num cols, -2: sqrt(num cols), >= 0: that many
-  PARTIAL_BB_KEEP_PRUNED_NODES, ///< whether to keep pruned nodes in the partial b&b tree
+  PARTIAL_BB_KEEP_PRUNED_NODES, ///< 1: save all leaves of the partial b&b tree as terms (pruned, infeasible, and complement terms too), so the terms form a full binary tree (-F, --save_full_tree, --partial_bb_keep_pruned); 0: only the terms needed for VPCs. The tree branches as with 0: ::DISJ_TERMS counts its active leaves only, so with 1 there are usually more terms than ::DISJ_TERMS (all are counted in the disjunction's num_terms)
   PREPROCESS, ///< 0: off, 1: on (with solver), 2: on (solver + custom cleaning process)
   PRLP_FLIP_BETA, ///< controls rhs in nb space, -1: do not cut away LP opt, 0: cut away LP opt, 1: both
   ROUNDS, ///< number of VPC rounds to do
@@ -732,21 +732,25 @@ struct VPCParameters {
   void        set(stringParam param, std::string value) { stringParamValues.find(param)->second.set(value); }
 
   /// Set parameters by name
+  /// @return True if a parameter with name \p tmpname (case-insensitive, underscores ignored) exists and \p tmp was parsed for it; false otherwise
+  /// @note A value that parses but is outside the parameter's allowed range does not return false:
+  /// Parameter::set calls check(), which prints an error and exits (e.g., set("ROUNDS", "-1"), or "nan" for TIMELIMIT).
   bool        set(std::string tmpname, const std::string tmp) {
-    std::string name = upperCaseStringNoUnderscore(tmpname);
-//    for (unsigned i = 0; i < intParam::NUM_INT_PARAMS; i++) {
+    const std::string name = upperCaseStringNoUnderscore(tmpname);
     for (unsigned i = 0; i < intParam::NUM_INT_PARAMS; i++) {
       intParam param = static_cast<intParam>(i);
-      std::string name = intParamValues.find(param)->second.name();
-      std::string str1 = upperCaseStringNoUnderscore(name);
-      if (str1.compare(name) == 0) {
+      const std::string param_name = upperCaseStringNoUnderscore(intParamValues.find(param)->second.name());
+      if (param_name.compare(name) == 0) {
         int value;
         if (tmp.compare("+inf") == 0) {
           value = std::numeric_limits<int>::max();
         } else if (tmp.compare("-inf") == 0) {
           value = std::numeric_limits<int>::min();
-        } else {
-          value = parseInt(tmp.c_str(), value);
+        } else if (!parseInt(tmp.c_str(), value)) {
+          warning_msg(warnstring,
+              "Unable to parse value \"%s\" as an int for parameter %s. Value not set.\n",
+              tmp.c_str(), tmpname.c_str());
+          return false;
         }
         set(param, value);
         return true;
@@ -754,27 +758,28 @@ struct VPCParameters {
     }
     for (unsigned i = 0; i < doubleParam::NUM_DOUBLE_PARAMS; i++) {
       doubleParam param = static_cast<doubleParam>(i);
-      std::string name = doubleParamValues.find(param)->second.name();
-      std::string str1 = upperCaseStringNoUnderscore(name);
-      if (str1.compare(name) == 0) {
+      const std::string param_name = upperCaseStringNoUnderscore(doubleParamValues.find(param)->second.name());
+      if (param_name.compare(name) == 0) {
         double value;
         if (tmp.compare("+inf") == 0) {
           value = std::numeric_limits<double>::max();
         } else if (tmp.compare("-inf") == 0) {
           value = std::numeric_limits<double>::lowest();
-        } else {
-          value = parseDouble(tmp.c_str(), value);
+        } else if (!parseDouble(tmp.c_str(), value)) {
+          warning_msg(warnstring,
+              "Unable to parse value \"%s\" as a double for parameter %s. Value not set.\n",
+              tmp.c_str(), tmpname.c_str());
+          return false;
         }
-        set(static_cast<doubleParam>(i), value);
+        set(param, value);
         return true;
       }
     }
     for (unsigned i = 0; i < stringParam::NUM_STRING_PARAMS; i++) {
       stringParam param = static_cast<stringParam>(i);
-      std::string name = stringParamValues.find(param)->second.name();
-      std::string str1 = upperCaseStringNoUnderscore(name);
-      if (str1.compare(name) == 0) {
-        set(static_cast<stringParam>(i), tmp);
+      const std::string param_name = upperCaseStringNoUnderscore(stringParamValues.find(param)->second.name());
+      if (param_name.compare(name) == 0) {
+        set(param, tmp);
         return true;
       }
     }
@@ -836,12 +841,13 @@ inline void readParams(VPCParameters& params, std::string infilename) {
       try {
         std::string token;
         if (!(std::getline(iss, token, ','))) {
-          throw;
+          warning_msg(warnstring, "Could not read value for parameter %s. String is %s.\n", param_name.c_str(), line.c_str());
+          continue;
         }
         if (!params.set(param_name, token)) {
           warning_msg(warnstring,
-              "Unable to find parameter %s. Value not set.\n",
-              param_name.c_str());
+              "Unable to set parameter %s to %s. Value not set.\n",
+              param_name.c_str(), token.c_str());
           continue;
         }
       } catch (std::exception& e) {

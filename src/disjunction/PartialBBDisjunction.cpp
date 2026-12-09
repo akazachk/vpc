@@ -4,6 +4,7 @@
  * @date 2018-02-22
  */
 #include "PartialBBDisjunction.hpp"
+#include "DisjunctionUtility.hpp" // isFullBinaryTree
 
 // COIN-OR
 #ifdef USE_CBC
@@ -82,6 +83,7 @@ void PartialBBDisjunction::setupAsNew() {
   this->data.num_nodes_on_tree = 0;
   this->data.num_partial_bb_nodes = 0;
   this->data.num_pruned_nodes = 0;
+  this->data.num_cleaned_nodes = 0;
   this->data.min_node_depth = std::numeric_limits<int>::max();
   this->data.max_node_depth = 0;
   this->data.num_fixed_vars = 0;
@@ -92,6 +94,20 @@ void PartialBBDisjunction::setupAsNew() {
 } /* setupAsNew */
 
 /**
+ * @details Clears the terms and their counts, and #built_as_full_tree; keeps the rest (params, timer, data).
+ */
+void PartialBBDisjunction::resetTermsForNewBuild() {
+  for (auto& term : this->terms) {
+    term.clear();
+  }
+  this->terms.resize(0);
+  this->num_terms = 0;
+  this->num_pruned_terms = 0;
+  this->num_infeasible_terms = 0;
+  this->built_as_full_tree = false;
+} /* resetTermsForNewBuild */
+
+/**
  * @details This will throw away all the information from the old disjunction, except it will not reset the timer
  * [EDIT 2024-07-01: NO LONGER TRUE that setupAsNew() is called, then a new Cbc object is created using a clone of \pi si]
  * @returns a DisjExitReason for whether we were suceessful at generating the disjunction
@@ -99,6 +115,10 @@ void PartialBBDisjunction::setupAsNew() {
 DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface* const si) {
   // Reset things in case we are reusing the class for some reason
   // setupAsNew();
+  // setupAsNew is not called (see above), but the terms and the state that describes how they were built
+  // are reset, so that a tree that stops before saving any terms is not taken for an earlier full tree
+  // (the check of the Cbc status below is skipped when built_as_full_tree is set).
+  resetTermsForNewBuild();
 //  if (!timer) {
 //    error_msg(errorstring, "Timer is not set.\n");
 //    writeErrorToLog(errorstring, params.logfile);
@@ -187,7 +207,12 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
   }
 #endif
 
-  printf("## Generating partial branch-and-bound tree with up to %d terms. ##\n", params.get(intParam::DISJ_TERMS));
+  if (params.get(intParam::PARTIAL_BB_KEEP_PRUNED_NODES)) {
+    // The limit counts the active leaves only; the pruned, infeasible, and complement terms come on top
+    printf("## Generating partial branch-and-bound tree with up to %d active leaves, saved as a full tree. ##\n", params.get(intParam::DISJ_TERMS));
+  } else {
+    printf("## Generating partial branch-and-bound tree with up to %d terms. ##\n", params.get(intParam::DISJ_TERMS));
+  }
   CbcModel* cbc_model = new CbcModel; // for obtaining the disjunction
   cbc_model->swapSolver(BBSolver);
   cbc_model->setModelOwnsSolver(true); // solver will be deleted with cbc object
@@ -203,9 +228,9 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
     num_strong = static_cast<int>(std::ceil(std::sqrt(si->getNumCols())));
   }
   const int num_before_trusted = std::numeric_limits<int>::max(); // 10;
-  const bool keep_pruned_nodes = params.get(intParam::PARTIAL_BB_KEEP_PRUNED_NODES);
+  const bool save_full_tree = params.get(intParam::PARTIAL_BB_KEEP_PRUNED_NODES);
   generatePartialBBTree(this, cbc_model, si, params.get(intParam::DISJ_TERMS),
-      num_strong, num_before_trusted, keep_pruned_nodes);
+      num_strong, num_before_trusted, save_full_tree);
   params.set(doubleParam::PARTIAL_BB_TIMELIMIT, partial_bb_timelimit); // restore the uncapped limit
   printf("PartialBBDisjunction::prepareDisjunction: Finished generating partial branch-and-bound tree with %d terms", this->num_terms);
   if (timer) {
@@ -226,17 +251,16 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
   }
 
   // If the LP of a child ended neither optimal nor proven infeasible (e.g., numerical trouble),
+  // or the re-solve of a parent node's LP stopped on a time or iteration limit,
   // the terms saved so far are incomplete, and cuts from them might not be valid for the missing terms.
   // Discard them so that no cuts are generated from this disjunction.
   if (eventHandler->hasUnsolvedChildLP()) {
     warning_msg(warnstr,
-        "Giving up on getting cuts from the partial branch-and-bound tree (the LP of a child ended neither optimal nor primal infeasible).\n");
-    // Keep the root information (common_changed_*, root_obj), which does not depend on the terms
-    for (auto& term : this->terms) {
-      term.clear();
-    }
-    this->terms.resize(0);
-    this->num_terms = 0;
+        "Giving up on getting cuts from the partial branch-and-bound tree (an LP of the tree could not be solved while saving the terms).\n");
+    // Keep the root information (common_changed_*, root_obj), which does not depend on the terms;
+    // clear the terms with their counts (num_pruned_terms, num_infeasible_terms) and built_as_full_tree,
+    // so that nothing counts terms that are gone (e.g., NUM ACTIVE LEAF TERMS = num_terms - num_pruned_terms)
+    resetTermsForNewBuild();
     this->integer_sol.resize(0);
     this->integer_obj = std::numeric_limits<double>::max();
     // No disjunctive bound is known; the LP value is a valid (trivial) one
@@ -280,8 +304,11 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
 #endif
 
   // If branch-and-bound finished (was not stopped by a user event), check why and exit
-  if (cbc_model->status() == 0 || cbc_model->status() == 1
-      || cbc_model->status() == 2 || this->num_terms <= 1) {
+  // With the full tree, the terms are saved only when the event handler stops the tree, so it was stopped by the event;
+  // Cbc may still report status 1 then, if it calls the event handler again after the stop (e.g., Cbc's progress event)
+  const bool stoppedAfterSavingFullTree = eventHandler->savesFullTree() && this->built_as_full_tree;
+  if ((!stoppedAfterSavingFullTree && (cbc_model->status() == 0 || cbc_model->status() == 1
+      || cbc_model->status() == 2)) || this->num_terms <= 1) {
     if (cbc_model->isProvenOptimal()) {
       // Set strong branching lb and ub to both be this value
       this->best_obj = cbc_model->getObjValue();
@@ -312,9 +339,19 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
   } // exit out early if cbc_model status is 0 or insufficiently many disjunctive terms
 
   // Make sure that the right number of terms has been saved
-  if ((num_terms != eventHandler->getNumLeafNodes())
-      || (params.get(intParam::PARTIAL_BB_KEEP_PRUNED_NODES) == 0 
-            && (num_terms != static_cast<int>(terms.size() + eventHandler->isIntegerSolutionFound())))) {
+  if (eventHandler->savesFullTree()) {
+    // Every term is saved (no separate term for the integer-feasible solution),
+    // and the terms are the leaves of a full binary tree (checked in VPCEventHandler::saveInformationWithPrunes)
+    if (num_terms != static_cast<int>(terms.size()) || !this->built_as_full_tree) {
+      error_msg(errstr,
+          "Full tree not saved correctly: num terms = %d, num saved terms = %d, built as full tree = %d.\n",
+          num_terms, static_cast<int>(terms.size()), static_cast<int>(this->built_as_full_tree));
+      writeErrorToLog(errstr, params.logfile);
+      fail(errstr, true);
+    }
+  }
+  else if ((num_terms != eventHandler->getNumLeafNodes())
+      || (num_terms != static_cast<int>(terms.size() + eventHandler->isIntegerSolutionFound()))) {
     error_msg(errstr,
         "Number of terms does not match: num terms = %d, num leaf nodes = %d, num bases = %d, found_integer_sol = %d\n",
         num_terms, eventHandler->getNumLeafNodes(), static_cast<int>(terms.size()),
@@ -327,6 +364,24 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
   if (cbc_model) { delete cbc_model; }
   return DisjExitReason::SUCCESS_EXIT;
 } /* prepareDisjunction */
+
+/**
+ * @details Every integer-feasible point of the problem is in some term exactly when the terms are the leaves
+ * of a full binary tree whose branches are integer bound changes (x <= v and x >= v + 1), as saved with
+ * intParam::PARTIAL_BB_KEEP_PRUNED_NODES (--save_full_tree). Terms saved without it usually are not:
+ * pruned nodes and the integer-feasible solution are not terms.
+ * Ported from spkelle2/vpc (765904a; the check itself is ::isFullBinaryTree in DisjunctionUtility).
+ */
+bool PartialBBDisjunction::isFullBinaryTree(const bool throwIfNot) const {
+  std::string reason;
+  const bool isFull = ::isFullBinaryTree(this->terms, &reason);
+  if (!isFull && throwIfNot) {
+    error_msg(errstr, "PartialBBDisjunction: the terms are not the leaves of a full binary tree: %s.\n", reason.c_str());
+    writeErrorToLog(errstr, params.logfile);
+    fail(errstr, true);
+  }
+  return isFull;
+} /* isFullBinaryTree */
 
 //<--***************** PROTECTED **********************-->
 
@@ -479,13 +534,13 @@ void setCbcParametersForPartialBB(
 //<!--***********************************************************-->
 void generatePartialBBTree(PartialBBDisjunction* const owner, CbcModel* cbc_model,
     const OsiSolverInterface* const solver, const int max_leaf_nodes,
-    const int num_strong, const int num_before_trusted, const bool keep_pruned_nodes) {
+    const int num_strong, const int num_before_trusted, const bool save_full_tree) {
   //  const double partial_timelimit = 100 * max_leaf_nodes * solver->getNumCols()
   //      * GlobalVariables::timeStats.get_time(GlobalConstants::INIT_SOLVE_TIME);
   const double partial_timelimit = owner->params.get(PARTIAL_BB_TIMELIMIT); // will be checked manually by the eventHandler
 
   // Set up options
-  VPCEventHandler* eventHandler = new VPCEventHandler(owner, max_leaf_nodes, partial_timelimit, keep_pruned_nodes);
+  VPCEventHandler* eventHandler = new VPCEventHandler(owner, max_leaf_nodes, partial_timelimit, save_full_tree);
   eventHandler->setOriginalSolver(solver);
 
   // This sets branching decision, event handling, etc.
