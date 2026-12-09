@@ -22,12 +22,10 @@ Never apply it to a _presolved row: a presolved model's optimum can differ from 
 .solu values are never written into data/ip_obj.csv. They are printed decimals with their own
 rounding (and solver output), and the true optimum can lie more than 1e-7 away (e.g.
 drayage-25-23: .solu 101282.647018, a Gurobi proof 101282.6470184326). They serve two purposes:
-  - build_list.py drops a solu_opt line from the solve list only when the stored value is already
-    the weaker cutoff for the whole interval the .solu value stands for (stored_is_weaker()): for a
-    minimization model stored >= solu + half a unit in the .solu value's last digit, for a
-    maximization model stored <= solu - that half unit, with the sense read from the MPS file
-    (mps_sense()). With the sense unknown, or when the .solu value is on the other side, the line
-    stays on the list;
+  - build_list.py records each line's case (solu_case, solu_value, solu_note columns) but drops
+    no line on it: the .solu value can lie on either side of the true optimum by more than its
+    printed rounding (supportcase34: .solu 83.99999985999999, a Gurobi proof 84), so only a solve
+    can show whether a stored value cuts off the optimum;
   - merge_optima.py cross-checks proven solves against =opt= values (solu_disagrees()).
 """
 import os
@@ -125,18 +123,6 @@ def half_unit(text):
     if d is None:
         return None
     return Decimal(1).scaleb(d.as_tuple().exponent) / 2
-
-
-def stored_is_weaker(stored, solu_val, sense):
-    """True if the stored value is a weaker cutoff than every value the .solu text can stand for:
-    sense 1 (min): stored >= solu + half unit; -1 (max): stored <= solu - half unit. False if
-    the sense is unknown (None)."""
-    sd, vd, h = _dec(stored), _dec(solu_val), half_unit(solu_val)
-    if sd is None or vd is None or sense not in (1, -1):
-        return False
-    with localcontext() as ctx:
-        ctx.prec = 80
-        return sd >= vd + h if sense == 1 else sd <= vd - h
 
 
 def solu_disagrees(value, solu_val):

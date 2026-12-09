@@ -6,15 +6,15 @@ optimum is 2666.69924677...), and a value rounded down cuts off the true optimum
 list those rows, solve them to gap 0 with Gurobi, and write the proven values back.
 
 Only the **original** models are solved. The `_presolved` rows are left as they are: the presolved
-models will be presolved again with Gurobi 14 for the rerun, and their values redone then. A row is
-also left out when the MIPLIB 2017 optimum (`data/miplib2017-v38.solu`) shows that its stored value
-is already the weaker, safe cutoff (2 rows now); the .solu values themselves are never written; see
+models will be presolved again with Gurobi 14 for the rerun, and their values redone then. The
+MIPLIB 2017 solution file (`data/miplib2017-v38.solu`) is only a cross-check: no line is left out
+because of it and none of its values is written; see
 [MIPLIB 2017 .solu values](#miplib-2017-solu-values).
 
 | File | What it is |
 | --- | --- |
-| `rounded_instances.csv` | the list: one line per original-model row of `data/ip_obj.csv` to recompute (354 lines), easiest first |
-| `build_list.py` | rebuilds the list from the repository, and with `--instance-dir` checks which files are on disk and reads each model's objective sense |
+| `rounded_instances.csv` | the list: one line per original-model row of `data/ip_obj.csv` to recompute (356 lines), easiest first |
+| `build_list.py` | rebuilds the list from the repository, and with `--instance-dir` checks which files are on disk |
 | `solve_optima.py` | solves the list with Gurobi to gap 0 with tight tolerances, appending to a CSV; resumable, parallel, pinned |
 | `merge_optima.py` | writes the proven optima into `data/ip_obj.csv`, cross-checking them against the .solu file (standard library only) |
 | `solu.py` | reads a MIPLIB .solu file and an MPS file's objective sense; the rules that compare .solu values with stored and solved ones (used by all three scripts) |
@@ -72,10 +72,8 @@ This prints how many list files were found and how many are missing, per set fol
 missing ones to `--missing-out`. It writes the list to `~/rounded_instances.csv` (without `--out` it
 would rewrite the committed `scripts/ip_obj/rounded_instances.csv` in place): each `path_status`
 gets `found`, `found:<layout>` or `missing`, and lines with no saved time move from tier T6 to T5,
-sorted by the nonzeros read from their MPS files. With the MPS files at hand it also reads each
-model's objective sense, so it can drop more of the lines whose stored value the .solu file shows to
-be the weaker cutoff (see [MIPLIB 2017 .solu values](#miplib-2017-solu-values)); the line count and
-the tier table it prints then differ from the committed list's. Steps 3-6 pass
+sorted by the nonzeros read from their MPS files, so the tier table it prints differs from the
+committed list's (the lines are the same 356). Steps 3-6 pass
 `--list ~/rounded_instances.csv` to use this list; leave it out to use the committed one.
 `solve_optima.py` does the same file lookup on its own if you skip this step.
 
@@ -118,8 +116,8 @@ tail -f ~/ip_obj_solves.out
   Timing does not matter here, only the values, so you may add E-cores for throughput (e.g.,
   `--jobs 24 --cpus 0,2,4,6,8,10,12,14,16,17,...,31`) if memory allows.
 - **Slices.** The list is sorted easiest first, so a slice gets the most instances per hour. In the
-  committed list, `--max-lines 162` covers tiers T1-T3 (saved time under 600 s), `--max-lines 179`
-  T1-T4 (every line with a saved time); `--start 180` the rest. For a list rebuilt in step 2, read
+  committed list, `--max-lines 163` covers tiers T1-T3 (saved time under 600 s), `--max-lines 180`
+  T1-T4 (every line with a saved time); `--start 181` the rest. For a list rebuilt in step 2, read
   the line numbers from the tier table it printed (or the `line` and `tier` columns).
 - **MIP starts.** For an original model, `<sol-dir>/<set>/<name>_gurobi.mst.gz`, then
   `<sol-dir>/<name>_gurobi.mst.gz` (`--sol-dir`, default `~/solutions`; plain `.mst` is taken too) is
@@ -184,11 +182,14 @@ write it) when:
 5. the new value would tighten the cutoff (lower for a minimization model, higher for a
    maximization model, any change if the sense is unknown) and the solve did not use
    IntFeasTol ≤ 1e-9 and FeasibilityTol ≤ 1e-9 (a looser value is harmless);
-6. the new value tightens the cutoff by more than 1e-7 but lies within 1e-3 of a unit in the stored
-   value's last digit (e.g., 46.74999866786624 for 46.75), even with the tight tolerances: with
-   large objective coefficients, violations within 1e-9 can still move the objective by more than
-   1e-7, so a round stored value is then more likely the exact optimum;
-7. solves of the same instance disagree (proven values more than 1e-9 relative apart);
+6. the new value tightens the cutoff, by any amount, but lies within 1e-3 of a unit in the stored
+   value's last digit (e.g., 46.74999866786624 for 46.75, or 2984.4999999 for 2984.5), even with
+   the tight tolerances: with large objective coefficients, violations within 1e-9 can still move
+   the objective by more than 1e-7, and a tightening under 1e-7 leaves almost no slack below a
+   round stored value, which is then more likely the exact optimum;
+7. solves of the same instance disagree (proven values more than 1e-9 relative apart). Solves with
+   the tight tolerances supersede looser ones (and current-format rows supersede first-version
+   rows), so only the solves that count are compared, and the last of them is the one written;
 8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section).
 
 The objective sense comes from the backend (gurobipy's ModelSense); for `gurobi_cl` rows it is read
@@ -225,22 +226,17 @@ name is in the file (never a `_presolved` row). **Its values are never written i
 h80x6320d: 6382.099048245999 vs 6382.09904999), so written as is, a .solu value could put the cutoff
 below the true optimum. The file is used in two ways only.
 
-**Dropping a line from the solve list (`build_list.py`).** A line is dropped only when the stored
-value is already the weaker cutoff, so that the merge would keep it anyway: the `=opt=` value has
-more digits than the stored value and agrees with it within rounding (rule 4 above), the objective
-sense is known, and the stored value is at least the .solu value plus half a unit in the .solu
-value's last digit for a minimization model (at most the .solu value minus that for maximization).
-The half unit covers the .solu value's own rounding. The sense is read from the model's MPS file
-(`OBJSENSE`), looked up under the `--instance-dir` directories and `data/instances`; when no file is
-found, the sense is unknown and the line stays. The committed list was built without
-`--instance-dir`, so the sense is known only for the models in `data/instances`; rerunning
-`build_list.py --instance-dir ...` on rupert (step 2) reads more senses and can drop more lines.
+**Recording each line's case (`build_list.py`).** No line is dropped because of the .solu file. A
+.solu value can sit on either side of the true optimum by more than its own printed rounding, so it
+cannot show that a stored value is a safe cutoff: supportcase34 stores 83.99999986, .solu has
+83.99999985999999, and saved Gurobi 10 runs prove 84; neos-4971100-bodrog stores -1.19209E-07 and
+.solu has -1.192092895508e-07, while Gurobi 10 proves 0; haprp, neos-5078479-escaut and
+graphdraw-domain are similar. In each case the stored value (minus 1e-7) cuts off Gurobi's
+optimum, so only a solve can fix it. The list records the case of each line:
 
 | case | when | lines | on the list? |
 | --- | --- | --- | --- |
-| `solu_opt` | `=opt=` with more digits, agreeing within rounding, and the stored value is the weaker cutoff | 2 (dsbmip, irp; min) | dropped |
-| `solu_opt` | the same, but the sense is unknown (no MPS file) | 162 | kept |
-| `solu_opt` | the same, but the .solu value is the weaker cutoff (gen, rentacar, qiu; min) | 3 | kept |
+| `solu_opt` | `=opt=` with more digits than the stored value, agreeing with it within rounding (rule 4 above) | 167 | kept |
 | `solu_same` | `=opt=` equal to the stored value, no extra digits | 81 | kept |
 | `solu_mismatch` | `=opt=` that disagrees beyond rounding | 3 | kept |
 | `solu_best` | `=best=` (also `=inf=`, `=unbd=`, `=unkn=`) | 26 | kept |
@@ -248,8 +244,7 @@ found, the sense is unknown and the line stays. The committed list was built wit
 
 The 3 mismatches: binkar10_1 (stored 6742.199884, .solu 6741.38002393972), neos-3754480-nidda
 (12941.73839 vs 12939.7540104743) and maxgasflow (-44565819.158 vs -44565819.31886). The list's
-`solu_case`, `solu_value` and `solu_note` columns record the case of each line; `--verbose-solu`
-prints the dropped lines.
+`solu_case`, `solu_value` and `solu_note` columns record the case of each line.
 
 **Cross-checking the solves (`merge_optima.py`).** Every proven solve of a row with an `=opt=` entry
 (`solu_opt`, `solu_same` or `solu_mismatch`) is compared with it, and flagged (rule 8, can be
@@ -305,16 +300,16 @@ folders): pass its folder as another `--instance-dir`. If it prints nothing, the
 
 `python3 scripts/ip_obj/build_list.py` (no arguments) reproduces `rounded_instances.csv` from
 `data/ip_obj.csv`, the instance lists, `results/saved/` and `data/miplib2017-v38.solu`.
-`--no-solu` gives the 356 lines before the .solu file is applied (the 2 lines it drops are added
-back); `--include-presolved` also lists the 356 `_presolved` rows.
+`--no-solu` gives the same 356 lines without the `solu_*` columns filled in; `--include-presolved`
+also lists the 356 `_presolved` rows.
 
 **Which rows (reasons in the `reasons` column).** A numeric row of an original model is selected
-if (counts are of the 354 lines on the list):
+if (counts are of the 356 lines on the list):
 
 | reason | rule | lines |
 | --- | --- | --- |
 | `dec<=4` | non-integer with 1-4 decimals (the criterion in issue #112) | 221 |
-| `dec5-6` | non-integer with 5 or 6 decimals and fewer than 13 significant digits: rounding at the last digit can be off by 5e-6 or 5e-7, more than the 1e-7 tolerance. Many fill exactly 11 characters, the width of Excel's "General" format (the file is an Excel export: BOM, CRLF), e.g. a1c1s1's 11503.44413. With 13 or more digits (e.g., 13796452423.08137) the value is full precision | 97 |
+| `dec5-6` | non-integer with 5 or 6 decimals and fewer than 13 significant digits: rounding at the last digit can be off by 5e-6 or 5e-7, more than the 1e-7 tolerance. Many fill exactly 11 characters, the width of Excel's "General" format (the file is an Excel export: BOM, CRLF), e.g. a1c1s1's 11503.44413. With 13 or more digits (e.g., 13796452423.08137) the value is full precision | 99 |
 | `enotation` | E notation (e.g., bmocbd's -3.2041E+13), i.e., Excel cut it to 5-6 significant digits | 9 |
 | `wide_int` | integer with 10 or more digits, which in 11 characters cannot show a fraction (neos-1225589 stores 1231065192; Gurobi 10 found 1231065191.85) | 19 |
 | `near_int` | non-integer within 1e-4 of an integer, at most 11 digits: a solver's tolerance-level output (noswot stores -41.00000885; the optimum is -41, so the stored value is below the optimum) | 14 |
@@ -325,7 +320,7 @@ listed. Integers, `?`, `Infeasible`, `Unbounded`, and empty values are not liste
 (best known, not proven optimal) that meet a rule are listed (26 lines), in the last tier.
 
 **Paths.** `path` is relative to the instance root, as in `scripts/rerun28/prepare_rerun.sh`
-(`<instance_dir>/<path>.mps[.gz|.bz2]`). `verified` (255 of the 354 lines) means the path appears in
+(`<instance_dir>/<path>.mps[.gz|.bz2]`). `verified` (257 of the 356 lines) means the path appears in
 `data/batches/*.instances`, `data/batches/{original,presolved}/*.batch`, `data/experiments/*.test`,
 `data/instances/`, `scripts/rerun28/pairs.csv`, or the `filename` column of `results/saved/*.csv`
 (run on rupert); where several set directories appear, the one matching the SET column is used.
@@ -358,24 +353,24 @@ Gurobi 14 presolve.
 
 | tier | signal | lines | last line |
 | --- | --- | --- | --- |
-| T1 | saved median time < 10 s | 93 | 93 |
-| T2 | saved median time 10-60 s | 36 | 129 |
-| T3 | saved median time 60-600 s | 33 | 162 |
-| T4 | saved median time ≥ 600 s | 17 | 179 |
+| T1 | saved median time < 10 s | 94 | 94 |
+| T2 | saved median time 10-60 s | 36 | 130 |
+| T3 | saved median time 60-600 s | 33 | 163 |
+| T4 | saved median time ≥ 600 s | 17 | 180 |
 | T5 | no saved time; nonzeros from the MPS file (empty until step 2) | 0 | |
-| T6 | no signal (mostly MIPLIB 2017 instances outside the saved experiments) | 110 | 289 |
-| T7 | median saved run hit the time limit (3600/7200 s); sorted by the smallest final gap | 39 | 328 |
-| T8 | best known only (`*`); within it, the same order (all 26 are T6 now) | 26 | 354 |
+| T6 | no signal (mostly MIPLIB 2017 instances outside the saved experiments) | 111 | 291 |
+| T7 | median saved run hit the time limit (3600/7200 s); sorted by the smallest final gap | 39 | 330 |
+| T8 | best known only (`*`); within it, the same order (all 26 are T6 now) | 26 | 356 |
 
 T7 comes after T6 on purpose: Gurobi 10 did not solve those models in one to two hours, so they
 are unlikely to finish in a few minutes, while a line with no signal might.
 
 **Rough estimate** (one thread each; the saved times are Gurobi 10 with presolve off and gap 1e-4,
 and closing the gap to exactly 0 with tight tolerances can take longer, so this is only a guess):
-- under 1 minute: about 95-130 lines (93 have a saved time under 10 s, 129 under 60 s);
-- under 10 minutes: about 160-200 lines (162 have a saved time under 600 s, plus some of the 110
+- under 1 minute: about 95-130 lines (94 have a saved time under 10 s, 130 under 60 s);
+- under 10 minutes: about 160-200 lines (163 have a saved time under 600 s, plus some of the 111
   lines without a signal).
-With `--time-limit 300` on 8 CPUs, the whole list takes at most 354 × 300 s / 8 ≈ 3.7 h, and in
+With `--time-limit 300` on 8 CPUs, the whole list takes at most 356 × 300 s / 8 ≈ 3.7 h, and in
 practice less, since the first ~100 lines take seconds.
 
 The list also carries `saved_grb10_obj`: a saved Gurobi 10 objective whose saved bound equals it, if

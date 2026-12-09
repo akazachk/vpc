@@ -30,10 +30,11 @@ A proven row is flagged and not written (and the summary says why) when:
      IntFeasTol <= 1e-9 and FeasibilityTol <= 1e-9 (solve_optima.py's defaults). A tolerance-level
      solution can sit just below the exact optimum (e.g., 46.74999866786624 for 46.75), and the
      1e-7 cutoff would then cut off the exact optimum; a looser value is harmless.
-  6. the new value tightens the cutoff by more than 1e-7 but lies within 1e-3 of a unit in the
-     stored value's last digit (e.g., 46.74999866786624 for 46.75), even with tight tolerances:
-     with large objective coefficients, violations within 1e-9 can move the objective by more
-     than 1e-7, so a round stored value is more likely the exact optimum.
+  6. the new value tightens the cutoff by any amount but lies within 1e-3 of a unit in the
+     stored value's last digit (e.g., 46.74999866786624 for 46.75, or 2984.4999999 for 2984.5),
+     even with tight tolerances: with large objective coefficients, violations within 1e-9 can move
+     the objective by more than 1e-7, and a tightening of less than 1e-7 leaves almost no slack
+     below a round stored value that is more likely the exact optimum.
 A new value within 1e-12 (relative) of the stored one is not written (float noise such as
 788.263 -> 788.2629999999999). Rows whose proven values disagree with each other (more than 1e-9
 relative) are flagged.
@@ -68,7 +69,6 @@ REL_TOL = 1e-9     # proven: |objective - bound| <= REL_TOL * max(1, |objective|
 NOOP_REL = 1e-12   # new value within this (relative) of the stored one: leave the row as it is
 VIO_TOL = 1e-9     # largest violation accepted (MaxVio)
 TIGHT_TOL = 1e-9   # IntFeasTol and FeasibilityTol at most this count as tight
-CUTOFF_TOL = 1e-7  # vpc's cutoff tolerance around the stored value
 NEAR_ROUND = 1e-3  # rule 6: a tightening within this fraction of a unit in the stored value's last digit
 PRES_SUFFIX = '_presolved'
 
@@ -141,14 +141,13 @@ def is_new_format(row):
 
 
 def near_round_tightening(new, stored, stored_num, sense):
-    """Rule 6: new tightens the cutoff by more than 1e-7, yet sits within 1e-3 of a unit in the stored
-    value's last digit (e.g., 46.74999866786624 for 46.75): with large objective coefficients, a
-    violation within the 1e-9 tolerances can still move the objective by more than 1e-7."""
+    """Rule 6: new tightens the cutoff (by any amount), yet sits within 1e-3 of a unit in the stored
+    value's last digit (e.g., 46.74999866786624 for 46.75, 2984.4999999 for 2984.5): with large
+    objective coefficients, a violation within the 1e-9 tolerances can still move the objective by
+    more than 1e-7, and a tiny tightening leaves almost no slack below a round stored value."""
     if stored_num is None or not tightens(new, stored_num, sense):
         return False
     gap = abs(new - stored_num)
-    if gap <= CUTOFF_TOL:
-        return False
     try:
         unit = 10.0 ** Decimal(stored.rstrip('*').strip()).as_tuple().exponent
     except (InvalidOperation, TypeError):
@@ -274,6 +273,9 @@ def main():
         # rows of the current format supersede rows of the first version (looser tolerances)
         if any(is_new_format(r) for _, r in good):
             good = [(v, r) for v, r in good if is_new_format(r)]
+        # solves with tight tolerances supersede looser ones, so a loose value never takes part
+        if any(tight_tolerances(r) for _, r in good):
+            good = [(v, r) for v, r in good if tight_tolerances(r)]
         if not good:
             not_proven.append((name, reasons[-1]))
             continue
