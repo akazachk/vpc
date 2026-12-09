@@ -212,7 +212,7 @@ static void addCbc21012ExecutableCutGenerators(CbcModel* const cbc_model) {
   switch_off.push_back(0); inaccuracy.push_back(5);
 
   CglGomory gomory;
-  gomory.setLimitAtRoot(num_cols > 5000 ? 2000 : 1000); // :1776, :5304
+  gomory.setLimitAtRoot(num_cols > 5000 ? 2000 : 1000); // :1777, :5304
   gomory.setLimit(50);
   gomory.setAwayAtRoot(0.005); // :1890
   cbc_model->addCutGenerator(&gomory, if_move, "Gomory");
