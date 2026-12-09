@@ -18,6 +18,8 @@ using namespace VPCParametersNamespace;
 
 #ifdef USE_CBC
 #include <CbcModel.hpp>
+#include <CbcCutGenerator.hpp>
+#include <CglStored.hpp>
 
 // Variable selection
 #include <CbcBranchDefaultDecision.hpp>
@@ -59,7 +61,10 @@ void setStrategyForBBTestCbc(
 
     // Turn off all cuts
     if (use_bb_option(strategy, BB_Strategy_Options::all_cuts_off)) {
-      cbc_model->setMaximumCutPassesAtRoot(0);
+      // Cbc adds no generators of its own when strategy > 0, so any generator present here
+      // is the CglStored generator holding the VPCs (see doBranchAndBoundWithUserCutsCbc).
+      // It needs one root pass to hand over the VPCs (Gurobi also adds user cuts with Cuts = 0).
+      cbc_model->setMaximumCutPassesAtRoot(cbc_model->numberCutGenerators() > 0 ? 1 : 0);
       cbc_model->setMaximumCutPasses(0);
       cbc_model->setWhenCuts(0);
     }
@@ -67,6 +72,18 @@ void setStrategyForBBTestCbc(
     // Presolve
     if (use_bb_option(strategy, BB_Strategy_Options::presolve_off)) {
       cbc_model->setTypePresolve(0);
+    }
+
+    // Feed the solver the best known objective value as a cutoff
+    // best_bound is the best known IP objective value of the minimization problem
+    // (initializeSolver negates the objective of a maximization problem),
+    // so the cutoff sits above it: nodes whose LP bound exceeds best_bound + 1e-7 are pruned,
+    // and a solution with value best_bound is still accepted. The tolerance is additive,
+    // as in CPLEX (UpperCutoff = best_bound + 1e-7); Gurobi uses BestBdStop = best_bound - 1e-7.
+    if (use_bb_option(strategy, BB_Strategy_Options::use_best_bound)) {
+      if (!isInfinity(std::abs(best_bound))) {
+        cbc_model->setCutoff(best_bound + 1e-7);
+      }
     }
   }
 
@@ -137,12 +154,6 @@ class CbcUserCutEventHandler : public CbcEventHandler {
           this->info.first_cut_pass = objValue;
         }
       }
-
-      { /// DEBUG DEBUG
-        if (model_->currentNumberCuts() > 0 || model_->globalCuts()->sizeRowCuts() > 0) {
-          exit(1);
-        }
-      } /// DEBUG DEBUG
 
       if (whichEvent == CbcEventHandler::treeStatus) {
       }
@@ -315,10 +326,26 @@ void doBranchAndBoundWithUserCutsCbc(
   CbcUserCutEventHandler* cb = new CbcUserCutEventHandler(params,
       model.getNumCols(), objOffset, cuts, addAsLazy);
 
-  // Apply cuts
-  if (cuts) {
-    model.solver()->applyCuts(*cuts);
-    //applyCutsCustom(model.solver(), *cuts);
+  // Give the cuts to Cbc
+  if (cuts && cuts->sizeCuts() > 0) {
+    if (use_bb_option(strategy, BB_Strategy_Options::vpcs_as_rows)) {
+      // Add the cuts as rows of the model
+      model.solver()->applyCuts(*cuts);
+      //applyCutsCustom(model.solver(), *cuts);
+    } else {
+      // Give the cuts to Cbc through a CglStored generator, added before any other generator.
+      // howOften = -99: root only.
+      // maximumTries = 1: the generator is switched off after its first root pass, so the cuts
+      // are handed over in a single round, as Gurobi does (the callback adds them once, at the first
+      // root node with an optimal LP). This does not limit Cbc's own generators, if any are on.
+      // In that pass, CglStored returns the stored cuts violated by at least MIN_VIOL_ABS
+      // at the root LP optimum (not CglStored's default 1e-5).
+      CglStored stored(model.getNumCols());
+      stored.addCut(*cuts);
+      stored.setRequiredViolation(params.get(doubleConst::MIN_VIOL_ABS));
+      model.addCutGenerator(&stored, -99, "VPCs (CglStored)"); // Cbc keeps a clone
+      model.cutGenerator(model.numberCutGenerators() - 1)->setMaximumTries(1);
+    }
   }
 
   if (!cb) {
