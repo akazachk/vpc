@@ -173,7 +173,7 @@ git diff --stat data/ip_obj.csv && git diff data/ip_obj.csv | less
 A row is proven if its status is OPTIMAL, |objective − bound| ≤ 1e-9 · max(1, |objective|), and it
 was not read from a gurobi_cl log (an instance proven only by such a log is never written, but it is
 flagged, solve again, when the stored value's cutoff may exclude the log's value, whatever its 13th
-digit; above about 2e5 in magnitude, 13 digits cannot certify a 1e-7 cutoff, so most such instances
+digit; from 1e6 in magnitude up, 13 digits cannot certify a 1e-7 cutoff, so most such instances
 are flagged there). The merge then **flags** it (prints it with the reason and does not
 write it) when:
 1. it comes from the first version of `solve_optima.py` (no violations or tolerances recorded);
@@ -230,7 +230,9 @@ value is plausibly a tolerance artifact or a typo; for rule 7 the weakest tight 
 no tight solve, the weakest valid row). Rules 1, 2, 3 and 5 are about how the row was solved and
 cannot be accepted (`[solve again]`; `--accept-flagged` is ignored for them, and the report says
 so): solve those again. Accepted rows are listed under `Accepted:` with their flags, including a row
-whose stored value is kept because the solved value is within float noise of it.
+whose stored value is kept because the solved value is within float noise of it. A stored value
+whose cutoff excludes a proof is never kept as float noise; accepting its flag writes the solved
+value. Names given to `--accept-flagged` that match no flagged row are listed.
 
 The merge changes only the value field of the rows it updates, written with `repr()` (the shortest
 text that reads back as the same double; an integral value as an integer), keeps a trailing `*`, and

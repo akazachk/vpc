@@ -12,7 +12,7 @@ for the rerun, so their values are redone then; the report lists them as "not re
 row of data/ip_obj.csv is updated only from a solve of that same instance with status OPTIMAL and |objective - best_bound| <= 1e-9 *
 max(1, |objective|), and not read from a gurobi_cl log (which prints only about 13 digits; an
 instance proven only by such a log is flagged, solve again, if the stored value's cutoff may
-exclude the log's value, with 1e-12 relative slack). The new value is written with repr() (the shortest text that reads back as
+exclude the log's value, whatever its 13th digit). The new value is written with repr() (the shortest text that reads back as
 the same double), or as an integer when the value is integral, and a trailing "*" on the stored
 value is kept. Every other byte of the file is kept: the UTF-8 BOM, the CRLF line endings, the row
 order, the SET column, and the text of every row that is not updated.
@@ -56,8 +56,9 @@ that the cutoff of the value that stays (stored or written, +/- 1e-7 in double) 
 loose tolerances can make a value too strong but not too weak. Whenever a row is flagged, the report
 also says if the stored value, which then stays, has a cutoff that excludes a proven value (with the
 model sense unknown, one more than 1e-7 away). An instance proven only in a gurobi_cl log is flagged
-(solve again) if the stored cutoff may exclude the log's value, whatever its 13th digit: above about
-2e5 in magnitude 13 digits cannot certify a 1e-7 cutoff.
+(solve again) if the stored cutoff may exclude the log's value, whatever its 13th digit: from 1e6
+in magnitude up, 13 digits cannot certify a 1e-7 cutoff. A stored value whose cutoff excludes a
+proof is never kept as float noise, so accepting a flag on it writes the solved value.
 
 The .solu file (default data/miplib2017-v38.solu; --solu FILE, --no-solu) is used only as a
 cross-check; its values are never written. Every proven solve of an original row that has an =opt=
@@ -377,7 +378,7 @@ def split_line(line):
     parts = body.split(b',', 2)
     while len(parts) < 3:
         parts.append(None)
-    return parts[0], parts[1], parts[2], eol
+    return parts[0], parts[1] if parts[1] is not None else b'', parts[2], eol
 
 
 def main():
@@ -464,7 +465,7 @@ def main():
             # whose cutoff would exclude it
             log_senses = set(row_sense(r) for _, r in log_rows)
             lsense = log_senses.pop() if len(log_senses) == 1 else 0
-            # 13 digits cannot certify a 1e-7 cutoff above about 2e5 in magnitude: flag what the
+            # 13 digits cannot certify a 1e-7 cutoff from 1e6 in magnitude up: flag what the
             # stored cutoff may exclude, whatever the log's 13th digit
             if lsense in (1, -1):
                 bad = [v for v in log_vals if stored_num is not None
@@ -491,7 +492,12 @@ def main():
                 soft.append('disagrees with %s (=opt= %s)' % (solu_src, solu_opt[name]))
         star = '*' if stored.rstrip().endswith('*') else ''
         text = format_value(new) + star
-        keep = (valid_solve(name, row) and sense in (1, -1)
+        # never keep a stored value whose cutoff excludes a proof, even as float noise: the solved
+        # value (whose cutoff may admit it) is then written, or flagged
+        stored_excl = (stored_num is not None and sense in (1, -1)
+                       and (any(excluded(v, stored_num, sense) for v in proofs)
+                            or any(excluded(v, stored_num, sense, log_slack(v)) for v in log_vals)))
+        keep = (valid_solve(name, row) and sense in (1, -1) and not stored_excl
                 and already_exact(new, text, stored, stored_num, sense))
         base = stored_num if keep else new
         weak = []
@@ -532,7 +538,7 @@ def main():
         if why and name not in accept:
             flagged.append((name, stored, '%.17g' % new, '; '.join(x for x in [why, stays_note] if x), True))
             continue
-        if already_exact(new, text, stored, stored_num, sense):
+        if keep or text == stored:
             if why:
                 accepted.append((name, 'stored value kept', why))
             unchanged.append(name)
@@ -561,6 +567,9 @@ def main():
         print('    %-40s stored %s, solved %s: %s [%s]' % (n, a, b, why, 'can accept' if ok else 'solve again'))
     if accept_ignored:
         print('    --accept-flagged ignored for %s (flag cannot be accepted)' % ' '.join(accept_ignored))
+    unused = sorted(accept - set(n for n, _, _ in accepted) - set(accept_ignored))
+    if unused:
+        print('    --accept-flagged named %s, not flagged here (typo, or nothing to accept)' % ' '.join(unused))
     if accepted:
         print('Accepted:       %d flagged row(s) named in --accept-flagged (counted above as updated or '
               'already exact)' % len(accepted))
