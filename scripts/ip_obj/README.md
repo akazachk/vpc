@@ -184,7 +184,8 @@ write it) when:
 3. the solution's largest violation (`max_vio`) is missing or above 1e-9;
 4. the new value disagrees with the stored one beyond rounding: rounding the new value to the
    stored value's last digit (for E notation, its last significant digit) must give the stored
-   value, give or take one unit in that place;
+   value, give or take one unit in that place (for a stored `*` value that the new value beats,
+   the flag says it beats the best known value);
 5. the new value would tighten the cutoff (lower for a minimization model, higher for a
    maximization model) and the solve did not use
    IntFeasTol ≤ 1e-9 and FeasibilityTol ≤ 1e-9 (a looser value is harmless);
@@ -255,18 +256,23 @@ optimum off. With stored value s:
   proven)**. Rounding to s is stricter than rule 4's one unit, and v's cutoff is safe either way.
   If v is above the optimum, it differs from s by less than half a unit of s's last digit, so it
   distorts measures such as the gap closed by no more than the stored rounding already did, and
-  BestBdStop (bound ≥ v − 1e-7) fires a little later. The `*` keeps it apart from proven values,
-  and a later proven solve replaces it: rule 4 does not flag a proven value that beats a `*` value.
-  Keep such instances on the list you solve;
+  BestBdStop (bound ≥ v − 1e-7) fires a little later. That assumes s was rounded: where s was exact
+  but looks rounded (misc01 stores 563.5), a time-limit solution such as 563.53 replaces the exact
+  optimum with `563.53*`, whose cutoff is still safe. The `*` keeps it apart from proven values.
+  Keep such instances on the list you solve: a later proof that beats the `*` value beyond its
+  rounding is flagged by rule 4 as beating the best known value (`[can accept]`; accept it if the
+  proof is sound, since a proof of the wrong model would look the same). The `*` stays after an
+  accepted proof, as for any `*` row (the report's closing note lists them);
 - v further above s: s is kept, and the report says that s's cutoff excludes v: either the solve
   has not reached the optimum or s is too strong (as for near-integer values like noswot's
   -41.00000885); only a proof decides.
 
 The best bounds of unproven solves with the tight tolerances are evidence too: a bound above the
 cutoff that stays (s + 1e-7, or v + 1e-7 when v is written) means that cutoff excludes the optimum,
-or the solves disagree, and the row is flagged, solve again. Solves that disagree on the model sense
-are flagged too. For a proven row, a bound beyond the cutoff of the value that stays is flagged,
-solve again, and an unproven solution better than the proven value (beyond the tolerance within
+or the solves disagree, and the row is flagged, solve again. A bound within float noise of the
+cutoff (the tolerance within which proofs agree) does not count. Solves that disagree on the model
+sense are flagged too. For a proven row, a bound beyond the cutoff of the value that stays, or
+unproven solves of another model sense, are flagged, solve again, and an unproven solution better than the proven value (beyond the tolerance within
 which proofs agree) is flagged like rule 7 (can accept). Apart from that rule-7 case, none of these
 flags can be accepted. In the report, these flags name the value they are about ("best found",
 "bound") in place of "solved".

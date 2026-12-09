@@ -26,7 +26,8 @@ A proven row is flagged and not written (and the summary says why) when:
   4. the new value disagrees with the stored one beyond rounding: rounding the new value to the
      stored value's last digit (for E notation, its last significant digit) must give the stored
      value, allowing one unit in that place (near-integer values such as noswot's -41.00000885 are
-     therefore always flagged);
+     therefore always flagged; for a stored "*" value that the new value beats, the flag says it
+     beats the best known value);
   5. the new value would tighten the cutoff (below the stored value for a minimization model, above
      it for a maximization model) and the solve did not use
      IntFeasTol <= 1e-9 and FeasibilityTol <= 1e-9 (solve_optima.py's defaults). A tolerance-level
@@ -74,11 +75,15 @@ not exclude it. For a minimization model (mirrored for maximization), with store
   - v further above s: s is kept, and the note says that s's cutoff excludes v.
 The best bounds of unproven solves with tight tolerances are checked too: a bound above the cutoff
 that stays (s + 1e-7, or v + 1e-7 when v is written) means that cutoff excludes the optimum (or the
-solves disagree): flagged, solve again; so are solves that disagree on the model sense. None of
-these flags can be accepted. For proven rows, such a bound beyond the cutoff of the value that stays
-is flagged (solve again), and an unproven solution better than the proven value is flagged like
-rule 7 (can accept). Rule 4 does not flag a proven value that beats a stored value with a "*":
-a best known value is not a claim that nothing better exists.
+solves disagree): flagged, solve again; so are solves that disagree on the model sense. Bounds
+within float noise (agree_tol) of the cutoff do not count. None of these flags can be accepted. For
+proven rows, such a bound beyond the cutoff of the value that stays, or unproven solves of another
+model sense, are flagged (solve again), and an unproven solution better than the proven value is
+flagged like rule 7 (can accept). A later proof that beats a "*" value (best known, including one
+written here) beyond its rounding is flagged by rule 4 as beating the best known value (can accept):
+a wrong proof would look the same. The written value differs from the stored one by less than half
+a unit of its last digit; where the stored value was exact rather than rounded (it may look rounded,
+e.g. 563.5), v may then be a non-optimal solution value, marked "*", whose cutoff is still safe.
 
 The .solu file (default data/miplib2017-v38.solu; --solu FILE, --no-solu) is used only as a
 cross-check; its values are never written. Every proven solve of an original row that has an =opt=
@@ -437,9 +442,13 @@ def check_row(name, new, stored, stored_num, row, sense, kept=True):
         return 'would tighten the cutoff, but IntFeasTol/FeasibilityTol were not <= %g (%s)' % (
             TIGHT_TOL, row.get('params') or 'no params recorded'), False
     soft = []
-    # a trailing "*" marks a best known (found, not proven) value: a proof may beat it
-    if not consistent_with_stored(new, stored) and not (starred(stored) and tightens(new, stored_num, sense)):
-        soft.append('disagrees with the stored value beyond rounding')
+    if not consistent_with_stored(new, stored):
+        if starred(stored) and tightens(new, stored_num, sense):
+            # a "*" value is a best known solution: a proof may beat it, but a wrong proof (wrong
+            # model, too-strong value) would look the same, so a look decides
+            soft.append('beats the stored best known value ("*") beyond its rounding; accept if the proof is sound')
+        else:
+            soft.append('disagrees with the stored value beyond rounding')
     if near_round_tightening(new, stored, stored_num, sense, noise_exempt=kept):
         soft.append('tightens the cutoff by %.3g, just %s the stored value' % (
             abs(new - stored_num), 'below' if sense == 1 else 'above'))
@@ -454,6 +463,12 @@ def split_line(line):
     while len(parts) < 3:
         parts.append(None)
     return parts[0], parts[1] if parts[1] is not None else b'', parts[2], eol
+
+
+def bound_excludes(b, base, sense):
+    """True if the cutoff built from base excludes the best bound b by more than float noise
+    (agree_tol(base): above about 1e8 in magnitude one unit in the last place exceeds 1e-7)."""
+    return excluded(b, base, sense, agree_tol(base))
 
 
 def use_incumbent(name, stored, stored_num, rows, bounds):
@@ -492,7 +507,7 @@ def use_incumbent(name, stored, stored_num, rows, bounds):
     bsense = sense if v is not None else (senses.pop() if senses else 0)
 
     def bound_flag(base, what):
-        bad = sorted(set(b for b in vb if excluded(b, base, bsense)))
+        bad = sorted(set(b for b in vb if bound_excludes(b, base, bsense)))
         if not bad:
             return None
         return ('flag', 'the best bound of an unproven solve (%s) is beyond the cutoff of the %s: %s; solve again'
@@ -658,7 +673,8 @@ def main():
         # value (whose cutoff may admit it) is then written, or flagged
         bound_vals = [b for b, sn in bounds if sn == sense]
         stored_excl = (stored_num is not None and sense in (1, -1)
-                       and (any(excluded(v, stored_num, sense) for v in proofs + bound_vals)
+                       and (any(excluded(v, stored_num, sense) for v in proofs)
+                            or any(bound_excludes(b, stored_num, sense) for b in bound_vals)
                             or any(excluded(v, stored_num, sense, log_slack(v)) for v in log_vals)))
         keep = (valid_solve(name, row) and sense in (1, -1) and not stored_excl
                 and already_exact(new, text, stored, stored_num, sense))
@@ -682,12 +698,19 @@ def main():
                         % ' '.join('%.17g' % g for g, _ in weak))
         # the best bound of an unproven solve beyond the cutoff of the value that stays: the solves
         # disagree (a bound is never beyond the optimum); this cannot be accepted
-        bound_bad = sorted(set(b for b in bound_vals if excluded(b, base, sense)))
+        bound_bad = sorted(set(b for b in bound_vals if bound_excludes(b, base, sense)))
         # (a kept stored value admits every bound: stored_excl)
         bound_note = ('the best bound of an unproven solve (%s) is beyond the cutoff of the solved value: the '
                       'solves disagree; solve again' % ' '.join('%.17g' % b for b in bound_bad)) if bound_bad else ''
+        # unproven solves (with a solution or a bound) of another model sense than the proof
+        other = (set(sn for _, sn in bounds)
+                 | set(row_sense(r) for r in rows if valid_incumbent(name, r))) - {sense}
+        if other and sense in (1, -1):
+            bound_bad = bound_bad or [None]
+            bound_note = '; '.join(x for x in (bound_note, 'unproven solves record another model sense than '
+                                               'the proof; solve again') if x)
 
-        if not soft and keep:
+        if not soft and keep and not bound_bad:
             unchanged.append(name)
             continue
         # if this row is flagged, the stored value stays: say so when its cutoff excludes a proof
@@ -696,18 +719,21 @@ def main():
             if sense in (1, -1):
                 stays = ([v for v in proofs if excluded(v, stored_num, sense)]
                          + [v for v in log_vals if excluded(v, stored_num, sense, log_slack(v))])
-                bstays = [b for b in bound_vals if excluded(b, stored_num, sense)]
+                bstays = [b for b in bound_vals if bound_excludes(b, stored_num, sense)]
             else:  # sense unknown: either side of the stored value may be cut off
                 bstays = []
                 stays = ([v for v in proofs if abs(v - stored_num) > CUTOFF_TOL]
                          + [v for v in log_vals if abs(v - stored_num) - log_slack(v) > CUTOFF_TOL])
-        stays_note = ('until a value is written, the stored value stays, and its cutoff %s proven value(s) %s'
-                      % ('excludes' if sense in (1, -1) else 'may exclude (model sense unknown)',
-                         ' '.join('%.17g' % g for g in sorted(set(stays))))) if stays else ''
+        excl = []
+        if stays:
+            excl.append('%s proven value(s) %s' % ('excludes' if sense in (1, -1) else
+                                                   'may exclude (model sense unknown)',
+                                                   ' '.join('%.17g' % g for g in sorted(set(stays)))))
         if bstays:
-            stays_note = '; '.join(x for x in (stays_note, 'until a value is written, the stored value stays, '
-                                   'and its cutoff excludes the best bound(s) %s of unproven solves'
-                                   % ' '.join('%.17g' % g for g in sorted(set(bstays)))) if x)
+            excl.append('excludes the best bound(s) %s of unproven solves'
+                        % ' '.join('%.17g' % g for g in sorted(set(bstays))))
+        stays_note = ('until a value is written, the stored value stays, and its cutoff %s'
+                      % ' and '.join(excl)) if excl else ''
         why, acceptable = check_row(name, new, stored, stored_num, row, sense, kept=keep)
         if not acceptable or bound_bad:
             flagged.append((name, stored, '%.17g' % new,
