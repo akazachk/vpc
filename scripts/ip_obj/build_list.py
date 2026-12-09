@@ -5,6 +5,7 @@ optimum (issue #112), one line per row, sorted easiest first.
 
 Usage (from the repository root):
   python3 scripts/ip_obj/build_list.py [--vpc-dir .] [--out scripts/ip_obj/rounded_instances.csv]
+      [--instance-dir DIR ...] [--missing-out FILE] [--solu FILE | --no-solu] [--include-presolved]
 
 Standard library only. See scripts/ip_obj/README.md for the selection rule and the tiers.
 
@@ -33,6 +34,12 @@ show presolved models whose optimum differs from the original's, e.g., ej_presol
 enlight*_presolved, flugpl_presolved: presolve solves the whole model and the objective constant
 is lost; rocI-3-11_presolved: -50303 vs -50403).
 
+MIPLIB 2017's data/miplib2017-v38.solu is read by default (--solu FILE, --no-solu; rule in solu.py):
+an original line whose =opt= value has more digits than the stored value and agrees with it within
+rounding is dropped (merge_optima.py writes its value), and the other cases are recorded in the
+solu_case, solu_value and solu_note columns (solu_mismatch: the =opt= value disagrees beyond
+rounding; the line stays on the list).
+
 A line is tiered by the saved no-cut B&B runs of its own model. Where its own model has none, the
 runs of the other version (for an original line, the presolved model) are used as a fallback, and
 the signal column says so.
@@ -48,6 +55,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from instance_paths import find_instance, set_folder  # noqa: E402
+from solu import DEFAULT_SOLU, classify_solu, parse_solu, source_name  # noqa: E402
 
 ORIG_PREFIX = 'original'
 PRES_PREFIX = 'presolved_gurobi'
@@ -336,6 +344,12 @@ def main():
                          'time are sorted by the nonzeros read from their MPS file')
     ap.add_argument('--include-presolved', action='store_true',
                     help='also list the _presolved rows (default: original models only)')
+    ap.add_argument('--solu', default=os.path.normpath(DEFAULT_SOLU),
+                    help='MIPLIB .solu file: drop the lines whose =opt= value has more digits than the '
+                         'stored value and agrees with it within rounding (merge_optima.py writes those '
+                         'values); see solu.py (default: %(default)s)')
+    ap.add_argument('--no-solu', action='store_true', help='do not use a .solu file')
+    ap.add_argument('--verbose-solu', action='store_true', help='print every line dropped because of the .solu file')
     ap.add_argument('--missing-out', default=None,
                     help='with --instance-dir: write the missing lines (instance, path, set folder) here')
     args = ap.parse_args()
@@ -346,6 +360,11 @@ def main():
     ip = read_ip_obj(os.path.join(vpc, 'data', 'ip_obj.csv'))
     paths = collect_paths(vpc)
     ev = collect_evidence(vpc)
+    if args.no_solu or (args.solu == os.path.normpath(DEFAULT_SOLU) and not os.path.exists(args.solu)):
+        args.solu = ''
+    solu = parse_solu(args.solu) if args.solu else {}
+    solu_src = source_name(args.solu) if args.solu else ''
+    solu_cases, solu_dropped = {}, []
 
     lines = []
     n_pres_skipped = 0
@@ -356,6 +375,12 @@ def main():
         presolved = name.endswith(PRES_SUFFIX)
         if presolved and not args.include_presolved:
             n_pres_skipped += 1
+            continue
+        s_case, s_val, s_note = classify_solu(name, value, solu) if solu else ('', '', '')
+        if solu:
+            solu_cases[s_case or 'no entry'] = solu_cases.get(s_case or 'no entry', 0) + 1
+        if s_case == 'solu_opt':
+            solu_dropped.append((name, value, s_val))
             continue
         base = name[:-len(PRES_SUFFIX)] if presolved else name
         prefix = PRES_PREFIX if presolved else ORIG_PREFIX
@@ -421,11 +446,15 @@ def main():
             'cols': size[1] if size else '',
             'saved_grb10_obj': repr(po[0]) if po else '',
             'saved_grb10_obj_source': po[1] if po else '',
+            'solu_case': s_case,
+            'solu_value': s_val,
+            'solu_note': ('%s: %s' % (solu_src, s_note)) if s_note else (solu_src if s_case else ''),
             '_key': (starred, tier, key, name),
         })
     lines.sort(key=lambda d: d['_key'])
     cols = ['line', 'instance', 'path', 'path_status', 'stored_value', 'set', 'reasons', 'tier',
-            'signal', 'signal_value', 'rows', 'cols', 'saved_grb10_obj', 'saved_grb10_obj_source']
+            'signal', 'signal_value', 'rows', 'cols', 'saved_grb10_obj', 'saved_grb10_obj_source',
+            'solu_case', 'solu_value', 'solu_note']
     with open(out, 'w', newline='') as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction='ignore', lineterminator='\n')
         w.writeheader()
@@ -453,8 +482,29 @@ def main():
                 for d in miss:
                     w.writerow([d['instance'], d['path'], set_folder(d['path'])])
             print('missing lines written to %s' % args.missing_out)
+    if solu:
+        print('%s: %d entries; listed original lines by case:' % (solu_src, len(solu)))
+        for k in ('solu_opt', 'solu_same', 'solu_mismatch', 'solu_best', 'solu_inf', 'solu_unbd', 'solu_unkn',
+                  'no entry'):
+            what = {'solu_opt': 'more digits, agrees within rounding: dropped (merge_optima.py --solu writes them)',
+                    'solu_same': 'agrees, no extra digits: kept',
+                    'solu_mismatch': 'disagrees beyond rounding: kept',
+                    'solu_best': 'best known only: kept', 'solu_inf': 'infeasible: kept',
+                    'solu_unbd': 'unbounded: kept', 'solu_unkn': 'unknown: kept',
+                    'no entry': 'no entry: kept'}[k]
+            print('  %-14s %4d  %s' % (k, solu_cases.get(k, 0), what))
+        for k in sorted(set(solu_cases) - {'solu_opt', 'solu_same', 'solu_mismatch', 'solu_best',
+                                           'solu_inf', 'solu_unbd', 'solu_unkn', 'no entry'}):
+            print('  %-14s %4d' % (k, solu_cases[k]))
+        if args.verbose_solu:
+            for n, a, b in solu_dropped:
+                print('    dropped %-36s stored %s, solu %s' % (n, a, b))
+        for d in lines:
+            if d['solu_case'] == 'solu_mismatch':
+                print('    mismatch %-35s stored %s, solu %s' % (d['instance'], d['stored_value'], d['solu_value']))
     print('reasons: %s' % dict(Counter(r for d in lines for r in d['reasons'].split(';'))))
     tiers = Counter(d['tier'] for d in lines)
+    print('lines per tier (on the list):')
     for t, desc in TIERS:
         print('  %s %-46s %d' % (t, desc, tiers.get(t, 0)))
     print('  T8 by inner tier: %s' % dict(Counter(d['_key'][1] for d in lines if d['tier'] == 'T8')))
