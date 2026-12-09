@@ -34,7 +34,7 @@ struct BBInfo {
   double root_time = 0.; // time spent at the root node
   double last_sol_time = 0.; // time that best IP-feasible solution was found
   double time = 0.; // total time to solve the instance
-  long num_cuts_not_added = 0; // # cuts that could not be given to the solver (Gurobi user cut callback: exception or non-finite entry)
+  long num_cuts_not_added = 0; // # cuts not added as user cuts in the Gurobi user cut callback (addCut threw, or a non-finite coefficient or rhs); failed lazy copies are not counted
 }; /* BBInfo */
 enum BBInfoEnum {
   OBJ_BB_INFO_IND,

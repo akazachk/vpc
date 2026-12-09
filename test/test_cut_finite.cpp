@@ -3,9 +3,10 @@
  * @brief Unit test for isFiniteValue / isCutFinite (CutHelper.hpp)
  *
  * These are the checks that the Gurobi user cut callback runs before it passes a cut to Gurobi.
- * Header-only, so no library is needed. Build and run with `make unit_test_cut_finite`
- * (it uses the compiler flags of the build, including -ffast-math), or directly, e.g.:
- *   g++ -std=c++17 -ffast-math -Iinclude/common test/test_cut_finite.cpp -o test_cut_finite
+ * Header-only, so no library is needed. Build and run with `make unit_test_cut_finite`,
+ * which always compiles it with -O3 -ffast-math (the release flags under which std::isfinite
+ * can be folded to true), or directly, e.g.:
+ *   g++ -std=c++17 -O3 -ffast-math -Iinclude/common test/test_cut_finite.cpp -o test_cut_finite
  */
 #include <cfloat>
 #include <cstdio>

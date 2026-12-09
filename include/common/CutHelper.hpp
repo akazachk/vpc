@@ -29,7 +29,7 @@ void setOsiRowCut(OsiRowCut* const cut, const std::vector<int>& nonZeroColIndex,
  * no value is NaN or infinite and fold std::isfinite / std::isnan to a constant.
  */
 inline bool isFiniteValue(const double val) {
-  uint64_t bits;
+  std::uint64_t bits;
   std::memcpy(&bits, &val, sizeof(bits));
   return ((bits >> 52) & 0x7FF) != 0x7FF; // all exponent bits set means NaN or infinity
 } /* isFiniteValue */
@@ -53,9 +53,9 @@ inline bool isCutFinite(const int num_el, const int* const ind, const double* co
     if (!isFiniteValue(vals[i])) {
       if (reason) {
         if (ind) {
-          snprintf(buf, sizeof(buf), "coefficient of column %d is %g", ind[i], vals[i]);
+          std::snprintf(buf, sizeof(buf), "coefficient of column %d is %g", ind[i], vals[i]);
         } else {
-          snprintf(buf, sizeof(buf), "coefficient %d is %g", i, vals[i]);
+          std::snprintf(buf, sizeof(buf), "coefficient %d is %g", i, vals[i]);
         }
         *reason = buf;
       }
@@ -64,7 +64,7 @@ inline bool isCutFinite(const int num_el, const int* const ind, const double* co
   }
   if (!isFiniteValue(rhs)) {
     if (reason) {
-      snprintf(buf, sizeof(buf), "right-hand side is %g", rhs);
+      std::snprintf(buf, sizeof(buf), "right-hand side is %g", rhs);
       *reason = buf;
     }
     return false;
