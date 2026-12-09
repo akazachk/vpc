@@ -34,6 +34,7 @@ struct BBInfo {
   double root_time = 0.; // time spent at the root node
   double last_sol_time = 0.; // time that best IP-feasible solution was found
   double time = 0.; // total time to solve the instance
+  long num_cuts_not_added = 0; // # cuts not added as user cuts in the Gurobi user cut callback (addCut threw, or a non-finite coefficient or rhs); failed lazy copies are not counted
 }; /* BBInfo */
 enum BBInfoEnum {
   OBJ_BB_INFO_IND,
@@ -47,10 +48,11 @@ enum BBInfoEnum {
   ROOT_TIME_BB_INFO_IND,
   LAST_SOL_TIME_BB_INFO_IND,
   TIME_BB_INFO_IND,
+  NUM_CUTS_NOT_ADDED_BB_INFO_IND,
   NUM_BB_INFO
 };
 const std::vector<std::string> BB_INFO_CONTENTS = {
-    "OBJ", "BOUND", "ITERS", "NODES", "ROOT_PASSES", "FIRST_CUT_PASS", "LAST_CUT_PASS", "ROOT_ITERS", "ROOT_TIME", "LAST_SOL_TIME", "TIME"
+    "OBJ", "BOUND", "ITERS", "NODES", "ROOT_PASSES", "FIRST_CUT_PASS", "LAST_CUT_PASS", "ROOT_ITERS", "ROOT_TIME", "LAST_SOL_TIME", "TIME", "NUM_CUTS_NOT_ADDED"
 };
 
 struct SummaryBBInfo {
@@ -78,6 +80,7 @@ inline void initializeBBInfo(BBInfo& info, double obj = 0.) {
   info.root_time = 0.;
   info.last_sol_time = 0.;
   info.time = 0.;
+  info.num_cuts_not_added = 0;
 }
 void updateBestBBInfo(BBInfo& min_info, const BBInfo& curr_info, const bool first);
 void averageBBInfo(BBInfo& avg_info, const std::vector<BBInfo>& info);

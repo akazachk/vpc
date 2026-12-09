@@ -118,16 +118,27 @@ Fixes merged here that can change the cuts in these runs:
 Fixes that do not touch the Gurobi path used here: Cbc permutation in B&B tests (#47-#51), `--bb_mode` (#52),
 temporary MPS copies (#60, `55cc845`).
 
-Two more fixes to `src/test/GurobiHelper.cpp` were made on this branch for the rerun (not yet on `main`):
+Three more fixes to `src/test/GurobiHelper.cpp` were made on this branch for the rerun (not yet on `main`):
 - Cuts are added at the first root callback whose node relaxation is optimal. Before, they were added only
   if the very first root callback was optimal; otherwise the VPC arm ran without its cuts. If no root
   callback is ever optimal (e.g., solved in presolve), the run prints a warning that the cuts were not
   added.
 - When Gurobi stops (for example, at the time limit) with no feasible solution, the objective is recorded
   as infinity with a warning, instead of throwing, which ended the job and lost all of its seeds.
+- A cut that Gurobi rejects in the user cut callback (an exception from `addCut`), or that has a NaN or
+  infinite coefficient or right-hand side, is skipped and counted, instead of ending the job (#107); the
+  other cuts are still added. The run prints a warning `Gurobi: k of N cuts could not be added (first
+  error: ...)`, and k is logged in the results columns `... NUM_CUTS_NOT_ADDED` (e.g.,
+  `ALL REF+V NUM_CUTS_NOT_ADDED`, one value per seed).
 
-`analyze_rerun.py` counts both warnings in each job's `log.out` and reports them in `notes`. They do not
-change the test: a VPC run without its cuts still counts as a VPC run, as the plan tests the pair.
+`analyze_rerun.py` counts these warnings in each job's `log.out` (including the `cuts could not be added` and `lazy copies could not be added`
+warnings) and flags a pair whose `NUM_CUTS_NOT_ADDED` columns are non-zero; it reports them in `notes`.
+They do not change the test: a VPC run without all of its cuts still counts as a VPC run, as the plan
+tests the pair.
+
+The `NUM_CUTS_NOT_ADDED` columns are inserted in the middle of the results row, and vpc appends rows to an
+existing logfile without rewriting its header (as `scripts/merge.sh` keeps the first file's header), so do
+not combine results CSVs from builds before and after this change in one file.
 
 Issue #54 (cut generation is not reproducible, because PRLP time limits use measured CPU time) is not fixed
 here, on purpose. The screen ran with the same default PRLP limits, and changing them (a large

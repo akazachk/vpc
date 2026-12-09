@@ -7,7 +7,7 @@
 
 // Project files
 #include "BBHelper.hpp"
-#include "CutHelper.hpp" // applyCuts
+#include "CutHelper.hpp" // applyCuts, isCutFinite
 #include "SolverHelper.hpp"
 #include "VPCParameters.hpp"
 using namespace VPCParametersNamespace;
@@ -133,7 +133,10 @@ class GurobiUserCutCallback : public GRBCallback {
     bool cutsAdded; // whether the cuts were added at the root
     long num_opt_root_passes; // number of root MIPNODE callbacks in which the node relaxation was solved to optimality
     double first_lp_opt;
-    BBInfo info;
+    BBInfo info; // info.num_cuts_not_added counts the cuts that could not be added as user cuts in the callback
+    std::string first_cut_error; // description of the first cut that could not be added as a user cut (empty if none)
+    long num_lazy_not_added; // cuts added as user cuts whose lazy copy (addAsLazy) could not be added; not in BBInfo
+    std::string first_lazy_error; // description of the first lazy copy that could not be added (empty if none)
 
     GurobiUserCutCallback(const VPCParameters& params, int num_vars, double obj_offset,
         GRBVar* vars, const OsiCuts* cutsToAdd, const bool lazyFlag = false)
@@ -150,6 +153,8 @@ class GurobiUserCutCallback : public GRBCallback {
       this->info.root_iters = 0;
       this->info.root_time = 0.;
       this->info.last_sol_time = 0.;
+      this->info.num_cuts_not_added = 0;
+      this->num_lazy_not_added = 0;
 //      this->numTimesApplied = 0;
     } /* constructor */
 
@@ -174,6 +179,26 @@ class GurobiUserCutCallback : public GRBCallback {
       }
       return obj_val;
     } /* getObjValue */
+
+    /**
+     * Count one failure in \p count and keep the description of the first one in \p first_error
+     */
+    static void recordFailure(const int cut_ind, const std::string& description,
+        long& count, std::string& first_error) {
+      count++;
+      if (first_error.empty()) {
+        first_error = description + " (cut " + std::to_string(cut_ind) + ")";
+      }
+    } /* recordFailure */
+
+    /// Code and message of a GRBException, naming the call unless the message already is its name
+    static std::string describeException(const GRBException& e, const std::string& call) {
+      std::string desc = "code " + std::to_string(e.getErrorCode()) + ", " + e.getMessage();
+      if (e.getMessage() != call) {
+        desc += " (" + call + ")";
+      }
+      return desc;
+    } /* describeException */
 
     void callback() {
       try {
@@ -278,26 +303,50 @@ class GurobiUserCutCallback : public GRBCallback {
           this->info.first_cut_pass = objValue; // stores LP relaxation value because we only get here when num_opt_root_passes == 1
 
           // Add cuts to the model, one at a time
+          // A cut that Gurobi rejects as a user cut (GRBException from addCut), or that has a non-finite
+          // coefficient or right-hand side (not passed to Gurobi), is counted in info.num_cuts_not_added
+          // and skipped; the remaining cuts are still added. A cut added as a user cut whose lazy copy
+          // fails (GRBException from addLazy) is counted separately, in num_lazy_not_added.
+          // Both counts are reported after optimize().
           if (cuts) {
             for (int cut_ind = 0; cut_ind < cuts->sizeCuts(); cut_ind++) {
               const OsiRowCut* curr_cut = cuts->rowCutPtr(cut_ind);
               const int num_el = curr_cut->row().getNumElements();
               const int* ind = curr_cut->row().getIndices();
               const double* vals = curr_cut->row().getElements();
+              const double rhs = curr_cut->rhs();
+
+              std::string reason;
+              if (!isCutFinite(num_el, ind, vals, rhs, &reason)) {
+                recordFailure(cut_ind, "not passed to Gurobi, " + reason,
+                    this->info.num_cuts_not_added, this->first_cut_error);
+                continue;
+              }
 
               // Cannot add it all at once due to the C++ interface being worse than the C one
-              //GRBaddconstr(model, num_el, ind, vals, GRB_GREATER_EQUAL, curr_cut->rhs(), NULL);
+              //GRBaddconstr(model, num_el, ind, vals, GRB_GREATER_EQUAL, rhs, NULL);
               GRBLinExpr lhs = 0;
               for (int i = 0; i < num_el; i++) {
                 const int curr_var = ind[i];
                 const double curr_value = vals[i];
                 lhs += curr_value * grb_vars[curr_var];
               }
-              // model.addConstr(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
-              addCut(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
+              // model.addConstr(lhs, GRB_GREATER_EQUAL, rhs);
+              try {
+                addCut(lhs, GRB_GREATER_EQUAL, rhs);
+              } catch (GRBException& e) {
+                recordFailure(cut_ind, describeException(e, "addCut"),
+                    this->info.num_cuts_not_added, this->first_cut_error);
+                continue; // no lazy copy of a cut that was not added as a user cut
+              }
               if (addAsLazy) {
                 // Also add as a lazy constraint (requires LazyConstraints = 1, set in doBranchAndBoundWithUserCutsGurobi)
-                addLazy(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
+                try {
+                  addLazy(lhs, GRB_GREATER_EQUAL, rhs);
+                } catch (GRBException& e) {
+                  recordFailure(cut_ind, describeException(e, "addLazy"),
+                      this->num_lazy_not_added, this->first_lazy_error);
+                }
               }
             } /* add cuts to the model */
             this->cutsAdded = true;
@@ -561,7 +610,21 @@ void doBranchAndBoundWithUserCutsGurobi(const VPCParameters& params,
           cuts->sizeCuts(), cb.info.root_passes);
     }
 
+    // Warn if some cuts could not be added in the callback (they were skipped; the run went on without them).
+    // The cuts can be VPCs, or GMICs and VPCs, depending on the caller.
+    if (cb.info.num_cuts_not_added > 0) {
+      warning_msg(warnstring,
+          "Gurobi: %ld of %d cuts could not be added (first error: %s).\n",
+          cb.info.num_cuts_not_added, cuts ? cuts->sizeCuts() : 0, cb.first_cut_error.c_str());
+    }
+    if (cb.num_lazy_not_added > 0) {
+      warning_msg(warnstring,
+          "Gurobi: %ld of %d cuts were added as user cuts, but their lazy copies could not be added (first error: %s).\n",
+          cb.num_lazy_not_added, cuts ? cuts->sizeCuts() : 0, cb.first_lazy_error.c_str());
+    }
+
     // Save information
+    info.num_cuts_not_added = cb.info.num_cuts_not_added;
     info.root_passes = cb.info.root_passes;
     if (info.root_passes > 0) {
       info.first_cut_pass = cb.info.first_cut_pass; // second because first is lp opt val

@@ -49,6 +49,22 @@ def parse_times(s):
     return None
 
 
+def cuts_not_added(r):
+  """
+  Columns of a results row named ... NUM_CUTS_NOT_ADDED that are non-zero (cuts that the Gurobi user cut
+  callback could not add as user cuts), as {column: largest value}. The ALL ... columns hold one value per
+  B&B run, separated by ';'. Logs from builds without these columns give {}.
+  """
+  found = {}
+  for col in r.index:
+    if 'NUM_CUTS_NOT_ADDED' not in str(col):
+      continue
+    vals = parse_times(r[col])
+    if vals is not None and len(vals) > 0 and np.nanmax(vals) > 0:
+      found[col] = int(np.nanmax(vals))
+  return found
+
+
 def wilcoxon_one_sided(delta, alternative):
   """
   One-sided Wilcoxon signed-rank test on delta (zeros dropped, zero_method='wilcox').
@@ -140,11 +156,20 @@ def main():
       k = log_text.count('user cuts were not added')
       if k > 0:
         rec['notes'] += f'cuts not added in {k} VPC runs; '
+      k = log_text.count('cuts could not be added')
+      if k > 0:
+        rec['notes'] += f'"cuts could not be added" warning in {k} runs; '
+      k = log_text.count('lazy copies could not be added')
+      if k > 0:
+        rec['notes'] += f'"lazy copies could not be added" warning in {k} runs; '
       k = log_text.count('No feasible solution found before stopping')
       if k > 0:
         rec['notes'] += f'{k} runs stopped with no solution; '
     else:
       rec['notes'] += 'no log.out; '
+    not_added = cuts_not_added(r)
+    if not_added:
+      rec['notes'] += 'NUM_CUTS_NOT_ADDED > 0 (' + ', '.join(f'{c}: {v}' for c, v in not_added.items()) + '); '
     rec['gurobi_version'] = r.get('gurobi_version', '')
     if not str(rec['gurobi_version']).startswith(GUROBI_MAJOR + '.'):
       rec['notes'] += f"Gurobi {rec['gurobi_version']} (expected {GUROBI_MAJOR}.x); "
