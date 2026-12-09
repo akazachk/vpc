@@ -128,6 +128,15 @@ Unstable pairs are only reported, with a count of runs that give a cut file not 
 `baseline` needs at least 2 runs per pair and does not overwrite an existing baseline without `--force`.
 The baseline is saved in [`test/identity_baseline`](test/identity_baseline); it depends on the machine and the COIN-OR build (recorded in `summary.txt`), so on another machine first run `baseline` with a build of the base commit and `-B` pointing to a new directory. Run `test/identity_smoke.sh -h` for the options (binary, number of runs, parallel jobs, a subset of pairs).
 
+### Farkas certificates and monoidal strengthening
+
+[`include/strengthen.hpp`](include/strengthen.hpp) and [`include/verify.hpp`](include/verify.hpp) (ported from [akazachk/strengthening](https://github.com/akazachk/strengthening)) are library code; the `vpc` run does not call them.
+`getCertificatesForCuts(v, status, cuts, disj, solver)` computes, for every cut and every feasible term of the disjunction, the multipliers on the term's rows and column bounds that prove the cut valid for that term (the row order is in [`include/CutCertificate.hpp`](include/CutCertificate.hpp); the changes common to all terms come first).
+By default the multipliers are the dual solution of the term's LP minimizing the cut; with `make USE_EIGEN=1 EIGEN_DIR=/path/to/eigen3` they are computed from the optimal basis with [Eigen](https://eigen.tuxfamily.org), as in akazachk/strengthening (after switching `USE_EIGEN`, rebuild `src/cut/strengthen.cpp`).
+Infeasible terms get no certificate.
+`getCutFromCertificate`, `getRhsFromCertificate`, and `checkCut` rebuild and check a cut from its certificate, and `strengthenCuts(cuts, v, disj, solver)` applies monoidal strengthening to the coefficients on integer variables (disjunctions given by bound changes only).
+`UNIT_TEST_ARGS="[strengthen]"` runs the tests (VPCs on bm23 and p0033 with 8 terms).
+
 ## Details
 
 There are many parameters that can be set from the command line. Run with `-h` or `--help` option to see these parameters. There are several more that are not currently able to be set from the command line, as they are assumed to generally be "constants"; a description of these can be found in [`VPCParameters.hpp`](include/VPCParameters.hpp).
