@@ -18,7 +18,7 @@ Quick start (details in [Setup and running](#setup-and-running)):
 ```
 export VPC_DIR=/path/to/vpc                    # this repository, on branch claude/vpc-rerun-28
 cd $VPC_DIR && make release GUROBI_DIR=... GUROBI_LINK=gurobi140   # Gurobi 14; see "Build" below
-python3 -m pip install --user -r $VPC_DIR/scripts/rerun28/requirements.txt   # numpy, pandas, scipy (for the analysis)
+python3 -m pip install --user -r $VPC_DIR/scripts/rerun28/requirements.txt   # numpy, pandas, scipy (or a venv, or distro packages)
 $VPC_DIR/scripts/rerun28/run_test.sh           # about 5 minutes; must end with "Test passed"
 $VPC_DIR/scripts/rerun28/baseline_check.sh     # no cuts, 2 seeds, up to about 4 h; look at the flags
 cd /where/the/job/list/should/go
@@ -223,8 +223,9 @@ in the main [README](../../README.md#installation). Gurobi 14 needs GCC 8.5 or l
    and the license, `GRB_LICENSE_FILE`, if needed) in the shell that runs the jobs. A Gurobi 10 license
    does not cover 14.
 5. Check: `$VPC_DIR/Release/vpc -f $VPC_DIR/test/bm23.mps -d 2 --bb_runs=1 --bb_mode=11 --bb_strategy=536`
-   should print `Running B&B with Gurobi` for both arms and, at the end, `Gurobi Version: 14.0` followed by
-   the technical release digit (for example `Gurobi Version: 14.01` for 14.0.1). `run_test.sh` fails if the
+   should print `Running B&B with Gurobi` for both arms and, at the end, `Gurobi Version: 14.` followed by
+   the minor and technical release digits with no dot between them (for example `Gurobi Version: 14.01`
+   for 14.0.1). `run_test.sh` fails if the
    version is not 14.
 
 ### Instances

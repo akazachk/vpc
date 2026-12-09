@@ -90,7 +90,7 @@ for d in ${RES_DIR}/*/; do
   fi
   # vpc prints "Gurobi Version: <major>.<minor><technical>" at the end of the run (e.g., 14.01 for 14.0.1)
   if [ -f "$log" ] && ! grep -q "^Gurobi Version: 14\." $log; then
-    msg="$msg not built with Gurobi 14 ($(grep -m1 '^Gurobi Version:' $log || echo 'no version line'));"
+    msg="$msg not built with Gurobi 14 ($(grep -m1 '^Gurobi Version:' $log || echo 'no Gurobi Version line: vpc did not finish, or was built without Gurobi'));"
     FAIL=1
   fi
   if grep -q "\*\*\* ERROR" $log 2>/dev/null; then
@@ -110,7 +110,8 @@ done
 missing_py=$(python3 -c 'import importlib.util as u; print(" ".join(m for m in ("numpy", "pandas", "scipy") if u.find_spec(m) is None))')
 if [ -n "$missing_py" ]; then
   echo "*** ERROR: analyze_rerun.py needs the Python packages numpy, pandas and scipy; missing: ${missing_py}."
-  echo "    Install them, e.g., python3 -m pip install --user -r ${HERE}/requirements.txt, then run this test again."
+  echo "    Install them, e.g., python3 -m pip install --user -r ${HERE}/requirements.txt (or in a venv, or the distro's python3-numpy,"
+  echo "    python3-pandas and python3-scipy), then run this test again."
   FAIL=1
 fi
 
