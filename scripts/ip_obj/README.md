@@ -253,28 +253,33 @@ optimum off. With stored value s:
   its cutoff already admits a solution;
 - v above s + 1e-7 and v rounds to s at s's last digit (within half a unit, half to even, of the
   exact double): v is written **with a `*`** and listed under **Updated (best found, not
-  proven)**. Rounding to s is stricter than rule 4's one unit, and v's cutoff is safe either way.
+  proven)**. Two exceptions keep s: s does not look rounded to `build_list.py` (an integer such as
+  12 is likely exact, so 12.3 found at a time limit does not replace it; the closing note lists
+  such rows, since s's cutoff excludes v), or a `gurobi_cl` log proves a value that s's cutoff
+  admits. Rounding to s is stricter than rule 4's one unit, and v's cutoff is safe either way.
   If v is above the optimum, it differs from s by less than half a unit of s's last digit, so it
   distorts measures such as the gap closed by no more than the stored rounding already did, and
   BestBdStop (bound ≥ v − 1e-7) fires a little later. That assumes s was rounded: where s was exact
   but looks rounded (misc01 stores 563.5), a time-limit solution such as 563.53 replaces the exact
   optimum with `563.53*`, whose cutoff is still safe. The `*` keeps it apart from proven values.
   Keep such instances on the list you solve: a later proof that beats the `*` value beyond its
-  rounding is flagged by rule 4 as beating the best known value (`[can accept]`; accept it if the
-  proof is sound, since a proof of the wrong model would look the same). The `*` stays after an
-  accepted proof, as for any `*` row (the report's closing note lists them);
+  rounding is flagged by rule 4 as beating the best known value (`[can accept]`; accept it only
+  after checking the proof, since a proof of the wrong model would look the same). The `*` stays
+  after an accepted proof, as for any `*` row (the report's closing note lists them);
 - v further above s: s is kept, and the report says that s's cutoff excludes v: either the solve
   has not reached the optimum or s is too strong (as for near-integer values like noswot's
-  -41.00000885); only a proof decides.
+  -41.00000885); only a proof decides. These rows are also listed in a note at the end of the
+  report, without `-v`.
 
 The best bounds of unproven solves with the tight tolerances are evidence too: a bound above the
 cutoff that stays (s + 1e-7, or v + 1e-7 when v is written) means that cutoff excludes the optimum,
 or the solves disagree, and the row is flagged, solve again. A bound within float noise of the
-cutoff (the tolerance within which proofs agree) does not count. Solves that disagree on the model
-sense are flagged too. For a proven row, a bound beyond the cutoff of the value that stays, or
-unproven solves of another model sense, are flagged, solve again, and an unproven solution better than the proven value (beyond the tolerance within
-which proofs agree) is flagged like rule 7 (can accept). Apart from that rule-7 case, none of these
-flags can be accepted. In the report, these flags name the value they are about ("best found",
+cutoff (four units in the last place of the stored value) does not count. Solves that disagree on
+the model sense are flagged too. For a proven row, a bound beyond the cutoff of the value that
+stays, or unproven solves of another model sense, are flagged, solve again, and an unproven
+solution better than the proven value (beyond the tolerance within which proofs agree) is flagged
+like rule 7 (can accept). Apart from that rule-7 case, none of these flags can be accepted.
+In the report, these flags name the value they are about ("best found",
 "bound") in place of "solved".
 
 The merge changes only the value field of the rows it updates, written with `repr()` (the shortest

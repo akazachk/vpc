@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Write the optima proven by solve_optima.py into data/ip_obj.csv (issue #112).
+"""Write the optima proven by solve_optima.py into data/ip_obj.csv, and best found values where
+they are safe (issue #112, #123).
 Standard library only. See scripts/ip_obj/README.md.
 
 Usage (from the repository root):
@@ -9,13 +10,15 @@ Usage (from the repository root):
 
 _presolved rows are never written: the presolved models will be presolved again with Gurobi 14
 for the rerun, so their values are redone then; the report lists them as "not re-solved". Any other
-row of data/ip_obj.csv is updated only from a solve of that same instance with status OPTIMAL and |objective - best_bound| <= 1e-9 *
-max(1, |objective|), and not read from a gurobi_cl log (which prints only about 13 digits; an
-instance proven only by such a log is flagged, solve again, if the stored value's cutoff may
-exclude the log's value, whatever its 13th digit). The new value is written with repr() (the shortest text that reads back as
-the same double), or as an integer when the value is integral, and a trailing "*" on the stored
-value is kept. Every other byte of the file is kept: the UTF-8 BOM, the CRLF line endings, the row
-order, the SET column, and the text of every row that is not updated.
+row of data/ip_obj.csv is updated from a proven solve of that same instance (status OPTIMAL,
+|objective - best_bound| <= 1e-9 * max(1, |objective|), and not read from a gurobi_cl log, which
+prints only about 13 digits; an instance proven only by such a log is flagged, solve again, if the
+stored value's cutoff may exclude the log's value, whatever its 13th digit), or, if no solve proved
+it, from the best solution of its unproven solves (see below). The new value is written with
+repr() (the shortest text that reads back as the same double), or as an integer when the value
+is integral, and a trailing "*" on the stored value is kept. Every other byte of the file is kept:
+the UTF-8 BOM, the CRLF line endings, the row order, the SET column, and the text of every row
+that is not updated.
 
 A proven row is flagged and not written (and the summary says why) when:
   1. it comes from the first version of solve_optima.py, which did not record violations,
@@ -71,12 +74,16 @@ not exclude it. For a minimization model (mirrored for maximization), with store
     "*" (best known, not proven), which a better solution may beat: s is kept;
   - v within s's cutoff (v <= s + 1e-7 in double, or below s within its rounding): s is kept;
   - v > s + 1e-7 and v rounds to s at s's last digit (half a unit, half to even, of the exact
-    double): v is written with a "*" (best found, not proven), listed separately in the report;
-  - v further above s: s is kept, and the note says that s's cutoff excludes v.
+    double): v is written with a "*" (best found, not proven), listed separately in the report,
+    unless s does not look rounded (build_list.classify) or a gurobi_cl log proves a value that
+    s's cutoff admits; then s is kept;
+  - v further above s: s is kept, and a note at the end of the report says that s's cutoff
+    excludes v.
 The best bounds of unproven solves with tight tolerances are checked too: a bound above the cutoff
 that stays (s + 1e-7, or v + 1e-7 when v is written) means that cutoff excludes the optimum (or the
 solves disagree): flagged, solve again; so are solves that disagree on the model sense. Bounds
-within float noise (agree_tol) of the cutoff do not count. None of these flags can be accepted. For
+within float noise (four units in the last place of the stored value) of the cutoff do not count.
+None of these flags can be accepted. For
 proven rows, such a bound beyond the cutoff of the value that stays, or unproven solves of another
 model sense, are flagged (solve again), and an unproven solution better than the proven value is
 flagged like rule 7 (can accept). A later proof that beats a "*" value (best known, including one
@@ -446,7 +453,7 @@ def check_row(name, new, stored, stored_num, row, sense, kept=True):
         if starred(stored) and tightens(new, stored_num, sense):
             # a "*" value is a best known solution: a proof may beat it, but a wrong proof (wrong
             # model, too-strong value) would look the same, so a look decides
-            soft.append('beats the stored best known value ("*") beyond its rounding; accept if the proof is sound')
+            soft.append('beats the stored best known value ("*") beyond its rounding, as a sound proof may')
         else:
             soft.append('disagrees with the stored value beyond rounding')
     if near_round_tightening(new, stored, stored_num, sense, noise_exempt=kept):
@@ -466,12 +473,12 @@ def split_line(line):
 
 
 def bound_excludes(b, base, sense):
-    """True if the cutoff built from base excludes the best bound b by more than float noise
-    (agree_tol(base): above about 1e8 in magnitude one unit in the last place exceeds 1e-7)."""
-    return excluded(b, base, sense, agree_tol(base))
+    """True if the cutoff built from base excludes the best bound b by more than float noise (four
+    units in the last place of base: above about 1e9 in magnitude one unit exceeds 1e-7)."""
+    return excluded(b, base, sense, 4 * math.ulp(base))
 
 
-def use_incumbent(name, stored, stored_num, rows, bounds):
+def use_incumbent(name, stored, stored_num, rows, bounds, log_vals=(), rounded=True):
     """What to do with an instance that no solve proved, from the best solution of its unproven
     solves (valid_incumbent) and their best bounds (tight tolerances only). A feasible solution's
     value v is not better than the optimum (v >= opt for a minimization model, up to the 1e-9
@@ -534,13 +541,21 @@ def use_incumbent(name, stored, stored_num, rows, bounds):
     res = bound_flag(v, 'best found solution (%.17g)' % v)
     if res:
         return res
+    if log_vals:
+        return ('keep', 'best found %.17g rounds to the stored value, but a gurobi_cl log proves a value '
+                'that the stored cutoff admits; kept' % v)
+    if not rounded:
+        return ('keep', 'best found %.17g rounds to the stored value, but the stored value does not look '
+                'rounded (build_list.py), so it is not replaced; the stored cutoff excludes it: the '
+                'solve has not reached the optimum, or the stored value is too strong; a proof decides' % v)
     return ('write', format_value(v) + '*', v)
 
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     vpc = os.path.abspath(os.path.join(here, '..', '..'))
-    ap = argparse.ArgumentParser(description='Merge proven optima into data/ip_obj.csv (issue #112).')
+    ap = argparse.ArgumentParser(
+        description='Merge proven optima, and safe best found values, into data/ip_obj.csv (issue #112).')
     ap.add_argument('solves', nargs='+', help='CSV file(s) written by solve_optima.py')
     ap.add_argument('--solu', default=os.path.normpath(DEFAULT_SOLU),
                     help='MIPLIB .solu file, used only to cross-check proven solves against its =opt= values '
@@ -599,6 +614,7 @@ def main():
     updated, unchanged, flagged, not_proven = [], [], [], []
     pres_solved, accept_ignored, accepted, n_checked = [], [], [], 0
     updated_inc = []  # written from the best solution of unproven solves
+    excl_found = []  # not proven, and the stored cutoff excludes a found solution
     new_lines = list(lines)
     for name, rows in sorted(solves.items(), key=lambda kv: names_in_file.get(kv[0], 1 << 30)):
         if name not in names_in_file:
@@ -647,7 +663,10 @@ def main():
                     accept_ignored.append(name)
                 continue
             # the best solution found by solves that did not prove optimality (time limit, ...)
-            res = use_incumbent(name, stored, stored_num, rows, bounds)
+            res = use_incumbent(name, stored, stored_num, rows, bounds, log_vals,
+                                bool(classify(stored.strip())[0]))
+            if res[0] == 'keep' and 'stored cutoff excludes it' in res[1]:
+                excl_found.append((name, stored, res[1]))
             if res[0] == 'write':
                 _, text, v = res
                 new_lines[i] = nm + b',' + text.encode('utf-8') + (b',' + rest if rest is not None else b'') + eol
@@ -767,7 +786,7 @@ def main():
         for n, a, b in updated:
             print('    %-40s %s -> %s' % (n, a, b))
     print('Updated (best found, not proven): %d (the best solution of a solve that stopped before proving '
-          'optimality; it rounds to the stored value, which its cutoff did not cover; marked "*")' % len(updated_inc))
+          'optimality; it rounds to the stored value, whose cutoff did not cover it; marked "*")' % len(updated_inc))
     if args.verbose:
         for n, a, b in updated_inc:
             print('    %-40s %s -> %s' % (n, a, b))
@@ -820,7 +839,13 @@ def main():
         print('    solves of _presolved models ignored: %s' % ' '.join(pres_solved))
     if unknown:
         print('Unknown:        %d (solved, but not in %s): %s' % (len(unknown), args.ip_obj, ' '.join(unknown)))
-    stars = [n for n, a, b in updated if b.endswith('*')]  # incl. "*" added to a best found value
+    if excl_found:
+        print('Note: %d not proven row(s) whose stored cutoff excludes a solution found by an unproven solve '
+              '(the solve has not reached the optimum, or the stored value is too strong; prove them):'
+              % len(excl_found))
+        for n, a, why in excl_found:
+            print('    %-40s stored %s: best found %s' % (n, a, why.split('best found ')[1].split(' ')[0]))
+    stars = [n for n, a, b in updated if b.endswith('*')]
     if stars:
         print('Note: %d updated row(s) kept their "*" (best known, not proven) although the solve proved '
               'optimality: %s' % (len(stars), ' '.join(stars)))
