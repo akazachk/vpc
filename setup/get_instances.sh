@@ -120,7 +120,7 @@ mps_gzip_files() {
 
 # move_up <dest> <src_dir> [find tests...]: move what find lists under <src_dir> into <dest>,
 # never replacing a file already in <dest> (that one is kept and the duplicate is reported).
-# Uses no mv -n (GNU coreutils warns that -n is non-portable).
+# Uses no mv -n (GNU coreutils warns that -n is non-portable). Run with bash, not sh.
 move_up() {
   local dest="$1" src="$2" f t
   shift 2
@@ -129,14 +129,18 @@ move_up() {
     return 0
   fi
   [ -d "$src" ] || return 0
+  local kept=0
   while IFS= read -r -d '' f; do
-    t="${dest}/$(basename "$f")"
+    t="${dest}/${f##*/}"
     if [ -e "$t" ] || [ -L "$t" ]; then
-      echo "  ${t} already exists; not replaced by ${f}"
+      kept=$((kept + 1))
     else
       mv -- "$f" "$t" || FAILED="${FAILED} ${INSTANCES}"
     fi
   done < <(find "$src" "$@" -print0)
+  if [ "$kept" -gt 0 ]; then
+    echo "  ${kept} file(s) already in ${dest} were kept, not replaced by the copies in ${src}"
+  fi
 }
 
 # copy_alias <dir> <name>:<alias> ...: copy <dir>/<name>.mps.gz to <dir>/<alias>.mps.gz unless the
@@ -147,7 +151,7 @@ copy_alias() {
   for p in "$@"; do
     src="${dir}/${p%%:*}.mps.gz"
     dst="${dir}/${p##*:}.mps.gz"
-    if [ -e "$dst" ]; then
+    if [ -e "$dst" ] || [ -L "$dst" ]; then
       continue
     elif [ -n "$DEBUG" ]; then
       $DEBUG cp "$src" "$dst"
