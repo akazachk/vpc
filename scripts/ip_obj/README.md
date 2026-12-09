@@ -187,9 +187,12 @@ write it) when:
    the tight tolerances: with large objective coefficients, violations within 1e-9 can still move
    the objective by more than 1e-7, and a tightening under 1e-7 leaves almost no slack below a
    round stored value, which is then more likely the exact optimum;
-7. solves of the same instance disagree (proven values more than 1e-9 relative apart). Solves with
-   the tight tolerances supersede looser ones (and current-format rows supersede first-version
-   rows), so only the solves that count are compared, and the last of them is the one written;
+7. solves of the same instance disagree. Current-format rows supersede first-version rows, rows
+   that pass rules 1-3 supersede the rest, and among those the solves with tight tolerances decide:
+   they are flagged if they differ by more than min(1e-7, 1e-9 relative) (never below float noise),
+   and the weakest cutoff among them is the value written. A loose-tolerance solve that proves a
+   weaker value than that is flagged too: loose tolerances can make a value too strong, never too
+   weak, so it points to an error in the tight solve;
 8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section).
 
 The objective sense comes from the backend (gurobipy's ModelSense); for `gurobi_cl` rows it is read
@@ -230,9 +233,9 @@ below the true optimum. The file is used in two ways only.
 .solu value can sit on either side of the true optimum by more than its own printed rounding, so it
 cannot show that a stored value is a safe cutoff: supportcase34 stores 83.99999986, .solu has
 83.99999985999999, and saved Gurobi 10 runs prove 84; neos-4971100-bodrog stores -1.19209E-07 and
-.solu has -1.192092895508e-07, while Gurobi 10 proves 0; haprp, neos-5078479-escaut and
-graphdraw-domain are similar. In each case the stored value (minus 1e-7) cuts off Gurobi's
-optimum, so only a solve can fix it. The list records the case of each line:
+.solu has -1.192092895508e-07, while Gurobi 10 proves 0; haprp and graphdraw-domain are
+similar. In each case the cutoff the stored value gives (stored + 1e-7, if they are minimization
+models) is below Gurobi's optimum, so only a solve can fix it. The list records the case of each line:
 
 | case | when | lines | on the list? |
 | --- | --- | --- | --- |
@@ -374,4 +377,8 @@ With `--time-limit 300` on 8 CPUs, the whole list takes at most 356 × 300 s / 8
 practice less, since the first ~100 lines take seconds.
 
 The list also carries `saved_grb10_obj`: a saved Gurobi 10 objective whose saved bound equals it, if
-any, for comparison with the new value (it is not used by the merge).
+any, for comparison with the new value (it is not used by the merge). It comes from runs with
+default tolerances, and some runs of the original model in `vpc-preprocess.csv` are off: they
+report a better optimum than the presolved model's run and the stored value (neos-5078479-escaut
+8975.59 vs 9682.338177, neos-1420205 30.000023 vs 40, supportcase25 0.0373 vs 0.0483), so read it
+as a hint only.

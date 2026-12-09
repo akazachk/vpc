@@ -36,8 +36,14 @@ A proven row is flagged and not written (and the summary says why) when:
      the objective by more than 1e-7, and a tightening of less than 1e-7 leaves almost no slack
      below a round stored value that is more likely the exact optimum.
 A new value within 1e-12 (relative) of the stored one is not written (float noise such as
-788.263 -> 788.2629999999999). Rows whose proven values disagree with each other (more than 1e-9
-relative) are flagged.
+788.263 -> 788.2629999999999).
+
+With several proven solves of one row (choose_solve()): current-format rows supersede first-version
+rows, rows that pass rules 1-3 supersede the rest, and among those the solves with tight tolerances
+decide; the weakest cutoff among them is written. Flagged (can be accepted): tight solves that
+disagree with each other by more than min(1e-7, 1e-9 relative) (never below float noise), and a
+loose-tolerance solve that proves a weaker value than the one written, since loose tolerances can
+make a value too strong but not too weak.
 
 The .solu file (default data/miplib2017-v38.solu; --solu FILE, --no-solu) is used only as a
 cross-check; its values are never written. Every proven solve of an original row that has an =opt=
@@ -68,6 +74,7 @@ BOM = b'\xef\xbb\xbf'
 REL_TOL = 1e-9     # proven: |objective - bound| <= REL_TOL * max(1, |objective|)
 NOOP_REL = 1e-12   # new value within this (relative) of the stored one: leave the row as it is
 VIO_TOL = 1e-9     # largest violation accepted (MaxVio)
+CUTOFF_TOL = 1e-7  # vpc's cutoff tolerance around the stored value
 TIGHT_TOL = 1e-9   # IntFeasTol and FeasibilityTol at most this count as tight
 NEAR_ROUND = 1e-3  # rule 6: a tightening within this fraction of a unit in the stored value's last digit
 PRES_SUFFIX = '_presolved'
@@ -148,11 +155,83 @@ def near_round_tightening(new, stored, stored_num, sense):
     if stored_num is None or not tightens(new, stored_num, sense):
         return False
     gap = abs(new - stored_num)
+    if gap <= NOOP_REL * max(1.0, abs(stored_num)):
+        return False  # float noise, not written anyway
     try:
         unit = 10.0 ** Decimal(stored.rstrip('*').strip()).as_tuple().exponent
     except (InvalidOperation, TypeError):
         return False
     return gap < NEAR_ROUND * unit
+
+
+def row_sense(row):
+    try:
+        return int(float(row.get('model_sense')))
+    except (TypeError, ValueError):
+        return 0
+
+
+def valid_solve(name, row):
+    """True if the row passes rules 1-3 (current format, listed variant, violation recorded and
+    within 1e-9)."""
+    vio = fnum(row.get('max_vio'))
+    return (is_new_format(row) and row.get('file_variant') == listed_variant(name)
+            and vio is not None and vio <= VIO_TOL)
+
+
+def agree_tol(v):
+    """Two proofs agree if within this: at most the 1e-7 cutoff tolerance (1e-9 relative below
+    100 in magnitude), but never below float noise (1e-15 relative)."""
+    return max(min(REL_TOL * max(1.0, abs(v)), CUTOFF_TOL), 1e-15 * abs(v))
+
+
+def weaker(a, b, sense):
+    """True if a is a weaker cutoff than b by more than agree_tol (any difference if the sense is
+    unknown)."""
+    tol = agree_tol(b)
+    if sense == 1:
+        return a > b + tol
+    if sense == -1:
+        return a < b - tol
+    return abs(a - b) > tol
+
+
+def choose_solve(name, good):
+    """(value, row, soft_flags) from the proven rows of one instance.
+
+    Current-format rows supersede first-version rows, and rows that pass rules 1-3 supersede the
+    rest (if none passes, the last row is returned and check_row flags it). Among the remaining
+    rows, those with tight tolerances decide the value, and the weakest cutoff among them is
+    written; with none, the weakest of all (rule 5 then flags it if it tightens). Flagged, can be
+    accepted: tight solves that disagree with each other, and any loose solve that proves a weaker
+    value than the one written (loose tolerances can make a value too strong, never too weak, so
+    that points to an error in the tight solve)."""
+    if any(is_new_format(r) for _, r in good):
+        good = [(v, r) for v, r in good if is_new_format(r)]
+    valid = [(v, r) for v, r in good if valid_solve(name, r)]
+    if not valid:
+        v, r = good[-1]
+        return v, r, []
+    tight = [(v, r) for v, r in valid if tight_tolerances(r)]
+    pool = tight or valid
+    senses = set(row_sense(r) for _, r in valid)
+    sense = senses.pop() if len(senses) == 1 else 0
+    soft = []
+    vals = [v for v, _ in pool]
+    if max(vals) - min(vals) > agree_tol(max(vals, key=abs)):
+        soft.append('%ssolves disagree: %s' % ('tight ' if tight else '', ' '.join('%.17g' % g for g in vals)))
+    if sense == 1:
+        new, row = max(pool, key=lambda vr: vr[0])
+    elif sense == -1:
+        new, row = min(pool, key=lambda vr: vr[0])
+    else:
+        new, row = pool[-1]
+    if tight:
+        loose = [v for v, r in valid if not tight_tolerances(r) and weaker(v, new, sense)]
+        if loose:
+            soft.append('a loose-tolerance solve proves a weaker value (%s), so the tight one may be wrong'
+                        % ' '.join('%.17g' % g for g in loose))
+    return new, row, soft
 
 
 def check_row(name, new, stored, stored_num, row):
@@ -170,10 +249,7 @@ def check_row(name, new, stored, stored_num, row):
         return 'no violation recorded', False
     if vio > VIO_TOL:
         return 'solution violates constraints, bounds or integrality by %.3g (> %g)' % (vio, VIO_TOL), False
-    try:
-        sense = int(float(row.get('model_sense')))
-    except (TypeError, ValueError):
-        sense = 0
+    sense = row_sense(row)
     if tightens(new, stored_num, sense) and not tight_tolerances(row):
         return 'would tighten the cutoff, but IntFeasTol/FeasibilityTol were not <= %g (%s)' % (
             TIGHT_TOL, row.get('params') or 'no params recorded'), False
@@ -181,7 +257,12 @@ def check_row(name, new, stored, stored_num, row):
     if not consistent_with_stored(new, stored):
         soft.append('disagrees with the stored value beyond rounding')
     if near_round_tightening(new, stored, stored_num, sense):
-        soft.append('tightens the cutoff by %.3g, just below the stored value' % abs(new - stored_num))
+        if sense in (1, -1):
+            soft.append('tightens the cutoff by %.3g, just %s the stored value' % (
+                abs(new - stored_num), 'below' if sense == 1 else 'above'))
+        else:
+            soft.append('differs from the stored value by %.3g (sense unknown, so it may tighten the cutoff)'
+                        % abs(new - stored_num))
     return '; '.join(soft), True
 
 
@@ -270,21 +351,12 @@ def main():
         for r in rows:
             v, why = proven(r)
             (good.append((v, r)) if v is not None else reasons.append(why))
-        # rows of the current format supersede rows of the first version (looser tolerances)
-        if any(is_new_format(r) for _, r in good):
-            good = [(v, r) for v, r in good if is_new_format(r)]
-        # solves with tight tolerances supersede looser ones, so a loose value never takes part
-        if any(tight_tolerances(r) for _, r in good):
-            good = [(v, r) for v, r in good if tight_tolerances(r)]
         if not good:
             not_proven.append((name, reasons[-1]))
             continue
-        vals = [v for v, _ in good]
-        soft = []
-        if max(vals) - min(vals) > REL_TOL * max(1.0, abs(vals[0])):
-            conflicts.append((name, vals))
-            soft.append('solves disagree: %s' % ' '.join('%.17g' % g for g in vals))
-        new, row = good[-1]
+        new, row, soft = choose_solve(name, good)
+        if soft:
+            conflicts.append((name, [v for v, _ in good]))
         if name in solu_opt:
             n_checked += 1
             if solu_disagrees(new, solu_opt[name]):
