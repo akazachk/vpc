@@ -172,8 +172,9 @@ git diff --stat data/ip_obj.csv && git diff data/ip_obj.csv | less
 
 A row is proven if its status is OPTIMAL, |objective − bound| ≤ 1e-9 · max(1, |objective|), and it
 was not read from a gurobi_cl log (an instance proven only by such a log is never written, but it is
-flagged, solve again, when the stored value's cutoff may exclude the log's value, with 1e-12 relative
-slack for its 13 digits). The merge then **flags** it (prints it with the reason and does not
+flagged, solve again, when the stored value's cutoff may exclude the log's value, whatever its 13th
+digit; above about 2e5 in magnitude, 13 digits cannot certify a 1e-7 cutoff, so most such instances
+are flagged there). The merge then **flags** it (prints it with the reason and does not
 write it) when:
 1. it comes from the first version of `solve_optima.py` (no violations or tolerances recorded);
 2. the solved file is not an original model (by its name or folders);
@@ -194,13 +195,15 @@ write it) when:
    are flagged if they differ by more than min(1e-7, 1e-9 · max(1, |v|)) (never below float noise),
    and the weakest cutoff among them is the value written (with no tight solve, the weakest valid
    one). Any other solve (loose, first-version, with no `max_vio`, or an OPTIMAL value read from a
-   `gurobi_cl` log, given 1e-12 relative slack for its 13 digits; unless the wrong variant or a
+   `gurobi_cl` log, if weaker whatever its 13th digit; unless the wrong variant or a
    violation above 1e-9 rules it out) is flagged too if it proves a weaker value than that, or a
    value that the cutoff of the value that stays (stored or written, ± 1e-7 in double) would
    exclude; above about 1e8 in magnitude, float noise alone can exceed that 1e-7. Loose tolerances
    can make a value too strong, never too weak, so such a proof points to an error in the value that
-   stays. Whenever a row is flagged, the report also says if the stored value, which then stays, has
-   a cutoff that excludes a proven value;
+   stays. The flag names the stored value only if its cutoff excludes such a proof, and the solved
+   value otherwise. Whenever a row is flagged, the report also says if the stored value, which then
+   stays, has a cutoff that excludes a proven value (with the model sense unknown, one more than 1e-7
+   away);
 8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section).
 
 The objective sense comes from the backend (gurobipy's ModelSense); for `gurobi_cl` rows it is read
@@ -226,7 +229,8 @@ in the solve file is OPTIMAL with gap 0, `max_vio` ≤ 1e-9 and the tight `param
 value is plausibly a tolerance artifact or a typo; for rule 7 the weakest tight row is written (with
 no tight solve, the weakest valid row). Rules 1, 2, 3 and 5 are about how the row was solved and
 cannot be accepted (`[solve again]`; `--accept-flagged` is ignored for them, and the report says
-so): solve those again.
+so): solve those again. Accepted rows are listed under `Accepted:` with their flags, including a row
+whose stored value is kept because the solved value is within float noise of it.
 
 The merge changes only the value field of the rows it updates, written with `repr()` (the shortest
 text that reads back as the same double; an integral value as an integer), keeps a trailing `*`, and
