@@ -1748,14 +1748,14 @@ int VPCEventHandler::saveInformation() {
  * @return 0 when the terms were saved (or saving stopped; then #unsolvedChildLP_ is set). The tree always stops after this.
  */
 int VPCEventHandler::saveInformationWithPrunes(const int numActiveLeafTerms) {
-  // Drop what #saveInformation saved (it decided that the tree stops here)
+  // Drop what #saveInformation saved (it decided that the tree stops here); clearInformation also reinitializes the root
   clearInformation();
-  this->owner->root.clear();
   finalNodeIndices_.clear();
   this->owner->data.num_nodes_on_tree = this->getNumNodesOnTree();
   this->owner->data.num_partial_bb_nodes = model_->getNodeCount(); // save number of nodes looked at
   // Pruned by bound, infeasibility, or integrality when processed, or removed from the tree by a better solution
   this->owner->data.num_pruned_nodes = this->getPrunedStatsVector().size() + cleanedNodes_.size();
+  this->owner->data.num_cleaned_nodes = cleanedNodes_.size();
   this->owner->data.num_fixed_vars = model_->strongInfo()[1]; // number fixed during b&b
 
   // Terms only change bounds of integer variables

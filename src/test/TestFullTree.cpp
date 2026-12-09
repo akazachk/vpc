@@ -660,6 +660,8 @@ TEST_CASE("Full tree: nodes removed from the tree by a new incumbent", "[full_tr
   params.set(intParam::PARTIAL_BB_STRATEGY, 3);
   PartialBBDisjunction disj(params);
   REQUIRE(disj.prepareDisjunction(solver.get()) == DisjExitReason::SUCCESS_EXIT);
+  // The premise: Cbc removed at least one node from the tree (if it no longer does, this test no longer tests that path)
+  REQUIRE(disj.data.num_cleaned_nodes >= 1);
   requireFullTreeFields(&disj);
   CHECK(!disj.integer_sol.empty());
   CHECK(disj.num_terms - disj.num_pruned_terms + 1 >= 64); // the limit counts the integer-feasible solution as a leaf
@@ -673,6 +675,33 @@ TEST_CASE("Full tree invariants: misc02 (Cbc status 1 after the stop)", "[full_t
 }
 
 // ------------------------- time limit -------------------------
+TEST_CASE("Full tree: a disjunction discarded while saving has no term counts left", "[full_tree]") {
+  // p0282 -d 2 -F 1 saves 82 terms (80 of them root complements) in a few hundredths of a second, so with these time limits
+  // the saving usually stops partway, after some pruned or complement terms were counted; the discarded disjunction must
+  // not keep those counts (NUM ACTIVE LEAF TERMS = num_terms - num_pruned_terms would be negative) or built_as_full_tree
+  std::unique_ptr<OsiSolverInterface> solver = readInstance("p0282.mps.gz");
+  int num_discarded = 0;
+  for (const double timelimit : { 0.005, 0.01, 0.02, 0.03, 0.04, 0.05 }) {
+    VPCParameters params = treeParams(2, true);
+    params.set(doubleParam::TIMELIMIT, timelimit);
+    CglVPC gen(params, 0);
+    OsiCuts cuts;
+    std::unique_ptr<OsiSolverInterface> copy(solver->clone());
+    INFO("p0282 -d 2 -F 1 -t " << timelimit);
+    REQUIRE_NOTHROW(gen.generateCuts(*copy, cuts));
+    const PartialBBDisjunction* const disj = dynamic_cast<const PartialBBDisjunction*>(gen.disj());
+    if (disj && disj->data.unsolved_child_lp) {
+      num_discarded++;
+      CHECK(disj->terms.empty());
+      CHECK(disj->num_terms == 0);
+      CHECK(disj->num_pruned_terms == 0);
+      CHECK(disj->num_infeasible_terms == 0);
+      CHECK_FALSE(disj->built_as_full_tree);
+    }
+  }
+  WARN("p0282 -d 2 -F 1: " << num_discarded << " of 6 time limits discarded the disjunction");
+}
+
 TEST_CASE("Full tree: a tight time limit ends the disjunction cleanly", "[full_tree]") {
   // Saving the full tree solves two LPs per term; a stop on time while saving must not be an error (#81, #100)
   std::unique_ptr<OsiSolverInterface> solver = readInstance("air04.mps.gz");
@@ -689,6 +718,9 @@ TEST_CASE("Full tree: a tight time limit ends the disjunction cleanly", "[full_t
     const PartialBBDisjunction* const disj = dynamic_cast<const PartialBBDisjunction*>(gen.disj());
     if (disj && disj->data.unsolved_child_lp) {
       CHECK(disj->terms.empty()); // discarded
+      CHECK(disj->num_pruned_terms == 0);
+      CHECK(disj->num_infeasible_terms == 0);
+      CHECK_FALSE(disj->built_as_full_tree);
     }
   }
 }

@@ -83,6 +83,7 @@ void PartialBBDisjunction::setupAsNew() {
   this->data.num_nodes_on_tree = 0;
   this->data.num_partial_bb_nodes = 0;
   this->data.num_pruned_nodes = 0;
+  this->data.num_cleaned_nodes = 0;
   this->data.min_node_depth = std::numeric_limits<int>::max();
   this->data.max_node_depth = 0;
   this->data.num_fixed_vars = 0;
@@ -256,12 +257,10 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
   if (eventHandler->hasUnsolvedChildLP()) {
     warning_msg(warnstr,
         "Giving up on getting cuts from the partial branch-and-bound tree (an LP of the tree could not be solved while saving the terms).\n");
-    // Keep the root information (common_changed_*, root_obj), which does not depend on the terms
-    for (auto& term : this->terms) {
-      term.clear();
-    }
-    this->terms.resize(0);
-    this->num_terms = 0;
+    // Keep the root information (common_changed_*, root_obj), which does not depend on the terms;
+    // clear the terms with their counts (num_pruned_terms, num_infeasible_terms) and built_as_full_tree,
+    // so that nothing counts terms that are gone (e.g., NUM ACTIVE LEAF TERMS = num_terms - num_pruned_terms)
+    resetTermsForNewBuild();
     this->integer_sol.resize(0);
     this->integer_obj = std::numeric_limits<double>::max();
     // No disjunctive bound is known; the LP value is a valid (trivial) one

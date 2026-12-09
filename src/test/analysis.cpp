@@ -194,7 +194,7 @@ void printHeader(const VPCParameters& params,
     fprintf(logfile, "%s%c", "AVG PARTIAL BB PRUNED NODES", SEP); count++;
     fprintf(logfile, "%s%c", "AVG PARTIAL BB MIN DEPTH", SEP); count++;
     fprintf(logfile, "%s%c", "AVG PARTIAL BB MAX DEPTH", SEP); count++;
-    fprintf(logfile, "%s%c", "NUM ACTIVE LEAF TERMS", SEP); count++; // equal to NUM DISJ TERMS unless the full tree is saved (-F)
+    fprintf(logfile, "%s%c", "NUM ACTIVE LEAF TERMS", SEP); count++; // -F: children of active nodes, infeasible ones included, no incumbent term; else NUM DISJ TERMS
     fprintf(logfile, "%s%c", "NUM PRUNED TERMS", SEP); count++; // pruned and complement terms (-F)
     fprintf(logfile, "%s%c", "NUM INFEASIBLE TERMS", SEP); count++; // (-F)
     assert(count == countDisjInfoEntries);
@@ -1218,7 +1218,7 @@ void updateDisjInfo(SummaryDisjunctionInfo& disjInfo, const int num_disj, const 
     const Disjunction* const disj = (disjSet == NULL) ? gen.getDisjunction() : disjSet->getDisjunction(disj_ind);
     disjInfo.num_integer_sol += !(disj->integer_sol.empty());
     disjInfo.avg_num_terms = (disjInfo.avg_num_terms * (num_disj - 1) + disj->num_terms) / num_disj;
-    // With the full tree (-F), the terms are the active leaves (the leaf limit -d counts these) and the pruned and complement terms
+    // With the full tree (-F), the terms are the children of the active nodes (feasible or not) and the pruned and complement terms
     disjInfo.avg_num_leaf_terms = (disjInfo.avg_num_leaf_terms * (num_disj - 1) + disj->num_terms - disj->num_pruned_terms) / num_disj;
     disjInfo.avg_num_pruned_terms = (disjInfo.avg_num_pruned_terms * (num_disj - 1) + disj->num_pruned_terms) / num_disj;
     disjInfo.avg_num_infeasible_terms = (disjInfo.avg_num_infeasible_terms * (num_disj - 1) + disj->num_infeasible_terms) / num_disj;

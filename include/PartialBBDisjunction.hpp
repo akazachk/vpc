@@ -74,6 +74,7 @@ public:
     int num_nodes_on_tree = 0; ///< number of nodes left on tree
     int num_partial_bb_nodes = 0; ///< number of nodes explored
     int num_pruned_nodes = 0; ///< number of nodes that were pruned (by bound, infeasibility, or integrality)
+    int num_cleaned_nodes = 0; ///< with the full tree (-F): of num_pruned_nodes, the nodes Cbc removed from the tree after a better solution was found (CbcTree::cleanTree); their children are pruned terms
     int min_node_depth = std::numeric_limits<int>::max(); ///< depth of shallowest node in the tree
     int max_node_depth = 0; ///< depth of deepest node in the tree
     int num_fixed_vars = 0; ///< number of variables fixed at the root
@@ -87,6 +88,7 @@ public:
       num_nodes_on_tree = 0;
       num_partial_bb_nodes = 0;
       num_pruned_nodes = 0;
+      num_cleaned_nodes = 0;
       min_node_depth = std::numeric_limits<int>::max();
       max_node_depth = 0;
       num_fixed_vars = 0;
