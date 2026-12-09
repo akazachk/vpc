@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""Build scripts/ip_obj/rounded_instances.csv: the rows of data/ip_obj.csv whose stored optimum
+looks rounded and could make the use_best_bound cutoff (stored value +/- 1e-7) cut off the true
+optimum (issue #112), one line per row, sorted easiest first.
+
+Usage (from the repository root):
+  python3 scripts/ip_obj/build_list.py [--vpc-dir .] [--out scripts/ip_obj/rounded_instances.csv]
+
+Standard library only. See scripts/ip_obj/README.md for the selection rule and the tiers.
+
+Selection (a row is listed if any reason applies; the reasons are in the "reasons" column):
+  dec<=4     non-integer value with 1-4 decimals (the criterion in issue #112)
+  dec5-6     non-integer value with 5 or 6 decimals: rounding at the last digit can be off by up to
+             5e-6 or 5e-7, more than the 1e-7 cutoff tolerance (many of these fill exactly 11
+             characters, the width of Excel's "General" format, i.e., they were cut by Excel)
+  enotation  value in E notation (e.g., -3.2041E+13): Excel shortened it to 6 significant digits
+  wide_int   integer with 10 or more digits: at 11 characters Excel cannot show a fraction, so a
+             fractional optimum would have been rounded to an integer (e.g., neos-1225589 stores
+             1231065192; Gurobi 10 found 1231065191.85)
+  near_int   non-integer within 1e-4 of an integer, with at most 11 digits: a solver's
+             tolerance-level output (e.g., noswot stores -41.00000885, Gurobi 10 finds -41);
+             full-precision best known values such as n3700's 1218974.9999999998* are not listed
+Values with 7 or more decimals are otherwise kept (rounding error at most 5e-8). Integer values,
+"?", "Infeasible", "Unbounded", and empty values are not listed. A value with a trailing "*" (a
+best known value, not proven optimal) is listed if it meets a rule above, in the last tier.
+
+Each _presolved row is its own line: the saved Gurobi results show presolved models whose optimum
+differs from the original's (e.g., ej_presolved, enlight*_presolved, flugpl_presolved: presolve
+solves the whole model and the objective constant is lost; rocI-3-11_presolved: -50303 vs -50403),
+so a presolved row is updated only from a solve of its own model.
+"""
+import argparse
+import csv
+import glob
+import math
+import os
+import re
+import statistics
+import sys
+
+ORIG_PREFIX = 'original'
+PRES_PREFIX = 'presolved_gurobi'
+PRES_SUFFIX = '_presolved'
+
+
+def read_ip_obj(path):
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        rows = list(csv.reader(f))
+    out = []
+    for r in rows[1:]:
+        if not r or not r[0]:
+            continue
+        out.append((r[0], r[1].strip(), r[2] if len(r) > 2 else ''))
+    return out
+
+
+NUM_RE = re.compile(r'^-?(\d+)(?:\.(\d+))?$')
+ENOT_RE = re.compile(r'^-?\d+(?:\.\d+)?[eE][-+]?\d+$')
+
+
+def classify(value):
+    """Return (reasons, starred) for a stored value string."""
+    starred = value.endswith('*')
+    v = value.rstrip('*').strip()
+    reasons = []
+    if ENOT_RE.match(v):
+        reasons.append('enotation')
+        return reasons, starred
+    m = NUM_RE.match(v)
+    if not m:
+        return reasons, starred
+    int_part, dec_part = m.group(1), m.group(2) or ''
+    if dec_part.rstrip('0'):
+        if len(dec_part) <= 4:
+            reasons.append('dec<=4')
+        elif len(dec_part) <= 6:
+            reasons.append('dec5-6')
+        x = float(v)
+        if len(int_part.lstrip('0') + dec_part) <= 11 and abs(x - round(x)) <= 1e-4:
+            reasons.append('near_int')
+    else:
+        if len(int_part.lstrip('0')) >= 10:
+            reasons.append('wide_int')
+    return reasons, starred
+
+
+def strip_ext(p):
+    for ext in ('.mps.gz', '.mps.bz2', '.mps', '.lp.gz', '.lp'):
+        if p.endswith(ext):
+            return p[:-len(ext)]
+    return p
+
+
+def collect_paths(vpc):
+    """Map instance name -> list of (relative path, source) seen in the repository."""
+    paths = {}
+
+    def add(rel, src):
+        rel = strip_ext(rel.strip().strip('/'))
+        if not rel or rel.endswith('/'):
+            return
+        if not (rel.startswith(ORIG_PREFIX + '/') or rel.startswith(PRES_PREFIX + '/')):
+            return
+        name = rel.rsplit('/', 1)[-1]
+        paths.setdefault(name, [])
+        if rel not in [p for p, _ in paths[name]]:
+            paths[name].append((rel, src))
+
+    for f in sorted(glob.glob(os.path.join(vpc, 'data', 'batches', '*.instances'))) + \
+            sorted(glob.glob(os.path.join(vpc, 'data', 'experiments', '*.test'))):
+        with open(f) as fh:
+            for line in fh:
+                add(line.split(',')[0], os.path.relpath(f, vpc))
+    for sub, prefix in (('original', ORIG_PREFIX), ('presolved', PRES_PREFIX)):
+        for f in sorted(glob.glob(os.path.join(vpc, 'data', 'batches', sub, '*.batch'))):
+            with open(f) as fh:
+                for line in fh:
+                    line = line.strip()
+                    if '/' in line and not line.endswith('/'):
+                        add(prefix + '/' + line, os.path.relpath(f, vpc))
+    inst_root = os.path.join(vpc, 'data', 'instances')
+    for f in sorted(glob.glob(os.path.join(inst_root, '**', '*.mps*'), recursive=True)):
+        add(os.path.relpath(f, inst_root), 'data/instances')
+    pairs = os.path.join(vpc, 'scripts', 'rerun28', 'pairs.csv')
+    if os.path.exists(pairs):
+        with open(pairs, newline='') as fh:
+            for r in csv.DictReader(fh):
+                add(r['path'], 'scripts/rerun28/pairs.csv')
+    for f in sorted(glob.glob(os.path.join(vpc, 'results', 'saved', 'vpc-*.csv'))):
+        rows = read_saved(f)
+        if rows is None:
+            continue
+        hdr, data = rows
+        if 'filename' not in hdr:
+            continue
+        i = hdr['filename']
+        for r in data:
+            fn = r[i] if i < len(r) else ''
+            k = fn.find('/instances/')
+            if k >= 0:
+                add(fn[k + len('/instances/'):], os.path.relpath(f, vpc) + ' (filename)')
+    return paths
+
+
+def read_saved(f):
+    with open(f, newline='') as fh:
+        rows = list(csv.reader(fh))
+    if len(rows) < 3:
+        return None
+    hdr = {}
+    for i, k in enumerate(rows[1]):
+        hdr.setdefault(k, i)  # first occurrence (some names repeat)
+    return hdr, rows[2:]
+
+
+def fnum(s):
+    try:
+        x = float(s)
+        return x if math.isfinite(x) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def rel_gap(obj, bound):
+    if obj is None or bound is None:
+        return math.inf
+    return abs(obj - bound) / max(1e-10, abs(obj))
+
+
+class Evidence:
+    """Saved no-cut B&B runs (time, solved, obj, bound) and sizes for one model."""
+
+    def __init__(self):
+        self.runs = []  # (time, timelimit, solved, obj, bound, source)
+        self.size = None  # (rows, cols, nnz, source)
+
+
+def collect_evidence(vpc):
+    ev = {}
+
+    def get(name):
+        return ev.setdefault(name, Evidence())
+
+    # vpc-preprocess: Gurobi 10.0.2, presolve off, 1 thread, 1 run, MIPGap 1e-4, time limit 7200 s,
+    # on the original model (ORIG) and on the presolved model written by vpc (CLEANED)
+    f = os.path.join(vpc, 'results', 'saved', 'vpc-preprocess.csv')
+    if os.path.exists(f):
+        hdr, data = read_saved(f)
+        for r in data:
+            name = r[hdr['INSTANCE']]
+            for tag, model in (('ORIG', name), ('CLEANED', name + PRES_SUFFIX)):
+                t = fnum(r[hdr[tag + ' BEST GUR TIME']])
+                o = fnum(r[hdr[tag + ' BEST GUR OBJ']])
+                b = fnum(r[hdr[tag + ' BEST GUR BOUND']])
+                if t is not None:
+                    solved = t < 7200 - 1 and rel_gap(o, b) <= 1.01e-4
+                    get(model).runs.append((t, 7200, solved, o, b, 'grb10.0.2:preprocess'))
+                rows_, cols_, dens = (fnum(r[hdr[tag + ' ROWS']]), fnum(r[hdr[tag + ' COLS']]),
+                                      fnum(r[hdr[tag + ' A-DENSITY']]))
+                if rows_ and cols_ and get(model).size is None:
+                    nnz = round(rows_ * cols_ * dens) if dens is not None else None
+                    get(model).size = (int(rows_), int(cols_), nnz, 'vpc-preprocess.csv')
+    # bb0bb, bb0, rounds, sparse, disjset: Gurobi 10.0.3; bb: Gurobi 10.0.1; all presolve off,
+    # 1 thread, MIPGap 1e-4, time limit 3600 s, on the presolved models; no-cut arm (REF) only
+    for base in ('vpc-bb0bb', 'vpc-bb0', 'vpc-rounds', 'vpc-sparse', 'vpc-disjset', 'vpc-bb'):
+        f = os.path.join(vpc, 'results', 'saved', base + '.csv')
+        if not os.path.exists(f):
+            continue
+        hdr, data = read_saved(f)
+        for r in data:
+            if 'ALL REF TIME' not in hdr or hdr['ALL REF TIME'] >= len(r):
+                continue
+            name = r[hdr['INSTANCE']]
+            ver = r[hdr['gurobi_version']] if 'gurobi_version' in hdr else ''
+            tl = fnum(r[hdr['bb_timelimit']]) or 3600
+            ts = r[hdr['ALL REF TIME']].split(';')
+            os_ = r[hdr['ALL REF OBJ']].split(';')
+            bs = r[hdr['ALL REF BOUND']].split(';')
+            for t, o, b in zip(ts, os_, bs):
+                t, o, b = fnum(t), fnum(o), fnum(b)
+                if t is None:
+                    continue
+                solved = t < tl - 1 and rel_gap(o, b) <= 1.01e-4
+                get(name).runs.append((t, tl, solved, o, b, 'grb%s:%s' % (ver, base[4:])))
+            if get(name).size is None and 'ROWS' in hdr:
+                rows_, cols_ = fnum(r[hdr['ROWS']]), fnum(r[hdr['COLS']])
+                dens = fnum(r[hdr['A-DENSITY']]) if 'A-DENSITY' in hdr else None
+                if rows_ and cols_:
+                    nnz = round(rows_ * cols_ * dens) if dens is not None else None
+                    get(name).size = (int(rows_), int(cols_), nnz, base + '.csv')
+    return ev
+
+
+def summarize(evd):
+    """Median time over saved runs, whether the median run solved, and the signal label."""
+    if not evd or not evd.runs:
+        return None
+    runs = sorted(evd.runs, key=lambda x: (x[0] if x[2] else math.inf))
+    med = runs[(len(runs) - 1) // 2]  # lower median; an unsolved run sorts as +inf
+    sources = sorted(set(r[5] for r in evd.runs))
+    if med[2]:
+        return ('time', med[0], len(evd.runs), sources)
+    # unsolved: report the smallest final gap among the runs
+    gaps = [rel_gap(r[3], r[4]) for r in evd.runs]
+    return ('unsolved', min(gaps), len(evd.runs), sources)
+
+
+def proven_obj(evd):
+    """A saved objective value whose saved bound equals it (gap ~0), if any, with its source."""
+    if not evd:
+        return None
+    for t, tl, solved, o, b, src in evd.runs:
+        if o is not None and b is not None and abs(o - b) <= 1e-9 * max(1.0, abs(o)):
+            return (o, src)
+    return None
+
+
+TIERS = [
+    ('T1', 'saved time < 10 s'),
+    ('T2', 'saved time 10-60 s'),
+    ('T3', 'saved time 60-600 s'),
+    ('T4', 'saved time >= 600 s'),
+    ('T5', 'no saved time; by size (needs --instance-dir)'),
+    ('T6', 'no signal'),
+    ('T7', 'unsolved in saved runs (hit 3600/7200 s)'),
+    ('T8', 'best known only (*), not proven optimal'),
+]
+
+
+def open_mps(path):
+    if path.endswith('.gz'):
+        import gzip
+        return gzip.open(path, 'rt', errors='replace')
+    if path.endswith('.bz2'):
+        import bz2
+        return bz2.open(path, 'rt', errors='replace')
+    return open(path, errors='replace')
+
+
+def find_instance_file(inst_dir, rel):
+    """Return (file, rel) for <inst_dir>/<rel>.mps[.gz|.bz2]; if absent, look for the same name in
+    any set directory under the same prefix (e.g., original/*/<name>); (None, rel) if none or several."""
+    for ext in ('.mps', '.mps.gz', '.mps.bz2'):
+        f = os.path.join(inst_dir, rel + ext)
+        if os.path.isfile(f):
+            return f, rel
+    prefix, name = rel.split('/', 1)[0], rel.rsplit('/', 1)[-1]
+    hits = sorted(set(glob.glob(os.path.join(inst_dir, prefix, '*', name + '.mps*'))))
+    hits = [h for h in hits if strip_ext(os.path.basename(h)) == name]
+    if len(hits) == 1:
+        return hits[0], strip_ext(os.path.relpath(hits[0], inst_dir))
+    return None, rel
+
+
+def mps_size(path):
+    """(rows, cols, nonzeros) of an MPS file, without the objective row; None if unreadable."""
+    rows, cols, nnz = 0, 0, 0
+    obj, section, last_col, integer_marker = None, None, None, False
+    try:
+        with open_mps(path) as f:
+            for line in f:
+                if not line.strip() or line[0] == '*':
+                    continue
+                if not line[0].isspace():
+                    section = line.split()[0].upper()
+                    if section in ('RHS', 'RANGES', 'BOUNDS', 'ENDATA', 'SOS', 'QUADOBJ',
+                                   'QSECTION', 'QCMATRIX', 'INDICATORS'):
+                        if section == 'ENDATA':
+                            break
+                    continue
+                tok = line.split()
+                if section == 'ROWS':
+                    if tok[0].upper() == 'N':
+                        if obj is None:
+                            obj = tok[1]
+                    else:
+                        rows += 1
+                elif section == 'COLUMNS':
+                    if len(tok) >= 3 and tok[1].strip("'").upper() == 'MARKER':
+                        continue
+                    if tok[0] != last_col:
+                        cols += 1
+                        last_col = tok[0]
+                    for k in range(1, len(tok) - 1, 2):
+                        if tok[k] != obj:
+                            nnz += 1
+    except (OSError, EOFError, ValueError):
+        return None
+    return rows, cols, nnz
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--vpc-dir', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+    ap.add_argument('--out', default=None, help='default: <vpc-dir>/scripts/ip_obj/rounded_instances.csv')
+    ap.add_argument('--instance-dir', default=None,
+                    help='optional: root of the instance tree (e.g. ~/instances). If given, each path is '
+                         'checked on disk (path_status found / found_elsewhere / missing) and lines '
+                         'with no saved time are sorted by the nonzeros read from their MPS file')
+    args = ap.parse_args()
+    vpc = os.path.abspath(args.vpc_dir)
+    out = args.out or os.path.join(vpc, 'scripts', 'ip_obj', 'rounded_instances.csv')
+
+    ip = read_ip_obj(os.path.join(vpc, 'data', 'ip_obj.csv'))
+    paths = collect_paths(vpc)
+    ev = collect_evidence(vpc)
+
+    lines = []
+    for name, value, set_ in ip:
+        reasons, starred = classify(value)
+        if not reasons:
+            continue
+        presolved = name.endswith(PRES_SUFFIX)
+        base = name[:-len(PRES_SUFFIX)] if presolved else name
+        prefix = PRES_PREFIX if presolved else ORIG_PREFIX
+        cands = [p for p, _ in paths.get(name, []) if p.startswith(prefix + '/')]
+        if cands:
+            # prefer the directory that matches the SET column
+            cands.sort(key=lambda p: (p.split('/')[1] != set_, p))
+            path, path_status = cands[0], 'verified'
+        else:
+            path, path_status = '%s/%s/%s' % (prefix, set_, name), 'derived'
+        if args.instance_dir:
+            f, newrel = find_instance_file(os.path.expanduser(args.instance_dir), path)
+            if f is None:
+                path_status += ',missing'
+            elif newrel != path:
+                path, path_status = newrel, path_status + ',found_elsewhere'
+            else:
+                path_status += ',found'
+        else:
+            f = None
+        # difficulty: the same model first, then the other version of the instance as a proxy
+        other = base if presolved else base + PRES_SUFFIX
+        s = summarize(ev.get(name))
+        proxy = False
+        if s is None:
+            s = summarize(ev.get(other))
+            proxy = s is not None
+        size = (ev.get(name).size if name in ev else None) or (ev.get(other).size if other in ev else None)
+        if s is not None and s[0] == 'time':
+            t = s[1]
+            tier = 'T1' if t < 10 else 'T2' if t < 60 else 'T3' if t < 600 else 'T4'
+            signal = 'median no-cut B&B time (s) over %d saved runs [%s]%s' % (
+                s[2], ', '.join(s[3]), ' of the %s model (proxy)' % ('original' if presolved else 'presolved') if proxy else '')
+            sval, key = '%.3f' % t, t
+        elif s is not None:
+            tier = 'T7'
+            signal = 'smallest final gap over %d saved runs, all at the time limit [%s]%s' % (
+                s[2], ', '.join(s[3]), ' of the %s model (proxy)' % ('original' if presolved else 'presolved') if proxy else '')
+            sval, key = ('%.3g' % s[1]) if math.isfinite(s[1]) else 'inf', s[1]
+        else:
+            if size is None and f is not None:
+                sz = mps_size(f)
+                if sz is not None:
+                    size = (sz[0], sz[1], sz[2], 'the MPS file')
+            if size is not None:
+                tier = 'T5'
+                nnz = size[2] if size[2] is not None else size[0] * size[1]
+                signal = 'nonzeros from %s' % size[3]
+                sval, key = str(nnz), nnz
+            else:
+                tier, signal, sval, key = 'T6', 'none', '', 0
+        po = proven_obj(ev.get(name))
+        lines.append({
+            'instance': name,
+            'path': path,
+            'path_status': path_status,
+            'stored_value': value,
+            'set': set_,
+            'reasons': ';'.join(reasons) + (';best_known' if starred else ''),
+            'tier': ('T8' if starred else tier),
+            'signal': signal,
+            'signal_value': sval,
+            'rows': size[0] if size else '',
+            'cols': size[1] if size else '',
+            'saved_grb10_obj': repr(po[0]) if po else '',
+            'saved_grb10_obj_source': po[1] if po else '',
+            '_key': (starred, tier, key, name),
+        })
+    lines.sort(key=lambda d: d['_key'])
+    cols = ['line', 'instance', 'path', 'path_status', 'stored_value', 'set', 'reasons', 'tier',
+            'signal', 'signal_value', 'rows', 'cols', 'saved_grb10_obj', 'saved_grb10_obj_source']
+    with open(out, 'w', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction='ignore', lineterminator='\n')
+        w.writeheader()
+        for i, d in enumerate(lines, 1):
+            d['line'] = i
+            w.writerow(d)
+
+    # summary
+    from collections import Counter
+    print('Wrote %d lines to %s' % (len(lines), out))
+    print('paths: %s' % dict(Counter(d['path_status'] for d in lines)))
+    print('reasons: %s' % dict(Counter(r for d in lines for r in d['reasons'].split(';'))))
+    tiers = Counter(d['tier'] for d in lines)
+    for t, desc in TIERS:
+        print('  %s %-46s %d' % (t, desc, tiers.get(t, 0)))
+    print('  T8 by inner tier: %s' % dict(Counter(d['_key'][1] for d in lines if d['tier'] == 'T8')))
+    timed = [float(d['signal_value']) for d in lines if d['tier'] in ('T1', 'T2', 'T3', 'T4')]
+    print('saved time < 60 s: %d; < 600 s: %d (of %d lines with a saved time)' % (
+        sum(t < 60 for t in timed), sum(t < 600 for t in timed), len(timed)))
+
+
+if __name__ == '__main__':
+    main()
