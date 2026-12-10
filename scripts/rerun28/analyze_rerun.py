@@ -158,8 +158,10 @@ def run_checks(r, setup, ok, lim):
         beats = np.ones(len(fin), dtype=bool)  # no stored optimum to compare with: count every late improvement
       late = (last[:len(fin)] > np.maximum(1., 0.01 * tim[:len(fin)])) & beats
       counts[f'{name}_late_solutions'] = int(late.sum())
-      if late.any():
+      if late.any() and np.isfinite(ip):
         notes += f'{name}: {int(late.sum())} runs found a solution better than IP OBJ after the start (stored optimum not optimal?); '
+      elif late.any():
+        notes += f'{name}: {int(late.sum())} runs improved their solution after the start (no IP OBJ to compare with); '
   return notes, counts
 
 
