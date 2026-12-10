@@ -343,15 +343,23 @@ A second part then runs the same 5 jobs in the [second setup](#second-setup-opti
 the cuts the first part saved; it needs the `.mst` files of prod1, seymour1, mik-250-1-100-1 and lrn under
 the solution directory (`-s`). The two parts get separate verdicts; `-P` skips the second part.
 
+Before both parts, it runs one job the way `baseline_check.sh` does (prod1, no cuts, 2 seeds, under a minute)
+and checks that B&B ran and that `compare_baseline.py` passes on it, so that a baseline check that would
+measure nothing fails here first (issue #145). It has its own verdict; `-B` skips it.
+
 ### Baseline check
 
 ```
 nohup $VPC_DIR/scripts/rerun28/baseline_check.sh [-i instance_dir] [-c 0,2,4,6,8,10] > baseline_check.out 2>&1 &
 ```
-runs the no-cut arm only (`--rounds=0 --bb_mode=1`, no cut generation) of all 28 pairs, 2 seeds, at the
+runs the no-cut arm only (`--rounds=0 --bb_mode=1 -d0`, no cut generation) of all 28 pairs, 2 seeds, at the
 pre-registered time limits, then `compare_baseline.py`, which prints one line per pair (new times, screen
 mean, ratio, flags) and writes `baseline28_compare.csv`. See [Gurobi version](#gurobi-version) for what
 the flags mean and what to do about them. Results go to `$VPC_DIR/results/baseline28` (`-o` to change).
+The jobs pass `-d0` because with `-d` > 0 and no cuts, vpc skips B&B altogether, no-cut arm included
+(issue #145); the job folders keep the pair's `d` in their names. The script ends with
+`Baseline check FAILED` and exits 1 if preparing the job list failed, any job failed, or any pair has
+missing or incomplete no-cut times (flags `missing`, `no times`, `too few times`).
 
 ### Cores
 

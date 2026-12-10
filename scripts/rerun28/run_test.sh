@@ -2,15 +2,17 @@
 # Quick end-to-end check of the rerun setup before launching the full job list.
 # Runs 5 short jobs (about 2-5 minutes in total with 5 CPUs) with the rerun's settings, except
 # 2 seeds instead of 20 and shorter time limits, then checks the output and runs the analysis on it.
+# First it runs one short job the way baseline_check.sh does (no-cut arm only, prod1, 2 seeds; under a minute).
 #
 # Usage:
-#   run_test.sh [-o test_results_dir] [-i instance_dir] [-s solution_dir] [-c cores] [-j jobs] [-P]
+#   run_test.sh [-o test_results_dir] [-i instance_dir] [-s solution_dir] [-c cores] [-j jobs] [-P] [-B]
 #
 #   -o  where the test results go (default: ${VPC_DIR}/results/rerun28-test)
 #   -i, -s  as in prepare_rerun.sh (defaults: ${HOME}/instances, ${HOME}/solutions)
 #   -c, -j  as in run_rerun.sh (default here: -c 0,2,4,6,8, one hardware thread on each of 5 P-cores
 #       of an i9-13900K)
 #   -P  primary setup only: skip the second part (the solgiven setup, below)
+#   -B  skip the baseline-mode job
 #
 # The test jobs (pairs_test.csv):
 #   prod1 d32, seymour1 d4 (faster set), mik-250-1-100-1 d32, lrn d2 (slower set): 2 seeds, 600 s limit
@@ -21,9 +23,11 @@
 # the cuts that the first part saved. It needs the solution files <instance>_presolved_gurobi.mst.gz of prod1,
 # seymour1, mik-250-1-100-1 and lrn; check_solgiven.py checks them against data/ip_obj.csv first.
 # The two parts get separate verdicts, so a failure in the second part does not hide the first part's result.
+# Baseline-mode job (baseline_check.sh's settings): prod1 with no cuts; it checks that B&B ran and wrote no-cut
+# times, and that compare_baseline.py passes on it (issue #145). It gets its own verdict too.
 
 usage() {
-  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 if [ -z "$VPC_DIR" ]; then
@@ -38,7 +42,8 @@ SOL_ARG=""
 CORES="0,2,4,6,8"
 JOBS_ARG=""
 SOLGIVEN=1
-while getopts "o:i:s:c:j:Ph" opt; do
+BASELINE=1
+while getopts "o:i:s:c:j:PBh" opt; do
   case $opt in
     o) OUT=$OPTARG ;;
     i) INST_ARG="-i $OPTARG" ;;
@@ -46,6 +51,7 @@ while getopts "o:i:s:c:j:Ph" opt; do
     c) CORES=$OPTARG ;;
     j) JOBS_ARG="-j $OPTARG" ;;
     P) SOLGIVEN=0 ;;
+    B) BASELINE=0 ;;
     h) usage; exit 0 ;;
     *) usage; exit 1 ;;
   esac
@@ -56,6 +62,56 @@ OUT=$(cd ${OUT} && pwd)
 if [ ! -x "${VPC_DIR}/Release/vpc" ]; then
   echo "*** ERROR: ${VPC_DIR}/Release/vpc not found. Build it first (make release, with USE_GUROBI=1)."
   exit 1
+fi
+
+missing_py=$(python3 -c 'import importlib.util as u; print(" ".join(m for m in ("numpy", "pandas", "scipy") if u.find_spec(m) is None))')
+
+BL_FAIL=0
+if [ $BASELINE -eq 1 ]; then
+  echo "=== Baseline-mode job (as in baseline_check.sh): prod1, no cuts, 2 seeds"
+  BL_PAIRS=${OUT}/pairs_test_baseline.csv
+  head -2 ${HERE}/pairs_test.csv > ${BL_PAIRS} # header and prod1 d32 (600 s)
+  BL_LIST=${OUT}/job_list_rerun28-test-baseline.txt
+  rm -f ${BL_LIST}.joblog
+  BL_DIR=${OUT}/`date +%F`/rerun28-test-baseline
+  rm -rf ${BL_DIR}
+  RERUN_PAIRS=${BL_PAIRS} RERUN_MODE=rerun28-test-baseline RERUN_NUM_RUNS=2 RERUN_BASELINE=1 \
+    ${HERE}/prepare_rerun.sh -o ${OUT} -l ${BL_LIST} ${INST_ARG} ${SOL_ARG}
+  if [ $? -ne 0 ]; then
+    echo "*** ERROR: prepare_rerun.sh reported errors for the baseline-mode job (above)."
+    BL_FAIL=1
+  else
+    if [ "${CORES}" == "none" ]; then BL_CORES=none; else BL_CORES=${CORES%%,*}; fi
+    ${HERE}/run_rerun.sh -c ${BL_CORES} -j 1 ${BL_LIST} || BL_FAIL=1
+    if ! ls -d ${BL_DIR}/*/ > /dev/null 2>&1; then
+      echo "*** ERROR: no job folder under ${BL_DIR}; the baseline-mode job did not start."
+      BL_FAIL=1
+    fi
+    for d in $(ls -d ${BL_DIR}/*/ 2>/dev/null); do
+      log=${d}log.out
+      if ! grep -q "Running B&B with Gurobi" $log 2>/dev/null; then
+        echo "$(basename $d): Gurobi B&B did not run in baseline mode (see ${log})"
+        BL_FAIL=1
+      fi
+      if grep -q "\*\*\* ERROR" $log 2>/dev/null; then
+        echo "$(basename $d): errors in log.out:"$'\n'"$(grep '\*\*\* ERROR' $log | head -3)"
+        BL_FAIL=1
+      fi
+    done
+    if [ -z "$missing_py" ]; then
+      python3 ${HERE}/compare_baseline.py ${BL_DIR} --pairs ${BL_PAIRS} --out ${OUT}/rerun28-test-baseline_compare.csv \
+        || BL_FAIL=1
+    else
+      echo "*** ERROR: compare_baseline.py needs numpy and pandas; missing: ${missing_py} (see below)."
+      BL_FAIL=1
+    fi
+  fi
+  if [ $BL_FAIL -eq 0 ]; then
+    echo "=== Baseline-mode job passed: B&B ran with no cuts and wrote its times."
+  else
+    echo "=== Baseline-mode job FAILED; baseline_check.sh would not measure anything. See the messages above."
+  fi
+  echo
 fi
 
 # Settings that differ from the plan, for this test only
@@ -129,7 +185,6 @@ FAIL=0
 check_output ${RES_DIR} primary
 FAIL=${CHECK_FAIL}
 
-missing_py=$(python3 -c 'import importlib.util as u; print(" ".join(m for m in ("numpy", "pandas", "scipy") if u.find_spec(m) is None))')
 if [ -n "$missing_py" ]; then
   echo "*** ERROR: analyze_rerun.py needs the Python packages numpy, pandas and scipy; missing: ${missing_py}."
   echo "    Install them, e.g., python3 -m pip install --user -r ${HERE}/requirements.txt (or in a venv, or the distro's python3-numpy,"
@@ -191,9 +246,9 @@ if [ $SOLGIVEN -eq 1 ]; then
   fi
 fi
 
-if [ $FAIL -eq 0 ] && [ $SG_FAIL -eq 0 ]; then
+if [ $FAIL -eq 0 ] && [ $SG_FAIL -eq 0 ] && [ $BL_FAIL -eq 0 ]; then
   echo "=== Test passed."
   exit 0
 fi
-echo "=== Test FAILED (primary part: $([ $FAIL -eq 0 ] && echo passed || echo failed)$([ $SOLGIVEN -eq 1 ] && echo ", solgiven part: $([ $SG_FAIL -eq 0 ] && echo passed || echo failed)"))."
+echo "=== Test FAILED ($([ $BASELINE -eq 1 ] && echo "baseline-mode job: $([ $BL_FAIL -eq 0 ] && echo passed || echo failed), ")primary part: $([ $FAIL -eq 0 ] && echo passed || echo failed)$([ $SOLGIVEN -eq 1 ] && echo ", solgiven part: $([ $SG_FAIL -eq 0 ] && echo passed || echo failed)"))."
 exit 1

@@ -35,7 +35,7 @@
 #
 # For run_test.sh and baseline_check.sh only, these environment variables change the plan's settings:
 #   RERUN_PAIRS (pairs file), RERUN_MODE (results subdirectory), RERUN_NUM_RUNS, RERUN_CUT_TIMELIMIT,
-#   RERUN_BASELINE=1 (no-cut arm only, no cut generation: --rounds=0 --bb_mode=1).
+#   RERUN_BASELINE=1 (no-cut arm only, no cut generation: --rounds=0 --bb_mode=1 -d0).
 # Do not set them for the real run.
 
 usage() {
@@ -116,7 +116,9 @@ CUT_TIMELIMIT=${RERUN_CUT_TIMELIMIT:-3600}
 PARAMS=" --optfile=${OPTFILE}"
 PARAMS="$PARAMS -t ${CUT_TIMELIMIT}"
 if [ "${RERUN_BASELINE:-0}" == "1" ]; then
-  ROUNDS=0; BB_MODE=1 # no-cut arm only, skipping cut generation
+  # No-cut arm only, skipping cut generation. The jobs also pass -d0 (below): with -d > 0 and no cuts,
+  # runBBTests skips B&B entirely, no-cut arm included (BBHelper.cpp, num_bb_runs; issue #145)
+  ROUNDS=0; BB_MODE=1
 else
   ROUNDS=1; BB_MODE=11
 fi
@@ -206,7 +208,12 @@ while IFS=, read -r SET GROUP INST RELPATH D BBTIME REST; do
     # Keep the cuts, for the solgiven setup (and to have them); written before B&B, does not change the run
     CUTPARAM="--save_cuts=${OUT_DIR}/vpc-rerun28.cuts.gz"
   fi
-  CMD="mkdir -p ${OUT_DIR}; ${PRECHECK}if [ -f ${CSV} ]; then mv ${CSV} ${CSV}.prev.\$(date +%s); fi; ${TIMECMD} $EXECUTABLE -f ${FILE} --logfile=${CSV} $SOLPARAM $CUTPARAM $PARAMS --bb_timelimit=${BBTIME} -d${D} >> ${OUT_DIR}/log.out 2>&1"
+  if [ "${RERUN_BASELINE:-0}" == "1" ]; then
+    JOB_D=0 # see ROUNDS above; the folder keeps the pair's d, and compare_baseline.py matches by instance name
+  else
+    JOB_D=${D}
+  fi
+  CMD="mkdir -p ${OUT_DIR}; ${PRECHECK}if [ -f ${CSV} ]; then mv ${CSV} ${CSV}.prev.\$(date +%s); fi; ${TIMECMD} $EXECUTABLE -f ${FILE} --logfile=${CSV} $SOLPARAM $CUTPARAM $PARAMS --bb_timelimit=${BBTIME} -d${JOB_D} >> ${OUT_DIR}/log.out 2>&1"
   echo -e "${EST_HOURS}\t${CMD}" >> ${TMP_LIST}
 done < ${PAIRS_FILE}
 
