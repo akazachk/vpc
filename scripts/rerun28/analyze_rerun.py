@@ -29,15 +29,16 @@ confirms nothing. Its jobs load the primary jobs' cuts, so their VPC_GEN_TIME is
 must match) from the primary run. compare_setups.py puts the two results tables side by side.
 
 Checks on each run (notes only; they do not change the test): runs that finished below the time limit with an
-objective value that differs from IP OBJ by more than Gurobi's gap tolerance (1e-4, relative); for solgiven,
-runs that ended with no solution under the cutoff (CUTOFF_NO_SOL = 1: since #136 a stored optimum better than
-the true optimum by more than 1e-9 * max(1, |IP OBJ|), or a start the cutoff rejects, leaves the run with no
-solution; issue #151), runs that stopped with a solution and a gap above 1e-4 (unexpected with the cutoff),
-and runs whose last improving solution came after 1 s and 1% of the run and whose final objective value beats
-IP OBJ by more than 1e-9 * max(1, |IP OBJ|) (the tolerance the code uses for Cutoff and BestBdStop): the
-stored optimum, and so the start, was not optimal. A late improvement smaller than that is floating-point
-noise (issue #147), and is not counted; so a run that did not use its start but still ended at the stored
-optimum is not flagged either. The check assumes minimization, as in all 28 pairs.
+objective value that differs from IP OBJ by more than Gurobi's gap tolerance (1e-4, relative; for solgiven,
+not counting runs with no solution); for solgiven, runs, finished or at the time limit, that ended with no
+solution under the cutoff (CUTOFF_NO_SOL = 1, or an objective of 1e100 in results without that column: since
+#136 a stored optimum better than the true optimum by more than 1e-9 * max(1, |IP OBJ|), or a start the cutoff
+rejects, leaves the run with no solution; issue #151), runs that stopped with a solution and a gap above 1e-4
+(unexpected with the cutoff), and runs whose last improving solution came after 1 s and 1% of the run and
+whose final objective value beats IP OBJ by more than 1e-9 * max(1, |IP OBJ|) (the tolerance the code uses for
+Cutoff and BestBdStop): the stored optimum, and so the start, was not optimal. A late improvement smaller than
+that is floating-point noise (issue #147), and is not counted; so a run that did not use its start but still
+ended at the stored optimum is not flagged either. The check assumes minimization, as in all 28 pairs.
 """
 import argparse
 import glob
@@ -353,7 +354,8 @@ def main():
   show = ['set', 'group', 'instance', 'd', 'status', 'n', 'speedup', 'speedup_incl_gen', 'vpc_wins',
       'ref_timeouts', 'vpc_timeouts', 'p', 'p_holm', 'confirmed', 'p_holm_incl_gen', 'confirmed_incl_gen',
       'num_vpc', 'screen_num_vpc', 'gen_time', 'screen_gen_time', 'screen_speedup',
-      'no-cut_early_stops', 'VPC_early_stops', 'no-cut_late_solutions', 'VPC_late_solutions', 'notes']
+      'no-cut_no_solution', 'VPC_no_solution', 'no-cut_early_stops', 'VPC_early_stops',
+      'no-cut_late_solutions', 'VPC_late_solutions', 'notes']
   show = [c for c in show if c in R]
   with pd.option_context('display.width', 250, 'display.max_columns', None):
     print(R[show].to_string(index=False, float_format=lambda x: '%.4g' % x))
