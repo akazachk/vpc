@@ -29,13 +29,16 @@ confirms nothing. Its jobs load the primary jobs' cuts, so their VPC_GEN_TIME is
 must match) from the primary run. compare_setups.py puts the two results tables side by side.
 
 Checks on each run (notes only; they do not change the test): runs that finished below the time limit with an
-objective value that differs from IP OBJ by more than Gurobi's gap tolerance (1e-4, relative); for solgiven,
-runs that stopped with a gap above 1e-4 (BestBdStop fired before Gurobi's own gap test: the stored optimum is
-too good), and runs whose last improving solution came after 1 s and 1% of the run and whose final objective value
-beats IP OBJ by more than 1e-9 * max(1, |IP OBJ|) (the tolerance the code uses for Cutoff and BestBdStop): the
-stored optimum, and so the start, was not optimal. A late improvement smaller than that is floating-point noise
-(issue #147), and is not counted; so a run that did not use its start but still ended at the stored optimum is
-not flagged either. The check assumes minimization, as in all 28 pairs.
+objective value that differs from IP OBJ by more than Gurobi's gap tolerance (1e-4, relative; for solgiven,
+not counting runs with no solution); for solgiven, runs, finished or at the time limit, that ended with no
+solution under the cutoff (CUTOFF_NO_SOL = 1, or an objective of 1e100 in results without that column: since
+#136 a stored optimum better than the true optimum by more than 1e-9 * max(1, |IP OBJ|), or a start the cutoff
+rejects, leaves the run with no solution; issue #151), runs that stopped with a solution and a gap above 1e-4
+(unexpected with the cutoff), and runs whose last improving solution came after 1 s and 1% of the run and
+whose final objective value beats IP OBJ by more than 1e-9 * max(1, |IP OBJ|) (the tolerance the code uses for
+Cutoff and BestBdStop): the stored optimum, and so the start, was not optimal. A late improvement smaller than
+that is floating-point noise (issue #147), and is not counted; so a run that did not use its start but still
+ended at the stored optimum is not flagged either. The check assumes minimization, as in all 28 pairs.
 """
 import argparse
 import glob
@@ -56,6 +59,7 @@ GUROBI_MAJOR = '14'  # the rerun uses Gurobi 14 (the screen used 10.0.3); see RE
 TIMEOUT_TOL = 1e-3  # relative: a time >= (1 - tol) * limit counts as reaching the limit
 GAP_TOL = 1e-4  # Gurobi's default MIPGap (relative), which the code does not change
 BEST_BOUND_TOL = 1e-9  # relative, floor 1: bestBoundTolerance in include/test/BBHelper.hpp (Cutoff and BestBdStop)
+NO_SOL_OBJ = 1e99  # the code writes GRB_INFINITY (1e100) as the objective of a run with no solution
 LABEL = {'primary': 'PRIMARY (pre-registered)',
     'solgiven': 'SECONDARY: optimal solution given (not pre-registered; confirms nothing)'}
 
@@ -136,19 +140,33 @@ def run_checks(r, setup, ok, lim):
     if obj is None or len(obj) < len(fin):
       continue
     obj = obj[:len(fin)]
+    # solgiven: runs that ended with no solution under the cutoff (CUTOFF_NO_SOL = 1; issue #151); the code
+    # writes their objective as 1e100 and their bound as the cutoff. Results without that column: objective 1e100.
+    nosol = np.zeros(len(fin), dtype=bool)
+    if setup == 'solgiven':
+      cns = parse_times(r.get(f'ALL {arm} CUTOFF_NO_SOL'))
+      if cns is not None and len(cns) >= len(fin):
+        nosol = cns[:len(fin)] > 0
+      else:
+        nosol = obj >= NO_SOL_OBJ
     if np.isfinite(ip):
-      off = fin & np.isfinite(obj) & (np.abs(obj - ip) > GAP_TOL * max(abs(ip), 1e-10))
+      off = fin & ~nosol & np.isfinite(obj) & (np.abs(obj - ip) > GAP_TOL * max(abs(ip), 1e-10))
       if off.any():
         notes += f'{name}: {int(off.sum())} finished runs end at an objective value other than IP OBJ; '
     if setup != 'solgiven':
       continue
+    counts[f'{name}_no_solution'] = int(nosol.sum())
+    if nosol.any():
+      notes += (f'{name}: {int(nosol.sum())} runs ended with no solution under the cutoff (stored optimum better '
+          'than the true optimum, or start rejected and no solution found); their times are not proofs of optimality; ')
     if bnd is not None and len(bnd) >= len(fin):
       bnd = bnd[:len(fin)]
       gap = np.abs(obj - bnd) / np.maximum(np.abs(obj), 1e-10)  # Gurobi's relative gap
-      early = fin & np.isfinite(obj) & np.isfinite(bnd) & (gap > GAP_TOL)
+      early = fin & ~nosol & np.isfinite(obj) & np.isfinite(bnd) & (gap > GAP_TOL)
       counts[f'{name}_early_stops'] = int(early.sum())
       if early.any():
-        notes += f'{name}: {int(early.sum())} runs stopped with gap above 1e-4 (stored optimum too good?); '
+        notes += (f'{name}: {int(early.sum())} runs stopped with a solution and gap above 1e-4 (unexpected: the cutoff '
+            'and bound stop at the stored optimum +/- 1e-9 relative leave a gap of about 2e-9; see log.out); ')
     if last is not None and tim is not None and len(last) >= len(fin) and len(tim) >= len(fin):
       # A late improvement counts only if the run ends below the stored optimum by more than the code's tolerance
       # (minimization, as in all 28 pairs); smaller ones are floating-point noise (issue #147)
@@ -336,7 +354,8 @@ def main():
   show = ['set', 'group', 'instance', 'd', 'status', 'n', 'speedup', 'speedup_incl_gen', 'vpc_wins',
       'ref_timeouts', 'vpc_timeouts', 'p', 'p_holm', 'confirmed', 'p_holm_incl_gen', 'confirmed_incl_gen',
       'num_vpc', 'screen_num_vpc', 'gen_time', 'screen_gen_time', 'screen_speedup',
-      'no-cut_early_stops', 'VPC_early_stops', 'no-cut_late_solutions', 'VPC_late_solutions', 'notes']
+      'no-cut_no_solution', 'VPC_no_solution', 'no-cut_early_stops', 'VPC_early_stops',
+      'no-cut_late_solutions', 'VPC_late_solutions', 'notes']
   show = [c for c in show if c in R]
   with pd.option_context('display.width', 250, 'display.max_columns', None):
     print(R[show].to_string(index=False, float_format=lambda x: '%.4g' % x))
