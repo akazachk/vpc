@@ -47,8 +47,10 @@ their own. The rerun is the test.
 
 ## Runs
 
-- Settings: the `bb0bb` mode of `scripts/prepare_batch.sh` (`--bb_mode=11`, `--bb_strategy=536`,
-  `--rounds=1`, `-t 3600`, same cut-generation options), at the pair's disjunction size only.
+- Settings: the `bb0bb` mode of `scripts/prepare_batch.sh` (`--bb_mode=11`, `--rounds=1`, `-t 3600`, same
+  cut-generation options), at the pair's disjunction size only, with `--bb_strategy=8728`: the screen's 536
+  (Gurobi, user cuts, presolve off) plus `use_best_bound` (8192). See [Best known objective value](#best-known-objective-value).
+  `RERUN_BB_STRATEGY=536` before `prepare_rerun.sh` gives the screen's setting.
 - Seeds: `--random_seed=7919 --bb_runs=20`. The code uses seed `7919 * (run + 1)`, so the seeds are
   7919, 15838, ..., 158380; none repeats the screen's 628, ..., 4396.
 - Pairing: each command runs both arms (no cuts, then with VPCs) on every seed. The cuts are generated
@@ -62,6 +64,26 @@ their own. The rerun is the test.
   [Gurobi version](#gurobi-version)). Each job runs on one P-core of its own (see [Cores](#cores)).
   `analyze_rerun.py` reports the Gurobi and vpc versions it finds and flags any setting that differs from
   this plan, including a Gurobi version other than 14.
+
+## Best known objective value
+
+With `use_best_bound` (in 8728), each B&B run is given the instance's value z from `data/ip_obj.csv`
+(`--optfile`; the rerun reads the `_presolved` rows) with t = 1e-9 * max(1, |z|) (#136):
+- a cutoff at z + t (Gurobi `Cutoff`), so subtrees that cannot beat z + t are pruned;
+- a bound stop at z - t (Gurobi `BestBdStop`), so a run stops once its dual bound reaches z - t;
+- the solution file, if there is one, as a MIP start.
+
+Both arms get the same z, cutoff and start, so the comparison is still paired, but the times now measure
+proving optimality from a known value rather than finding and proving it; they are not comparable with the
+screen's times (536), including in the baseline check.
+
+If z is below the true optimum by more than t, the cutoff removes every optimal solution: the run then ends
+with no solution (or a dual bound above the true value). vpc does not rerun it. It prints
+`No feasible solution found with the cutoff ... from use_best_bound` and writes 1 in the results columns
+`... CUTOFF_NO_SOL` (`ALL ... CUTOFF_NO_SOL` has one value per seed; in `BEST` the largest, in `AVG` the
+number of seeds); `analyze_rerun.py` reports both in `notes`. Fix the value in `data/ip_obj.csv` and rerun
+those pairs. Like `NUM_CUTS_NOT_ADDED`, the `CUTOFF_NO_SOL` columns are inserted in the middle of the
+results row, so do not combine results CSVs from builds before and after this change in one file.
 
 ## Gurobi version
 
@@ -243,7 +265,7 @@ in the main [README](../../README.md#installation). Gurobi 14 needs GCC 8.5 or l
 `presolved_gurobi/miplib2017/prod1_presolved`), and `<instance_dir>` is `~/instances` unless you give `-i`.
 It lists any instance it cannot find and exits with status 2, so run it once and fix the paths before
 launching. Solution files (`<solution_dir>/<subdir>/<instance>_gurobi.mst.gz`, `-s`, default `~/solutions`)
-are optional; with strategy 536 Gurobi does not use them.
+are optional; with strategy 8728 Gurobi reads one as a MIP start in both arms.
 
 ### Test first
 

@@ -85,7 +85,10 @@ PARAMS="$PARAMS --rounds=${ROUNDS}"
 PARAMS="$PARAMS --bb_runs=${NUM_RUNS}"
 PARAMS="$PARAMS --random_seed=${SEED}"
 PARAMS="$PARAMS --bb_mode=${BB_MODE}"
-PARAMS="$PARAMS --bb_strategy=536"
+# 8728 = gurobi (8) + user_cuts (16) + presolve_off (512) + use_best_bound (8192): the screen's 536 plus
+# the cutoff at ip_obj + t, the bound stop at ip_obj - t (t = 1e-9 * max(1, |ip_obj|)) and the MIP start (--solfile)
+BB_STRATEGY=${RERUN_BB_STRATEGY:-8728}
+PARAMS="$PARAMS --bb_strategy=${BB_STRATEGY}"
 PARAMS="$PARAMS --use_all_ones=1"
 PARAMS="$PARAMS --use_iter_bilinear=1"
 PARAMS="$PARAMS --use_disj_lb=1"
@@ -110,7 +113,7 @@ while IFS=, read -r SET GROUP INST RELPATH D BBTIME REST; do
   CASE_NUM=`printf %02d $TASK_ID`
   OUT_DIR=${RESULTS_DIR}/$STUB/${MODE}/${CASE_NUM}_${INST}_d${D}
 
-  # Solution file, as in prepare_batch.sh (only read by Gurobi when use_best_bound is on, which 536 is not)
+  # Solution file, as in prepare_batch.sh (Gurobi reads it as a MIP start when use_best_bound is on, as in 8728)
   arrIN=(${RELPATH//\// })
   arrIN[0]=""
   SOLFILE="$SOL_DIR"

@@ -25,9 +25,96 @@ using namespace VPCParametersNamespace;
 
 // General strategy
 #include <CbcStrategy.hpp>
+
+// MIP start (use_best_bound)
+#include <CoinFileIO.hpp>
+#include <OsiClpSolverInterface.hpp>
+#include <sstream>
+#include <unordered_map>
 #endif // USE_CBC
 
 #ifdef USE_CBC
+/**
+ * @brief Reads a MIP start for \p cbc_model from a solution file with lines "name value"
+ * (a Gurobi .mst or .sol file, possibly gzipped; lines starting with # are comments),
+ * matching variables by name; returns false if the file or the model's column names cannot be read
+ *
+ * Variables of the model that the file does not list are set to 0 (and counted in \p num_missing);
+ * names in the file that the model does not have are skipped (and counted in \p num_unknown)
+ */
+bool readMIPStartCbc(const std::string& filename, CbcModel* const cbc_model,
+    std::vector<double>& start, int& num_missing, int& num_unknown) {
+  num_missing = 0;
+  num_unknown = 0;
+  const OsiClpSolverInterface* const clp_solver = dynamic_cast<const OsiClpSolverInterface*>(cbc_model->solver());
+  if (!clp_solver || clp_solver->getModelPtr()->lengthNames() == 0) {
+    return false; // no column names to match
+  }
+  const ClpModel* const clp_model = clp_solver->getModelPtr();
+  const int num_cols = cbc_model->solver()->getNumCols();
+  std::unordered_map<std::string, int> col_index;
+  col_index.reserve(num_cols);
+  for (int col = 0; col < num_cols; col++) {
+    col_index.emplace(clp_model->getColumnName(col), col);
+  }
+  if (static_cast<int>(col_index.size()) != num_cols) {
+    return false; // repeated names: cannot match by name
+  }
+
+  CoinFileInput* input = NULL;
+  try {
+    input = CoinFileInput::create(filename); // handles .gz
+  } catch (...) {
+    if (input) { delete input; }
+    return false;
+  }
+  if (!input) {
+    return false;
+  }
+
+  start.assign(num_cols, 0.);
+  std::vector<bool> listed(num_cols, false);
+  char buffer[4096];
+  std::string line;
+  while (input->gets(buffer, sizeof(buffer))) {
+    line += buffer;
+    if (line.empty() || line.back() != '\n') {
+      continue; // the line continues in the next buffer
+    }
+    std::istringstream iss(line);
+    line.clear();
+    std::string name;
+    double value;
+    if (!(iss >> name) || name[0] == '#') {
+      continue; // empty line or comment
+    }
+    if (!(iss >> value)) {
+      continue; // no value on this line
+    }
+    const auto it = col_index.find(name);
+    if (it == col_index.end()) {
+      num_unknown++;
+      continue;
+    }
+    start[it->second] = value;
+    listed[it->second] = true;
+  }
+  delete input;
+  for (int col = 0; col < num_cols; col++) {
+    if (!listed[col]) {
+      num_missing++;
+    }
+  }
+  return num_missing < num_cols;
+} /* readMIPStartCbc */
+
+/// @brief true if \p strategy asks for use_best_bound and \p best_bound is finite, so the B&B run gets a cutoff
+bool useBestBoundCutoffCbc(const int strategy, const double best_bound) {
+  return strategy > 0
+      && use_bb_option(strategy, BB_Strategy_Options::use_best_bound)
+      && !isInfinity(std::abs(best_bound));
+} /* useBestBoundCutoffCbc */
+
 void setStrategyForBBTestCbc(
     const VPCParametersNamespace::VPCParameters& params,
     const int given_strategy,
@@ -68,6 +155,77 @@ void setStrategyForBBTestCbc(
     if (use_bb_option(strategy, BB_Strategy_Options::presolve_off)) {
       cbc_model->setTypePresolve(0);
     }
+
+    // Feed the solver the best bound provided
+    if (use_bb_option(strategy, BB_Strategy_Options::use_best_bound)) {
+      if (useBestBoundCutoffCbc(strategy, best_bound)) {
+        // With z = best_bound and t = 1e-9 * max(1, |z|), for a minimization problem:
+        // cutoff at z + t (Cbc keeps the cutoff as minimization, so for a maximization problem it is -(z - t)).
+        // Cbc has no parameter to stop when the dual bound reaches z - t;
+        // instead the absolute gap at which it stops is raised to t, if it is smaller than t
+        // (default CbcAllowableGap: 1e-6, so this only changes it when |z| > 1000)
+        const double sense = cbc_model->solver()->getObjSense(); // 1: min, -1: max
+        const double tol = bestBoundTolerance(best_bound);
+        cbc_model->setCutoff(sense * best_bound + tol);
+        cbc_model->setAllowableGap(CoinMax(cbc_model->getAllowableGap(), tol));
+      }
+
+      // Check if user provides a MIP start (the Gurobi files that setStrategyForBBTestGurobi reads)
+      const std::string solfile = params.get(stringParam::SOLFILE);
+      const std::vector<std::string> exts = { "_gurobi.sol.gz", "_gurobi.sol", "_gurobi.mst.gz", "_gurobi.mst" };
+      bool user_provides_start = false;
+      for (const std::string& ext : exts) {
+        user_provides_start |= (solfile.size() > ext.size()) && (solfile.compare(solfile.size() - ext.size(), ext.size(), ext) == 0);
+      }
+      if (user_provides_start) {
+        std::vector<double> start;
+        int num_missing = 0, num_unknown = 0;
+        if (!readMIPStartCbc(solfile, cbc_model, start, num_missing, num_unknown)) {
+          warning_msg(warnstring,
+              "Cbc: Could not read a MIP start from %s (file not readable, or the model has no column names to match); running without it.\n",
+              solfile.c_str());
+        } else {
+          if (num_missing > 0 || num_unknown > 0) {
+            warning_msg(warnstring,
+                "Cbc: MIP start %s: %d variables not listed (set to 0), %d names not in the model.\n",
+                solfile.c_str(), num_missing, num_unknown);
+          }
+          // setBestSolution with check = true fixes the integer variables, solves the LP,
+          // and keeps the start only if that LP is feasible (with the objective value it computes).
+          // First check it on a copy of the model without the cutoff, so a start that is feasible
+          // but beyond the cutoff (best known objective value too strong) is reported as such
+          CbcModel check_model(*(cbc_model->solver()));
+          check_model.setCutoff(COIN_DBL_MAX); // no cutoff (Cbc keeps the cutoff as minimization)
+          check_model.messageHandler()->setLogLevel(0);
+          check_model.setBestSolution(start.data(), static_cast<int>(start.size()), COIN_DBL_MAX, true);
+          if (!check_model.bestSolution()) {
+            warning_msg(warnstring,
+                "Cbc: MIP start from %s is not feasible for this model; running without it.\n",
+                solfile.c_str());
+          } else {
+            const double start_obj = check_model.getObjValue();
+            const double sense = cbc_model->solver()->getObjSense();
+            const bool beyond_cutoff = useBestBoundCutoffCbc(strategy, best_bound)
+                && sense * start_obj > sense * best_bound + bestBoundTolerance(best_bound);
+            if (beyond_cutoff) {
+              warning_msg(warnstring,
+                  "Cbc: MIP start from %s has objective value %.17g, beyond the cutoff from use_best_bound (best known objective value %.17g); running without it.\n",
+                  solfile.c_str(), start_obj, best_bound);
+            } else {
+              cbc_model->setBestSolution(start.data(), static_cast<int>(start.size()), COIN_DBL_MAX, true);
+              if (cbc_model->bestSolution()) {
+                printf("Cbc: MIP start from %s accepted, objective value %.17g.\n",
+                    solfile.c_str(), cbc_model->getObjValue());
+              } else {
+                warning_msg(warnstring,
+                    "Cbc: MIP start from %s (objective value %.17g) was not accepted; running without it.\n",
+                    solfile.c_str(), start_obj);
+              }
+            }
+          }
+        }
+      } // user_provides_start
+    } // use_best_bound
   }
 
   // Check if we should use strong branching
@@ -264,11 +422,20 @@ void doBranchAndBoundWithCbc(
       strategy, params.get(intParam::RANDOM_SEED));
   setStrategyForBBTestCbc(params, strategy, &model, best_bound);
 
+  // Cutoff from use_best_bound, in the sense of the model (setStrategyForBBTestCbc sets it as minimization)
+  const bool has_cutoff = useBestBoundCutoffCbc(strategy, best_bound);
+  const double sense = model.solver()->getObjSense();
+  const double cutoff = has_cutoff ? best_bound + sense * bestBoundTolerance(best_bound) : 0.;
+
   model.branchAndBound(params.get(intParam::VERBOSITY) > 0 ? 3 : 0);
 
   // Status of problem - 0 finished, 1 stopped, 2 difficulties
+  // With a cutoff from use_best_bound, "proven infeasible" can mean only that no solution is within the cutoff,
+  // which happens when the best known objective value is too strong; log it and record the run instead of exiting
   const int optimstatus = model.status();
-  if ((optimstatus == 0 || optimstatus == 1 || optimstatus == 2) &&
+  const bool has_sol = model.bestSolution() != NULL;
+  const bool cutoff_infeasible = has_cutoff && !has_sol && model.isProvenInfeasible();
+  if (!cutoff_infeasible && (optimstatus == 0 || optimstatus == 1 || optimstatus == 2) &&
       (model.isProvenInfeasible() || model.isContinuousUnbounded() || model.isProvenDualInfeasible())) {
     error_msg(errorstring, "Cbc: Failed to optimize MIP.\n");
     writeErrorToLog(errorstring, params.logfile);
@@ -279,7 +446,12 @@ void doBranchAndBoundWithCbc(
   info.time = CoinCpuTime()
     - model.getDblParam(CbcModel::CbcStartSeconds);
   info.obj = model.getObjValue();
-  info.bound = model.getBestPossibleObjValue();
+  info.bound = cutoff_infeasible ? cutoff : model.getBestPossibleObjValue();
+  info.cutoff_no_sol = 0;
+  if (has_cutoff && !has_sol) {
+    info.cutoff_no_sol = 1;
+    warnCutoffNoSolution("Cbc", optimstatus, cutoff);
+  }
   info.iters = model.getIterationCount();
   info.nodes = model.getNodeCount();
   //info.last_cut_pass = model.rootObjectiveAfterCuts();

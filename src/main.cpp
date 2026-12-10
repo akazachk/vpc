@@ -2176,7 +2176,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "--cbc=0/1\n";
                 helpstring += "--cplex=0/1\n";
                 helpstring += "--gurobi=0/1\n";
-                helpstring += "--use_best_bound=0/1\n";
+                helpstring += "--use_best_bound=0/1\n\tGive the B&B solver the best known objective value z (--optfile): cutoff at z + t, bound stop at z - t (Gurobi; Cbc and CPLEX: absolute gap t instead), t = 1e-9 * max(1, |z|), and the --solfile solution as a MIP start (Gurobi, Cbc: *_gurobi.mst/.sol; CPLEX: *_cplex.mst/.sol). A run that ends with no solution under the cutoff is flagged in the CUTOFF_NO_SOL columns.\n";
                 helpstring += "--user_cuts=0/1\n";
                 helpstring += "--bb_all_cuts=0/1\n";
                 helpstring += "--bb_gmics=0/1\n";
