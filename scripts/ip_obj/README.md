@@ -171,9 +171,10 @@ python3 scripts/ip_obj/solve_optima.py --list ~/rounded_instances.csv \
 last row of an instance decides whether it is done.)
 
 **After issue #131:** a file written with FeasibilityTol=1e-9 (the first full run) holds proofs
-that may be false. A rerun with the current defaults skips every instance already in that file, and
-`--retry` would append new rows next to the old ones, where `merge_optima.py` weighs both. Write the
-rerun to a new `--out` file and merge only that file.
+that may be false; `merge_optima.py` no longer counts them (rule 9 in step 6). A rerun with the
+current defaults into that file skips every instance already in it, so write the rerun to a new
+`--out` file. Merging both files together is fine: the new proofs decide, and an instance proven
+only in the old file is flagged, solve again.
 
 **An output file from the first version of the script** (without the `max_vio`, `params`, ...
 columns) is upgraded in place on the next run: the old file is copied to `<out>.v1.bak`, the header
@@ -232,9 +233,12 @@ write it) when:
 9. the only proofs come from solves that set FeasibilityTol ≤ 1e-9 (issue #131; a `gurobi_cl` log's
    included). Such a row is not a proof: with another proof, that one decides and this row is set
    aside; without one, the instance is flagged, solve again with FeasibilityTol at its default, and
-   the stored value stays, even when it equals the solved value (the flag says so, and says when
-   the solution found beats the stored value beyond its rounding). The solution of such a solve still counts as a
-   best found value, as for an unproven solve (rule 7, and **Unproven solves** below). Rows already in
+   the stored value stays, even when it equals the solved value. The solution of such a solve still
+   counts as a solution, as for an unproven solve: the flag adds what the checks under **Unproven
+   solves** below find (a better solution, a bound beyond the stored cutoff, a best found value that
+   would otherwise be written), and against another proof a better solution counts for rule 7. A
+   row that rules 1-3 rule out is flagged with that reason, as before. Only FeasibilityTol ≤ 1e-9 counts
+   (the setting that failed); values up to Gurobi's default 1e-6 are untested. Rows already in
    `data/ip_obj.csv` are not changed by this; it only decides what a merge writes.
 
 The objective sense comes from the backend (gurobipy's ModelSense); for `gurobi_cl` rows it is read
