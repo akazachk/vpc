@@ -15,7 +15,7 @@ because of it and none of its values is written; see
 | --- | --- |
 | `rounded_instances.csv` | the list: one line per original-model row of `data/ip_obj.csv` to recompute (356 lines), easiest first |
 | `build_list.py` | rebuilds the list from the repository, and with `--instance-dir` checks which files are on disk |
-| `solve_optima.py` | solves the list with Gurobi to gap 0 with tight tolerances, appending to a CSV; resumable, parallel, pinned |
+| `solve_optima.py` | solves the list with Gurobi to gap 0 with a tight integrality tolerance, appending to a CSV; resumable, parallel, pinned |
 | `merge_optima.py` | writes the proven optima into `data/ip_obj.csv`, cross-checking them against the .solu file (standard library only) |
 | `solu.py` | reads a MIPLIB .solu file and an MPS file's objective sense; the rules that compare .solu values with stored and solved ones (used by all three scripts) |
 | `../../data/miplib2017-v38.solu` | MIPLIB 2017's solution file, v38 (1065 instances) |
@@ -100,13 +100,24 @@ nohup python3 scripts/ip_obj/solve_optima.py --list ~/rounded_instances.csv \
 tail -f ~/ip_obj_solves.out
 ```
 
-- **Tolerances.** Every solve uses MIPGap=0, MIPGapAbs=0 and, by default, IntegralityFocus=1,
-  IntFeasTol=1e-9, FeasibilityTol=1e-9. With Gurobi's default tolerances (1e-5, 1e-6) an "optimal"
-  solution can sit just below the exact optimum (e.g., 46.74999866786624 for 46.75), and the 1e-7
-  cutoff would then cut off the exact optimum. `--param Name=Value` overrides any of these (and sets
+- **Tolerances.** Every solve uses MIPGap=0, MIPGapAbs=0 and, by default, IntegralityFocus=1 and
+  IntFeasTol=1e-9. With Gurobi's default IntFeasTol (1e-5) an "optimal" solution can sit just below
+  the exact optimum (e.g., 46.74999866786624 for 46.75), and the 1e-7 cutoff would then cut off the
+  exact optimum. FeasibilityTol stays at Gurobi's default (1e-6); the merge checks the solution's
+  violations (`max_vio` ≤ 1e-9) either way. `--param Name=Value` overrides any of these (and sets
   any other Gurobi parameter, e.g. `--param NumericFocus=1`); the row's `params` column records what
-  was used. On 22 small models from `data/instances`, the tight tolerances gave the same objective as
-  the defaults up to the last one or two digits, in about the same time (noswot: 136 s vs 70 s).
+  was used. On 22 small models from `data/instances`, IntFeasTol=1e-9 and FeasibilityTol=1e-9 gave
+  the same objective as the defaults up to the last one or two digits, in about the same time
+  (noswot: 136 s vs 70 s).
+- **Do not set FeasibilityTol=1e-9** (issue #131). The first full run used it, and Gurobi 14.0.0
+  (build v14.0.0rc1) then reported wrong optima at gap 0 with no warning. On ger50-17-ptp-pop-3t
+  (600 s, one thread), the defaults, IntegralityFocus=1 alone and IntFeasTol=1e-9 alone all end at
+  the time limit with a gap of about 1.65% (best about 5265.9), while FeasibilityTol=1e-9 alone
+  reports 7303.94 as optimal, and IntFeasTol=1e-9 with FeasibilityTol=1e-9 (with or without
+  IntegralityFocus=1) reports 5531.29 as optimal in about 6 s. MIPLIB's best known solution,
+  5219.444, is exactly integral and feasible for the same file. ger50-17-trans-dfn-3t did the same
+  (4110.03 "optimal", MIPLIB's 3968.4334 exactly feasible). A proof from such a solve is not
+  trusted unless a stored or MIPLIB value, or a check of the solution, backs it.
 - **Memory.** `--mem-limit-gb` sets Gurobi's SoftMemLimit per solve; a solve that reaches it ends
   with status MEM_LIMIT instead of taking the machine down. 12 GB × 8 jobs fits a 128 GB machine with
   room to spare; set it to about (RAM − 16 GB) / jobs for rupert's actual RAM (`free -g`).
@@ -159,8 +170,8 @@ last row of an instance decides whether it is done.)
 
 **An output file from the first version of the script** (without the `max_vio`, `params`, ...
 columns) is upgraded in place on the next run: the old file is copied to `<out>.v1.bak`, the header
-gets the new columns, the old rows are kept, and their instances are solved again with the tight
-tolerances (the merge does not use the old rows; see step 6).
+gets the new columns, the old rows are kept, and their instances are solved again with the default
+parameters above (the merge does not use the old rows; see step 6).
 
 ### 6. Merge into `data/ip_obj.csv` (dry run first)
 
