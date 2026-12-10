@@ -24,18 +24,22 @@ file, with its constant) and compares it with the stored value.
         start is not optimal, or the stored value is too good and runs would stop early. Find out which.
         no_ip_obj, starred (best found, not proven; #112), unreadable start, start naming variables the
         model does not have, or a stored value that looks rounded when the start's value cannot be
-        computed (unverified).                         (stops prepare_rerun.sh unless -F is given)
+        computed and the rounding could be larger than the gap stop allows (unverified: half a unit in
+        its last shown decimal, plus 1e-7, above 1e-4 * |stored|). (stops prepare_rerun.sh unless -F is given)
   WARN  start_better: the start's value is better than the stored value by more than 1e-6 (relative): the
         stored value is not the optimum, but BestBdStop then never fires, so the runs are not affected.
         rounded: the value looks rounded (the rules of scripts/ip_obj/build_list.py, or the #112 list) but
         agrees with the start. unverified: the start leaves out variables with objective coefficients (a
         .mst file may hold only the integer variables), so its value cannot be computed; the stored value
-        does not look rounded.                         (printed; does not stop prepare_rerun.sh)
+        does not look rounded, or its rounding is too small to matter: a stored value below the optimum
+        (in the model's sense, better) by at most 1e-4 * |stored| - 1e-7 lets BestBdStop fire only
+        where the gap stop fires anyway.               (printed; does not stop prepare_rerun.sh)
 Exit status: 0 nothing flagged (warnings allowed), 3 flags but no errors, 1 errors.
 """
 import argparse
 import bz2
 import csv
+import decimal
 import gzip
 import math
 import os
@@ -50,6 +54,16 @@ except Exception:  # pragma: no cover
 
 GAP_TOL = 1e-4      # Gurobi's default MIPGap (relative)
 AGREE_TOL = 1e-6    # relative; differences below this are rounding of the start's values
+BBS_OFFSET = 1e-7   # GurobiHelper.cpp sets BestBdStop to the stored value minus this
+
+
+def rounding_error(text):
+  """Largest error from rounding the shown value to its last shown decimal: half a unit there."""
+  try:
+    exp = decimal.Decimal(text.strip().rstrip('*')).as_tuple().exponent
+  except (decimal.InvalidOperation, AttributeError):
+    return float('inf')
+  return 0.5 * 10.0 ** exp if isinstance(exp, int) else float('inf')
 
 
 def open_text(path):
@@ -205,8 +219,20 @@ def check_pair(pr, ip_rows, rounded, inst_dir, sol_dir):
     msg = ('start gives %d of %d variables, and %d left-out variables have objective coefficients: '
         'its value cannot be computed' % (len(cols) - len(missing), len(cols), len(missing_obj)))
     if rec.get('rounded'):
-      rec['flags'].append('unverified: stored value looks rounded (%s) and %s; check it another way'
-          % (rec['rounded'], msg))
+      # A rounded stored value can sit below the optimum (in the model's sense, better) by at most err.
+      # BestBdStop then fires at a gap of at most (err + 1e-7) / |stored|; if that is within MIPGap, the gap
+      # stop fires at the same point or earlier, so the rounding cannot change when a run stops.
+      err = rounding_error(text)
+      scale = max(abs(stored), 1e-10)
+      rec['rounding_rel'] = (err + BBS_OFFSET) / scale
+      if err + BBS_OFFSET > GAP_TOL * scale:
+        rec['flags'].append('unverified: stored value looks rounded (%s), by up to %.3g (relative), more than the '
+            '1e-4 gap; and %s; give the exact optimum, or check it another way'
+            % (rec['rounded'], rec['rounding_rel'], msg))
+      else:
+        rec['warnings'].append('unverified: %s; stored value looks rounded (%s), but by at most %.3g (relative), '
+            'within the 1e-4 gap, so the gap stop comes first (no effect on the runs)'
+            % (msg, rec['rounded'], rec['rounding_rel']))
     else:
       rec['warnings'].append('unverified: ' + msg)
   elif stored is not None:
@@ -257,7 +283,7 @@ def main():
   print('%d pairs: %d ok, %d with warnings only (no effect on the runs), %d flagged, %d with errors.'
       % (len(recs), n['ok'], n['warn'], n['flag'], n['error']))
   if args.out:
-    keys = ['instance', 'd', 'status', 'ip_obj_row', 'stored', 'start_obj', 'rel_diff', 'rounded', 'mst']
+    keys = ['instance', 'd', 'status', 'ip_obj_row', 'stored', 'start_obj', 'rel_diff', 'rounded', 'rounding_rel', 'mst']
     with open(args.out, 'w', newline='') as f:
       w = csv.writer(f)
       w.writerow(keys + ['errors', 'flags', 'warnings', 'notes'])
