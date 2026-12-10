@@ -81,8 +81,13 @@ if [ $BASELINE -eq 1 ]; then
     echo "*** ERROR: prepare_rerun.sh reported errors for the baseline-mode job (above)."
     BL_FAIL=1
   else
-    ${HERE}/run_rerun.sh -c ${CORES%%,*} ${BL_LIST} || BL_FAIL=1
-    for d in ${BL_DIR}/*/; do
+    if [ "${CORES}" == "none" ]; then BL_CORES=none; else BL_CORES=${CORES%%,*}; fi
+    ${HERE}/run_rerun.sh -c ${BL_CORES} -j 1 ${BL_LIST} || BL_FAIL=1
+    if ! ls -d ${BL_DIR}/*/ > /dev/null 2>&1; then
+      echo "*** ERROR: no job folder under ${BL_DIR}; the baseline-mode job did not start."
+      BL_FAIL=1
+    fi
+    for d in $(ls -d ${BL_DIR}/*/ 2>/dev/null); do
       log=${d}log.out
       if ! grep -q "Running B&B with Gurobi" $log 2>/dev/null; then
         echo "$(basename $d): Gurobi B&B did not run in baseline mode (see ${log})"

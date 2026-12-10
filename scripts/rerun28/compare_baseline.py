@@ -11,8 +11,9 @@ times"): then the check measured nothing for that pair, and the comparison means
 
 Flags:
   missing        no results row for the pair's instance
-  no times       a results row with no no-cut B&B times (B&B did not run)
-  too few times  fewer no-cut times than the row's bb_runs (some runs did not finish)
+  no times       a results row with no no-cut B&B times (B&B did not run, or the job stopped before the end
+                 and left only the parameters it writes at the start)
+  too few times  fewer no-cut times than the row's bb_runs (a safeguard; a finished row has all of them)
   timeout        a baseline run reached the pair's time limit (the rerun's no-cut arm would be censored)
   <10s           a baseline run took under 10 s (below the screen's 10 s selection threshold)
   x3             the geometric mean moved by more than a factor of 3 from the screen's mean
@@ -34,7 +35,7 @@ def main():
     sys.exit(f'No vpc-rerun28.csv files under {args.results_dir}')
   res = pd.concat([pd.read_csv(f, header=1, low_memory=False).assign(_file=f) for f in files], ignore_index=True)
   res['inst'] = res['INSTANCE'].astype(str).str.replace('_presolved', '', regex=False)
-  versions = sorted(set(res.get('gurobi_version', pd.Series(dtype=str)).astype(str)))
+  versions = sorted(set(res.get('gurobi_version', pd.Series(dtype=str)).dropna().astype(str)))
   print(f'Gurobi version(s) in the baseline results: {", ".join(versions)}')
   rows = []
   for pr in pairs.itertuples():

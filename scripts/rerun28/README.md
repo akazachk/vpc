@@ -358,8 +358,8 @@ mean, ratio, flags) and writes `baseline28_compare.csv`. See [Gurobi version](#g
 the flags mean and what to do about them. Results go to `$VPC_DIR/results/baseline28` (`-o` to change).
 The jobs pass `-d0` because with `-d` > 0 and no cuts, vpc skips B&B altogether, no-cut arm included
 (issue #145); the job folders keep the pair's `d` in their names. The script ends with
-`Baseline check FAILED` and exits 1 if any job failed or any pair has missing or incomplete no-cut times
-(flags `missing`, `no times`, `too few times`).
+`Baseline check FAILED` and exits 1 if preparing the job list failed, any job failed, or any pair has
+missing or incomplete no-cut times (flags `missing`, `no times`, `too few times`).
 
 ### Cores
 

@@ -38,7 +38,12 @@ export RERUN_MODE=baseline28
 export RERUN_NUM_RUNS=2
 export RERUN_BASELINE=1
 JOB_LIST=${OUT}/job_list_baseline28.txt
-${HERE}/prepare_rerun.sh -o ${OUT} -l ${JOB_LIST} ${INST_ARG} ${SOL_ARG} || exit 1
+${HERE}/prepare_rerun.sh -o ${OUT} -l ${JOB_LIST} ${INST_ARG} ${SOL_ARG}
+if [ $? -ne 0 ]; then
+  echo "*** ERROR: prepare_rerun.sh reported errors (above), e.g. a missing instance file."
+  echo "=== Baseline check FAILED."
+  exit 1
+fi
 RES_DIR=${OUT}/`date +%F`/baseline28
 ${HERE}/run_rerun.sh -c ${CORES} ${JOBS_ARG} ${JOB_LIST}
 RUN_STATUS=$?
