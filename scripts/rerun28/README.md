@@ -267,9 +267,11 @@ primary setup by the search.
   this setup reads; the check notes when the two differ. If it flags a pair, fix the row (or the solution
   file), or pass `-F` to write the job list anyway (it overrides every flag, so read them first).
 - Checks after: `analyze_rerun.py --setup solgiven` notes, per pair and arm, runs that stopped with a gap
-  above 1e-4 (the stored optimum is too good), runs that found a better solution after 1 s and 1% of the
-  run (the start was not used or was not optimal), and finished runs whose objective value differs from
-  `IP OBJ`. It also checks that the cut count matches the primary run.
+  above 1e-4 (the stored optimum is too good), runs that found a solution better than `IP OBJ` by more than
+  1e-9 * max(1, |`IP OBJ`|) (the code's tolerance for `Cutoff` and `BestBdStop`) after 1 s and 1% of the run
+  (the stored optimum, and so the start, was not optimal), and finished runs whose objective value differs from
+  `IP OBJ`. A smaller late improvement is floating-point noise and is not counted (issue #147); so a run that did
+  not use its start but still ended at the stored optimum is not flagged either. It also checks that the cut count matches the primary run.
 - Compare: `compare_setups.py` puts the two results tables side by side: speedups, Holm p-values, timeouts,
   how much the start alone sped up each arm, and a category per pair: `both`, `primary` (significant
   without the start only), `solgiven` (with the start only) or `neither`.
