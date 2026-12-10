@@ -45,9 +45,11 @@ A row whose model sense is unknown, or whose valid solves disagree on the sense,
 again). A new value is not written when its text equals the stored one; when it tightens the cutoff
 by at most two units in the last place of a double or 1e-12 (relative), e.g. 788.263 ->
 788.2629999999999 for a minimization model; or when it loosens it by at most two units in the last
-place and the cutoff built from the stored value (stored + 1e-7 for min, - 1e-7 for max, computed in
-double) still covers it. Every other loosening is written: above about 1.07e9, stored + 1e-7 ==
-stored in double, so even one unit in the last place would cut off the optimum.
+place or 1e-12 (relative) and the cutoff built from the stored value (stored + 1e-7 for min,
+- 1e-7 for max, computed in double) still covers it, e.g. 1051266.38 -> 1051266.3800000027 (issue
+#128). Every other loosening is written: from about 1e5 in magnitude, 1e-12 relative exceeds 1e-7, so
+the cutoff test decides, and above about 1.07e9, stored + 1e-7 == stored in double, so even one unit
+in the last place would cut off the optimum.
 
 With several proven solves of one row (choose_solve()): current-format rows supersede first-version
 rows, rows that pass rules 1-3 supersede the rest, and among those the solves with tight tolerances
@@ -260,10 +262,11 @@ FLOAT_ULPS = 2  # two doubles at most this many units in the last place apart co
 def already_exact(new, text, stored, stored_num, sense):
     """True if the stored text can stay: the same text; a tightening of at most two units in the
     last place of a double (float noise) or within 1e-12 (relative); or a loosening of at most two
-    units in the last place that the cutoff built from the stored value (stored + 1e-7 for min,
-    stored - 1e-7 for max, computed in double) still covers. Any other loosening is written: on a
-    large objective even one unit in the last place can exceed 1e-7 (above about 1.07e9,
-    stored + 1e-7 == stored in double), and the cutoff would then cut off the optimum."""
+    units in the last place or within 1e-12 (relative) that the cutoff built from the stored value
+    (stored + 1e-7 for min, stored - 1e-7 for max, computed in double) still covers (issue #128).
+    Any other loosening is written: from about 1e5 in magnitude 1e-12 relative exceeds 1e-7, so the
+    cutoff test decides, and above about 1.07e9 even one unit in the last place exceeds 1e-7
+    (stored + 1e-7 == stored in double), so the cutoff would cut off the optimum."""
     if text == stored:
         return True
     if stored_num is None:
@@ -271,9 +274,11 @@ def already_exact(new, text, stored, stored_num, sense):
     if new == stored_num:
         return True
     gap = abs(new - stored_num)
-    noise = gap <= FLOAT_ULPS * math.ulp(max(abs(new), abs(stored_num)))
+    # (two ulps is below 1e-12 relative at every magnitude, so the ulp test only documents intent)
+    noise = (gap <= FLOAT_ULPS * math.ulp(max(abs(new), abs(stored_num)))
+             or gap <= NOOP_REL * max(1.0, abs(stored_num)))
     if sense in (1, -1) and tightens(new, stored_num, sense):
-        return noise or gap <= NOOP_REL * max(1.0, abs(stored_num))
+        return noise
     covered_min = new <= stored_num + CUTOFF_TOL
     covered_max = new >= stored_num - CUTOFF_TOL
     covered = covered_min if sense == 1 else covered_max if sense == -1 else (covered_min and covered_max)
@@ -790,7 +795,7 @@ def main():
     if args.verbose:
         for n, a, b in updated_inc:
             print('    %-40s %s -> %s' % (n, a, b))
-    print('Already exact:  %d (same text, float noise the cutoff covers, or a tightening within 1e-12 relative)'
+    print('Already exact:  %d (same text, or within float noise or 1e-12 relative and covered by the cutoff)'
           % len(unchanged))
     print('Flagged:        %d (not written; --accept-flagged NAME writes a row marked "can accept" after a '
           'look; a row marked "solve again" cannot be accepted)' % len(flagged))
