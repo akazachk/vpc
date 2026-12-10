@@ -1732,8 +1732,8 @@ gasprod2-2_presolved,1375631.663,miplib2017
 gen_presolved,112313.3627,miplib2017
 gen-ip002_presolved,-4783.733392,miplib2017
 gen-ip016_presolved,-9476.155197,miplib2017
-gen-ip021_presolved,2361.454195,miplib2017
-gen-ip036_presolved,-4606.67961,miplib2017
+gen-ip021_presolved,2361.4541951916,miplib2017
+gen-ip036_presolved,-4606.6796098376,miplib2017
 gen-ip054_presolved,6840.965642,miplib2017
 genus-g31-8_presolved,-23*,miplib2017
 genus-g61-25_presolved,-34*,miplib2017
@@ -1759,7 +1759,7 @@ gfd-schedulen55f2d50m30k3i_presolved,6,miplib2017
 ghoulomb4-9-10i_presolved,44,miplib2017
 glass-sc_presolved,23,miplib2017
 glass4_presolved,1200012600,miplib2017
-gmu-35-40_presolved,-2406733.369,miplib2017
+gmu-35-40_presolved,-2406733.3688000003,miplib2017
 gmu-35-50_presolved,-2607958.33,miplib2017
 gmut-75-50_presolved,-14180699.05,miplib2017
 gmut-76-40_presolved,-14169441.78*,miplib2017
@@ -1772,7 +1772,7 @@ graph20-80-1rand_presolved,-6,miplib2017
 graph40-20-1rand_presolved,-15*,miplib2017
 graph40-40-1rand_presolved,-9*,miplib2017
 graph40-80-1rand_presolved,-7*,miplib2017
-graphdraw-domain_presolved,19685.99998,miplib2017
+graphdraw-domain_presolved,19686,miplib2017
 graphdraw-gemcutter_presolved,7118.5,miplib2017
 graphdraw-grafo2_presolved,72118.5*,miplib2017
 graphdraw-mainerd_presolved,39852.99999999995*,miplib2017
@@ -1841,7 +1841,7 @@ lr1dr02vc05v8a-t360_presolved,123046.8149370308*,miplib2017
 lr1dr04vc05v17a-t360_presolved,252463.3952194264*,miplib2017
 lr1dr12vc10v70b-t360_presolved,1166516.57270949*,miplib2017
 lr2-22dr3-333vc4v17a-t60_presolved,?,miplib2017
-lrn_presolved,44479255.12,miplib2017
+lrn_presolved,44479255.1273039,miplib2017
 lrsa120_presolved,Infeasible,miplib2010
 lseu_presolved,1120,miplib3
 m100n500k4r1_presolved,-25,miplib2010
@@ -1863,7 +1863,7 @@ markshare_5_0_presolved,1,miplib2017
 markshare1_presolved,1,miplib2017
 markshare2_presolved,1,miplib2017
 mas74_presolved,11801.18572,miplib2017
-mas074_presolved,11801.18572,miplib2017
+mas074_presolved,11801.185728999995,miplib2017
 mas76_presolved,40005.05399,miplib2017
 mas076_presolved,40005.05399,miplib2017
 mas284_presolved,91405.72368,neos
