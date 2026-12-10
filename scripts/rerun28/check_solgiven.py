@@ -17,8 +17,8 @@ its dual bound reaches z - t. So, in the model's sense (minimize or maximize):
     ends with no solution (CUTOFF_NO_SOL = 1 in the results);
   - a start worse than the stored value by more than t is rejected by the cutoff, so the runs have to find a
     solution themselves (the primal side comes back);
-  - a stored value worse than the optimum changes nothing: BestBdStop never fires, and the optimal start
-    stays under the cutoff.
+  - a stored value worse than the optimum changes nothing: BestBdStop never fires before optimality is
+    proven, and the optimal start stays under the cutoff.
 The check computes the objective value of the MIP start on the presolved model (objective row of the MPS
 file, with its constant) and compares it with the stored value.
   ERROR missing instance or solution file.                                    (always stops prepare_rerun.sh)
@@ -27,15 +27,17 @@ file, with its constant) and compares it with the stored value.
         the optimum). Find out which.
         no_ip_obj, starred (best found, not proven; #112), unreadable start, start naming variables the
         model does not have, or a stored value that looks rounded when the start's value cannot be
-        computed and the rounding could exceed t (unverified: a full unit in its last shown decimal, above
-        t). (stops prepare_rerun.sh unless -F is given)
+        computed and the rounding could exceed t, or any stored value with a decimal part in that case whose
+        last shown decimal is worth more than t (unverified: a full unit in that decimal, above t).
+                                                       (stops prepare_rerun.sh unless -F is given)
   WARN  start_better: the start's value is better than the stored value by more than 1e-6 (relative): the
         stored value is not the optimum, but it is worse than it, so the cutoff keeps the start and
-        BestBdStop never fires: the runs are not affected.
+        BestBdStop never fires early: the runs are not affected.
         rounded: the value looks rounded (the rules of scripts/ip_obj/build_list.py, or the #112 list) but
         agrees with the start. unverified: the start leaves out variables with objective coefficients (a
         .mst file may hold only the integer variables), so its value cannot be computed; the stored value
-        does not look rounded, or its rounding is at most t, so the cutoff cannot remove the optimum.
+        is a whole number that does not look rounded, or a full unit in its last shown decimal is at most t,
+        so the cutoff cannot remove the optimum. Any other stored value is flagged (as above).
                                                        (printed; does not stop prepare_rerun.sh)
 Exit status: 0 nothing flagged (warnings allowed), 3 flags but no errors, 1 errors.
 """
@@ -233,22 +235,30 @@ def check_pair(pr, ip_rows, rounded, inst_dir, sol_dir):
     # cannot be computed without solving for the rest, so the stored value cannot be checked against it
     msg = ('start gives %d of %d variables, and %d left-out variables have objective coefficients: '
         'its value cannot be computed' % (len(cols) - len(missing), len(cols), len(missing_obj)))
+    # A stored value can sit below the optimum (in the model's sense, better) by up to err: a full unit in its
+    # last shown decimal for a value that looks rounded, and also for any other value with a decimal part (a
+    # value with many decimals can still be cut off by more than t when |z| is small; issue #149). Whole
+    # numbers that do not look rounded are taken as exact. If err exceeds t, the cutoff at stored + t could
+    # remove the optimum and leave every run without a solution; if err is at most t, the optimum stays under
+    # the cutoff. A stored value worse than the optimum is harmless (see the docstring). If the start is not
+    # optimal, analyze_rerun.py's checks after the runs show it.
+    err = None
     if rec.get('rounded'):
-      # A rounded stored value can sit below the optimum (in the model's sense, better) by up to err. If err
-      # exceeds t, the cutoff at stored + t could remove the optimum and leave every run without a solution;
-      # if err is at most t, the optimum stays under the cutoff. A stored value worse than the optimum is
-      # harmless (see the docstring). If the start is not optimal, analyze_rerun.py's checks after the runs show it.
       err = rounding_error(text, near_int='near_int' in rec['rounded'])
+      why = 'looks rounded (%s)' % rec['rounded']
+    elif stored is not None and stored != math.floor(stored):
+      err = rounding_error(text)
+      why = 'is shown to %g' % err
+    if err is not None:
       tol = cutoff_tol(stored)
       rec['rounding_rel'] = err / max(1., abs(stored))
       if err > tol:
-        rec['flags'].append('unverified: stored value looks rounded (%s), by up to %.3g, more than the cutoff '
-            'tolerance %.3g, so the cutoff could remove the optimum; and %s; give the exact optimum, or check it '
-            'another way' % (rec['rounded'], err, tol, msg))
+        rec['flags'].append('unverified: stored value %s, so it may be off by up to %.3g, more than the cutoff '
+            'tolerance %.3g, and the cutoff could remove the optimum; and %s; give the exact optimum, or check it '
+            'another way' % (why, err, tol, msg))
       else:
-        rec['warnings'].append('unverified: %s; stored value looks rounded (%s), but by at most %.3g, within the '
-            'cutoff tolerance %.3g, so the cutoff keeps the optimum (no effect on the runs)'
-            % (msg, rec['rounded'], err, tol))
+        rec['warnings'].append('unverified: %s; stored value %s, but off by at most %.3g, within the cutoff '
+            'tolerance %.3g, so the cutoff keeps the optimum (no effect on the runs)' % (msg, why, err, tol))
     else:
       rec['warnings'].append('unverified: ' + msg)
   elif stored is not None:
