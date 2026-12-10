@@ -33,7 +33,7 @@ ALPHA = 0.05
 SEED = 7919
 NUM_RUNS = 20
 BB_MODE = 11
-BB_STRATEGY = 8728  # 536 (the screen) + use_best_bound (8192); see README, "Runs"
+BB_STRATEGY = 536
 GUROBI_MAJOR = '14'  # the rerun uses Gurobi 14 (the screen used 10.0.3); see README, "Gurobi version"
 TIMEOUT_TOL = 1e-3  # relative: a time >= (1 - tol) * limit counts as reaching the limit
 
@@ -49,17 +49,15 @@ def parse_times(s):
     return None
 
 
-def cuts_not_added(r, name='NUM_CUTS_NOT_ADDED'):
+def cuts_not_added(r):
   """
   Columns of a results row named ... NUM_CUTS_NOT_ADDED that are non-zero (cuts that the Gurobi user cut
   callback could not add as user cuts), as {column: largest value}. The ALL ... columns hold one value per
   B&B run, separated by ';'. Logs from builds without these columns give {}.
-  With name='CUTOFF_NO_SOL': the columns that flag B&B runs that ended with no solution under the cutoff
-  from use_best_bound.
   """
   found = {}
   for col in r.index:
-    if name not in str(col):
+    if 'NUM_CUTS_NOT_ADDED' not in str(col):
       continue
     vals = parse_times(r[col])
     if vals is not None and len(vals) > 0 and np.nanmax(vals) > 0:
@@ -167,20 +165,11 @@ def main():
       k = log_text.count('No feasible solution found before stopping')
       if k > 0:
         rec['notes'] += f'{k} runs stopped with no solution; '
-      k = log_text.count('No feasible solution found with the cutoff')
-      if k > 0:
-        rec['notes'] += f'{k} runs found no solution under the use_best_bound cutoff (ip_obj may be too strong; rerun without it); '
-      k = log_text.count('beyond the cutoff from use_best_bound')
-      if k > 0:
-        rec['notes'] += f'MIP start beyond the cutoff in {k} runs; '
     else:
       rec['notes'] += 'no log.out; '
     not_added = cuts_not_added(r)
     if not_added:
       rec['notes'] += 'NUM_CUTS_NOT_ADDED > 0 (' + ', '.join(f'{c}: {v}' for c, v in not_added.items()) + '); '
-    no_sol = cuts_not_added(r, 'CUTOFF_NO_SOL')
-    if no_sol:
-      rec['notes'] += 'CUTOFF_NO_SOL > 0 (' + ', '.join(f'{c}: {v}' for c, v in no_sol.items()) + '); '
     rec['gurobi_version'] = r.get('gurobi_version', '')
     if not str(rec['gurobi_version']).startswith(GUROBI_MAJOR + '.'):
       rec['notes'] += f"Gurobi {rec['gurobi_version']} (expected {GUROBI_MAJOR}.x); "
