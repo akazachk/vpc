@@ -571,6 +571,18 @@ void printFullBBInfo(const std::vector<SummaryBBInfo>& info_vec, FILE* logfile,
       fprintf(logfile, "%ld%c", info.avg_bb_info.num_cuts_not_added, SEP);
       count++;
     }
+    for (auto info : info_vec) {
+      fprintf(logfile, "%ld%c", info.first_bb_info.cutoff_no_sol, SEP);
+      count++;
+    }
+    for (auto info : info_vec) {
+      fprintf(logfile, "%ld%c", info.best_bb_info.cutoff_no_sol, SEP);
+      count++;
+    }
+    for (auto info : info_vec) {
+      fprintf(logfile, "%ld%c", info.avg_bb_info.cutoff_no_sol, SEP);
+      count++;
+    }
 
     // Finally, all
     for (auto info : info_vec) {

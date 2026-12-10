@@ -11,7 +11,8 @@ void initializeSolver(
     const std::string FILENAME,
     const int VERBOSITY,
     const double TIMELIMIT,
-    FILE* logfile) {
+    FILE* logfile,
+    double* const file_obj_sense) {
   if (!fexists(FILENAME.c_str()) && !fexists((FILENAME+".gz").c_str()) && !fexists((FILENAME+".bz2").c_str())) {
     error_msg(errorstring, "Filename %s cannot be found.\n", FILENAME.c_str());
     exit(1);
@@ -60,6 +61,10 @@ void initializeSolver(
         FILENAME.c_str());
     writeErrorToLog(errorstring, logfile);
     exit(1);
+  }
+
+  if (file_obj_sense) {
+    *file_obj_sense = (solver->getObjSense() < 1e-3) ? -1. : 1.;
   }
 
   // Make sure we are doing a minimization problem; this is just to make later

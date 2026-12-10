@@ -88,12 +88,15 @@ void setStrategyForBBTestGurobi(const VPCParameters& params, const int strategy,
     // Feed the solver the best bound provided
     if (use_bb_option(strategy, BB_Strategy_Options::use_best_bound)) {
       if (!isInfinity(std::abs(best_bound))) {
-        // BestObjStop: stop when primal bound <= z
-        // BestBdStop: stop when dual bound >= z
-        // Cutoff: prune subtrees with objective value > z
-        //model.set(GRB_DoubleParam_BestObjStop, best_bound + 1e-3); // give the solver the best IP objective value (it is a minimization problem) with a tolerance
-        model.set(GRB_DoubleParam_BestBdStop, best_bound - 1e-7); // give the solver the best IP objective value (it is a minimization problem) with a tolerance
-        //model.set(GRB_DoubleParam_Cutoff, best_bound + 1e-3); // give the solver the best IP objective value (it is a minimization problem) with a tolerance
+        // With z = best_bound (in the sense of this model) and t = 1e-9 * max(1, |z|), for a minimization problem:
+        // Cutoff: prune subtrees whose objective value is > z + t (no solution worse than the cutoff is reported)
+        // BestBdStop: stop when the dual bound is >= z - t
+        // Both parameters follow ModelSense, so for a maximization problem the signs flip (Cutoff z - t, BestBdStop z + t)
+        // Not set: BestObjStop (stop when the primal bound is <= z)
+        const double sense = model.get(GRB_IntAttr_ModelSense); // 1: min, -1: max
+        const double tol = bestBoundTolerance(best_bound);
+        model.set(GRB_DoubleParam_Cutoff, best_bound + sense * tol);
+        model.set(GRB_DoubleParam_BestBdStop, best_bound - sense * tol);
       }
       // Check if user provides mip start or solution file
       std::string solfile = params.get(stringParam::SOLFILE);
@@ -469,7 +472,15 @@ void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
       }
     }
 
-    if (optimstatus == GRB_INFEASIBLE || optimstatus == GRB_UNBOUNDED || optimstatus == GRB_INF_OR_UNBD) {
+    // With a cutoff from use_best_bound, "infeasible" (or "infeasible or unbounded") can mean only that
+    // no solution is within the cutoff, which happens when the best known objective value is too strong;
+    // log it and record the run (see below) instead of exiting
+    const double cutoff = model.get(GRB_DoubleParam_Cutoff);
+    const bool has_cutoff = !isInfinity(std::abs(cutoff), GRB_INFINITY);
+    const bool cutoff_infeasible = has_cutoff
+        && (optimstatus == GRB_INFEASIBLE || optimstatus == GRB_INF_OR_UNBD);
+    if (!cutoff_infeasible
+        && (optimstatus == GRB_INFEASIBLE || optimstatus == GRB_UNBOUNDED || optimstatus == GRB_INF_OR_UNBD)) {
       error_msg(errorstring, "Gurobi: Failed to optimize MIP.\n");
       writeErrorToLog(errorstring, params.logfile);
       exit(1);
@@ -479,13 +490,28 @@ void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
     // reading it otherwise (e.g., time limit reached before any incumbent) throws.
     // In that case, record the objective as infinity (no IP-feasible solution found).
     const bool has_sol = model.get(GRB_IntAttr_SolCount) > 0;
+    info.cutoff_no_sol = 0;
     switch (optimstatus) {
+      case GRB_INFEASIBLE:
+      case GRB_INF_OR_UNBD: {
+        // Only reached when cutoff_infeasible: no solution within the cutoff;
+        // the dual bound is the cutoff (in the sense of the model)
+        info.obj = GRB_INFINITY; // as when a solve stops with no solution (below)
+        info.bound = cutoff;
+        break;
+      }
       case GRB_CUTOFF:
       case GRB_ITERATION_LIMIT:
       case GRB_NODE_LIMIT:
       case GRB_TIME_LIMIT: {
         info.obj = has_sol ? model.get(GRB_DoubleAttr_ObjVal) : GRB_INFINITY;
-        info.bound = model.get(GRB_DoubleAttr_ObjBound);
+        if (optimstatus == GRB_CUTOFF) {
+          // Status CUTOFF means no solution better than the cutoff was found (ObjBound may not be available):
+          // the dual bound is the cutoff
+          info.bound = cutoff;
+        } else {
+          info.bound = model.get(GRB_DoubleAttr_ObjBound);
+        }
         if (!has_sol) {
           warning_msg(warnstring,
               "Gurobi: No feasible solution found before stopping (status %d); recording objective as infinity.\n",
@@ -509,6 +535,10 @@ void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
         exit(1);
       }
     } // switch optimistatus
+    if (has_cutoff && !has_sol) {
+      info.cutoff_no_sol = 1;
+      warnCutoffNoSolution("Gurobi", optimstatus, cutoff);
+    }
     info.iters = (long) model.get(GRB_DoubleAttr_IterCount);
     info.nodes = (long) model.get(GRB_DoubleAttr_NodeCount);
     info.time = model.get(GRB_DoubleAttr_Runtime);
