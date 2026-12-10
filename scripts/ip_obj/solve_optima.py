@@ -29,10 +29,14 @@ infeasible start), "not read: ..." or "unknown". A start only gives Gurobi an in
 tolerances and the proof of optimality (gap 0) are the same, and merge_optima.py checks the
 violations of the final solution as before. --no-mip-start loads none.
 
-Parameters of every solve: MIPGap=0, MIPGapAbs=0, TimeLimit, Threads, and by default the tight
-tolerances IntegralityFocus=1, IntFeasTol=1e-9, FeasibilityTol=1e-9 (so that the objective is not
-shifted by tolerance-level violations), plus SoftMemLimit with --mem-limit-gb. --param Name=Value
-overrides any of them. The parameters used are recorded in the "params" column.
+Parameters of every solve: MIPGap=0, MIPGapAbs=0, TimeLimit, Threads, and by default
+IntegralityFocus=1 and IntFeasTol=1e-9 (so that the objective is not shifted by integer variables
+that are fractional within the tolerance), plus SoftMemLimit with --mem-limit-gb. --param
+Name=Value overrides any of them. The parameters used are recorded in the "params" column.
+FeasibilityTol is left at Gurobi's default (1e-6): with FeasibilityTol=1e-9, Gurobi 14.0.0 reported
+wrong optima at gap 0 with no warning (issue #131; ger50-17-ptp-pop-3t "optimal" at 7303.94, or
+5531.29 with IntFeasTol=1e-9 too, while MIPLIB's 5219.444 is exactly feasible). The violations of
+the final solution are still recorded, and merge_optima.py requires them to be at most 1e-9.
 
 Output columns: instance, path, objective (%.17g), best_bound (%.17g), status (Gurobi status name),
 mip_gap, runtime, node_count, gurobi_version, timestamp, threads, time_limit, cpus, hostname, backend,
@@ -105,7 +109,8 @@ STATUS_NAMES = {1: 'LOADED', 2: 'OPTIMAL', 3: 'INFEASIBLE', 4: 'INF_OR_UNBD', 5:
 NOT_WRITTEN = {'INTERRUPTED'}
 
 # default tolerances (overridable with --param)
-DEFAULT_PARAMS = [('IntegralityFocus', 1), ('IntFeasTol', 1e-9), ('FeasibilityTol', 1e-9)]
+# FeasibilityTol stays at Gurobi's default: 1e-9 gave wrong optima at gap 0 on Gurobi 14.0.0 (issue #131)
+DEFAULT_PARAMS = [('IntegralityFocus', 1), ('IntFeasTol', 1e-9)]
 
 SIZE_LIMIT_ERRNO = 10010  # GRB_ERROR_SIZE_LIMIT_EXCEEDED
 
