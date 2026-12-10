@@ -91,10 +91,10 @@ proof is never kept as float noise, so accepting a flag on it writes the solved 
 
 Instances that no solve proved (time limit and so on) may still be refined from the best solution
 of their unproven solves (use_incumbent()): only solves that pass rules 1-3, used tight tolerances,
-recorded the model sense and found a solution (not one read from a gurobi_cl log) count, and the
-best of their solution values v is used (lowest for a minimization model). A feasible solution is
-not better than the optimum (up to its violations, rule 3), so v's cutoff (v + 1e-7 for min) does
-not exclude it. For a minimization model (mirrored for maximization), with stored value s:
+recorded the model sense, found a solution (not one read from a gurobi_cl log) and violate nothing
+by more than 1e-9 count (rule 3's looser bound for constraints and bounds is for proofs only), and
+the best of their solution values v is used (lowest for a minimization model). A feasible solution
+is not better than the optimum, so v's cutoff (v + 1e-7 for min) does not exclude it. For a minimization model (mirrored for maximization), with stored value s:
   - v < s beyond rule 4's rounding: flagged, solve again (s is not the optimum), unless s has a
     "*" (best known, not proven), which a better solution may beat: s is kept;
   - v within s's cutoff (v <= s + 1e-7 in double, or below s within its rounding): s is kept;
@@ -410,10 +410,13 @@ def starred(stored):
 
 def valid_incumbent(name, row):
     """An unproven solve whose best solution may refine the stored value: rules 1-3 (current
-    format, listed variant, violations recorded and within rule 3), tight tolerances, a known sense,
-    and a solution value not read from a gurobi_cl log. A proof from a solve with FeasibilityTol <= 1e-9
+    format, listed variant, violations recorded), every violation at most 1e-9 (rule 3's looser
+    bound for constraints and bounds is for proofs only: a solution that violates a constraint by
+    1e-6 may be better than the optimum), tight tolerances, a known sense, and a solution value not
+    read from a gurobi_cl log. A proof from a solve with FeasibilityTol <= 1e-9
     (suspect_solve) counts here as an unproven solve: its solution is still a solution (rule 9)."""
     return ((proven(row)[0] is None or suspect_solve(row)) and not from_log(row) and valid_solve(name, row)
+            and row_vio(row) <= VIO_TOL
             and tight_tolerances(row) and row_sense(row) in (1, -1)
             and finite_value(row, 'objective') is not None)
 
@@ -659,7 +662,8 @@ def main():
     ap.add_argument('--dry-run', action='store_true', help='report only; write nothing')
     ap.add_argument('--accept-flagged', default='',
                     help='comma-separated names to write even if flagged, for the flags marked "can accept" '
-                         '(rounding, near-round tightening, solves or .solu disagree); other flags stay')
+                         '(rounding, near-round tightening, a tightening that rests on violations, solves or .solu '
+                         'disagree); other flags stay')
     ap.add_argument('--verbose', '-v', action='store_true', help='print every updated row')
     args = ap.parse_args()
     accept = set(s.strip() for s in args.accept_flagged.split(',') if s.strip())

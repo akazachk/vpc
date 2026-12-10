@@ -289,10 +289,11 @@ value. Names given to `--accept-flagged` that match no flagged row are listed.
 **Unproven solves (time limit, ...).** Solvers often find the optimum long before they prove it,
 so an instance that no solve proved can still be refined from the best solution its unproven solves
 found. A solve counts if it passes rules 1-3, was tight (IntFeasTol ≤ 1e-9), recorded the model sense and
-found a solution that was not read from a `gurobi_cl` log. The best of those values v is used (the
-lowest for a minimization model; everything below mirrors for maximization). A feasible solution is
-not better than the optimum, up to its violations (rule 3), so v's cutoff (v + 1e-7) does not cut
-the optimum off. With stored value s:
+found a solution that was not read from a `gurobi_cl` log and violates nothing by more than 1e-9
+(rule 3's looser bound for constraints and bounds is for proofs only). The best of those values v
+is used (the lowest for a minimization model; everything below mirrors for maximization). A
+feasible solution is not better than the optimum, so v's cutoff (v + 1e-7) does not cut the
+optimum off. With stored value s:
 - v below s beyond rule 4's rounding: flagged, solve again (s is not the optimum). If s has a `*`
   (best known, not proven), a better solution is no contradiction: s is kept, since its cutoff
   admits v;
