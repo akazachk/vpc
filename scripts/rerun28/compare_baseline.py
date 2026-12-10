@@ -6,10 +6,16 @@ enough to matter for the rerun. Not part of the pre-registered test.
 
 Usage: python3 compare_baseline.py RESULTS_DIR [--pairs pairs.csv] [--out baseline28_compare.csv]
 
+Exits with status 1 when any pair has no baseline times (flags "missing", "no times" or "too few
+times"): then the check measured nothing for that pair, and the comparison means nothing (issue #145).
+
 Flags:
-  timeout  a baseline run reached the pair's time limit (the rerun's no-cut arm would be censored)
-  <10s     a baseline run took under 10 s (below the screen's 10 s selection threshold)
-  x3       the geometric mean moved by more than a factor of 3 from the screen's mean
+  missing        no results row for the pair's instance
+  no times       a results row with no no-cut B&B times (B&B did not run)
+  too few times  fewer no-cut times than the row's bb_runs (some runs did not finish)
+  timeout        a baseline run reached the pair's time limit (the rerun's no-cut arm would be censored)
+  <10s           a baseline run took under 10 s (below the screen's 10 s selection threshold)
+  x3             the geometric mean moved by more than a factor of 3 from the screen's mean
 """
 import argparse, glob, os, sys
 import numpy as np
@@ -46,10 +52,12 @@ def main():
       rec['flags'] = 'no times'
       rows.append(rec)
       continue
+    expected = pd.to_numeric(sub.iloc[-1].get('bb_runs', np.nan), errors='coerce')
     t = np.array(times)
     gm = float(np.exp(np.log(np.maximum(t, 1e-3)).mean()))
     to = int((t >= 0.999 * lim).sum())
     flags = []
+    if pd.notna(expected) and len(t) < abs(expected): flags.append('too few times')
     if to > 0: flags.append('timeout')
     if (t < 10).any(): flags.append('<10s')
     ratio = gm / pr.screen_ref_mean if pr.screen_ref_mean > 0 else np.nan
@@ -63,6 +71,12 @@ def main():
     print(R.to_string(index=False, float_format=lambda x: '%.4g' % x))
   print('Ratio < 1: no-cut runs are faster now than in the screen. Pairs flagged "timeout" or "x3" are the ones to look at')
   print('before launching (time limit, or whether the pair still makes sense). Wrote ' + args.out)
+  failed = R[R['flags'].astype(str).str.contains('missing|no times|too few times', regex=True)]
+  if len(failed) > 0:
+    print(f'*** ERROR: {len(failed)} of {len(R)} pairs have missing or incomplete baseline times: '
+        + ', '.join(failed.instance) + '.')
+    print('    Look at the log.out files of those jobs (B&B did not run, or a job did not finish). The check failed.')
+    sys.exit(1)
 
 if __name__ == '__main__':
   main()
