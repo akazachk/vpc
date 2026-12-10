@@ -268,8 +268,11 @@ primary setup by the search.
   `scripts/ip_obj/merge_optima.py` updates the original rows of `data/ip_obj.csv`, not the `_presolved` rows
   this setup reads; the check notes when the two differ. If it flags a pair, fix the row (or the solution
   file), or pass `-F` to write the job list anyway (it overrides every flag, so read them first).
-- Checks after: `analyze_rerun.py --setup solgiven` notes, per pair and arm, runs that stopped with a gap
-  above 1e-4 (the stored optimum is too good), runs whose last improving solution came after 1 s and 1% of
+- Checks after: `analyze_rerun.py --setup solgiven` notes, per pair and arm, runs that ended with no
+  solution under the cutoff (`CUTOFF_NO_SOL` = 1: the stored optimum is better than the true optimum by more
+  than t, or the cutoff rejected the start and no solution was found; issue #151; their times stay in the
+  test but are not proofs of optimality), runs that stopped with a solution and a gap above 1e-4 (unexpected
+  with the cutoff), runs whose last improving solution came after 1 s and 1% of
   the run and whose final objective value is below `IP OBJ` by more than 1e-9 * max(1, |`IP OBJ`|) (the
   code's tolerance for `Cutoff` and `BestBdStop`; the stored optimum, and so the start, was not optimal), and
   finished runs whose objective value differs from `IP OBJ`. A late improvement that ends closer to `IP OBJ`
