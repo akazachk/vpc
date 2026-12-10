@@ -228,41 +228,41 @@ primary setup by the search.
 - Settings: the primary settings with `--bb_strategy=8728` (536 plus `use_best_bound`, 8192). Heuristics stay
   on, as in 536. With `use_best_bound`, the code (`src/test/GurobiHelper.cpp`) has Gurobi read
   `<solution_dir>/<collection>/<instance>_presolved_gurobi.mst.gz` as a MIP start, in both arms and on every
-  seed, and sets `BestBdStop` to the stored optimum from `data/ip_obj.csv` (row `<instance>_presolved`) minus
-  1e-7, so a run stops once its bound reaches the stored value. Nothing else changes.
+  seed. With the stored optimum z from `data/ip_obj.csv` (row `<instance>_presolved`) and
+  t = 1e-9 * max(1, |z|) (`bestBoundTolerance`, `include/test/BBHelper.hpp`; since #136), it sets
+  `Cutoff` to z + t, so Gurobi discards every solution worse than z + t (the start included), and
+  `BestBdStop` to z - t, so a run stops once its bound reaches the stored value. Nothing else changes.
 - Same cuts: the solgiven job of a pair loads the cuts that the primary job saved (`--load_cuts`), so both
   setups branch with exactly the same cuts. The solgiven setup therefore runs after the primary run. Its
   `VPC_GEN_TIME` is only the time to load the cuts; `analyze_rerun.py --primary` takes the generation time
   and the number of cuts from the primary run.
 - Test: the same paired one-sided Wilcoxon test with Holm within each set, and the same censoring; the
   output is labeled secondary, and its "confirmed" column only means Holm p < 0.05.
-- The stored optimum matters less than it seems. With the optimal start, Gurobi stops on its own once the
-  relative gap is at most 1e-4 (the default `MIPGap`, which the code does not change), and that comes before
-  `BestBdStop` unless the stored value is better than the true optimum (lower, for a minimization model) by
-  more than about 1e-4 (relative). Then runs would stop before optimality is proven. A stored value off by
-  less than that, or worse than the optimum (then `BestBdStop` never fires), changes nothing.
+- The stored optimum has to be right to within t. A stored value better than the true optimum (lower, for a
+  minimization model) by more than t makes the cutoff remove the optimum, and every run ends with no solution
+  (`CUTOFF_NO_SOL` = 1 in the results). A start worse than the stored value by more than t is rejected by the
+  cutoff, and the runs have to find a solution themselves. A stored value worse than the optimum changes
+  nothing: the cutoff keeps the optimal start, and `BestBdStop` never fires (Gurobi's own 1e-4 gap stop ends
+  the run).
 - Checks before it runs: `prepare_rerun.sh -S solgiven` fails, and writes no job list, if a pair's `.mst`
   file or saved cut file is missing; each job checks both files again when it starts and fails with the
   reason in its `log.out`. It also runs `check_solgiven.py`, which computes the objective value of each start
-  on the presolved model (from the `.mps` file) and compares it with the stored optimum. Its flags stop
-  `prepare_rerun.sh`: no usable stored value, a value marked `*` (best found, not proven; #112), a start
-  worse than the stored value by more than 1e-4 (start not optimal, or stored value too good, which would
-  stop runs early), a start naming variables the model does not have, and a stored value that looks rounded
-  (the rules of `scripts/ip_obj/build_list.py`, or the #112 list) when the start's value cannot be computed
-  and the rounding could exceed the gap stop: a full unit in its last shown decimal (some stored values were
-  cut off, not rounded; for a value just off an integer, at least its distance to it), plus 1e-7, above
-  1e-4 * (|stored value| - that unit). Of the 28 pairs, three are above that: bienst2 (54.6, up to 1.8e-3)
-  and neos-911970 and neos-911880 (54.76, up to 1.8e-4). Aleks's Gurobi 14 solves give 54.600000000000001,
-  54.760000000000005 and 54.759999999999991 (OPTIMAL, gap 0); once those exact values are in the
-  `_presolved` rows they no longer look rounded and pass. Until then, pass `-F` only after checking them.
-  Its warnings are printed but do not stop it, because they cannot change the runs: a value that looks
-  rounded but agrees with the start, a start better than the stored value (the stored value is not the
-  optimum, but `BestBdStop` then never fires), and a start whose value cannot be computed because it leaves
-  out variables with objective coefficients. The `.mst` files hold only the integer variables (mas074's
-  start gives 147 of its 148 columns), and Gurobi solves for the rest itself. If such a stored value looks
-  rounded but by at most 1e-4 (relative, with the 1e-7 offset), then with an optimal start `BestBdStop` can
-  fire only where the gap stop fires anyway, so it is a warning (7 pairs, all below 4e-9; a start that is not
-  optimal shows up in the checks after the runs). Note that
+  on the presolved model (from the `.mps` file) and compares it with the stored optimum, using the same t as
+  the code (issue #149). Its flags stop `prepare_rerun.sh`: no usable stored value, a value marked `*` (best
+  found, not proven; #112), a start worse than the stored value by more than t (start not optimal, or stored
+  value too good; either breaks the runs), a start naming variables the model does not have, and a stored
+  value that looks rounded (the rules of `scripts/ip_obj/build_list.py`, or the #112 list) when the start's
+  value cannot be computed and the rounding could exceed t: a full unit in its last shown decimal (some stored
+  values were cut off, not rounded; for a value just off an integer, at least its distance to it). Of the 28
+  pairs, one is above that: gmu-35-50 (stored -2607958.33, up to 0.01 off, against t = 0.0026). A check
+  against its MIPLIB solution put the optimum at -2607958.329999999, within t, so its runs should be fine;
+  write the exact value into its `_presolved` row, or pass `-F` once you have checked it. Its warnings are
+  printed but do not stop it, because they cannot change the runs: a value that looks rounded but agrees with
+  the start, a start better than the stored value (the stored value is not the optimum, but it is worse than
+  it, so the cutoff keeps the start and `BestBdStop` never fires), and a start whose value cannot be computed
+  because it leaves out variables with objective coefficients. The `.mst` files hold only the integer
+  variables (mas074's start gives 147 of its 148 columns), and Gurobi solves for the rest itself. If such a
+  stored value looks rounded but by at most t, the cutoff keeps the optimum, so it is a warning. Note that
   `scripts/ip_obj/merge_optima.py` updates the original rows of `data/ip_obj.csv`, not the `_presolved` rows
   this setup reads; the check notes when the two differ. If it flags a pair, fix the row (or the solution
   file), or pass `-F` to write the job list anyway (it overrides every flag, so read them first).
