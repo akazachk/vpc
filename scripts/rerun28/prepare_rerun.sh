@@ -26,8 +26,9 @@
 #
 # The solgiven setup (secondary, see README "Second setup: optimal solution given") runs the same pairs and
 # seeds with --bb_strategy=8728 (536 plus use_best_bound): Gurobi reads the pair's
-# <solution_dir>/<collection>/<instance>_presolved_gurobi.mst.gz as a MIP start and stops once its bound
-# reaches the stored optimum from data/ip_obj.csv. It loads the primary job's cuts (--load_cuts) instead of
+# <solution_dir>/<collection>/<instance>_presolved_gurobi.mst.gz as a MIP start, discards solutions worse
+# than the stored optimum from data/ip_obj.csv, and stops once its bound reaches it (both within
+# 1e-9 * max(1, |stored|)). It loads the primary job's cuts (--load_cuts) instead of
 # generating new ones, so both setups use the same cuts. It needs the primary run to have finished, every
 # .mst file, and stored optima that check_solgiven.py does not flag; otherwise it writes no job list.
 # Results go to <results_dir>/<date>/rerun28-solgiven/.
@@ -127,7 +128,7 @@ PARAMS="$PARAMS --bb_runs=${NUM_RUNS}"
 PARAMS="$PARAMS --random_seed=${SEED}"
 PARAMS="$PARAMS --bb_mode=${BB_MODE}"
 if [ "$SETUP" == "solgiven" ]; then
-  BB_STRATEGY=8728 # 536 + use_best_bound (8192): MIP start from the .mst file and BestBdStop at the stored optimum
+  BB_STRATEGY=8728 # 536 + use_best_bound (8192): MIP start from the .mst file; Cutoff and BestBdStop at the stored optimum +/- 1e-9*max(1,|z|)
 else
   BB_STRATEGY=536
 fi

@@ -8,32 +8,37 @@ Usage:
   python3 check_solgiven.py [--pairs pairs.csv] [--ip-obj data/ip_obj.csv]
                             [--instance-dir ~/instances] [--solution-dir ~/solutions] [--out file.csv]
 
-What strategy 8728 does with them (src/test/GurobiHelper.cpp, use_best_bound): Gurobi reads the .mst file
-as a MIP start, and BestBdStop is set to (stored optimum - 1e-7), so a run stops once its dual bound
-reaches the stored value. With an optimal start, Gurobi also stops on its own once the relative gap is
-at most MIPGap = 1e-4 (relative to |objective value|). So, in the model's sense (minimize or maximize):
-  - a stored value better than the optimum by more than about 1e-4 (relative) stops runs before optimality
-    is proven, at a bound the stored value allows;
-  - a stored value better than the optimum by less than that, or worse than it, changes nothing: the gap
-    stop comes first, or BestBdStop never fires;
-  - a start that is not optimal brings the primal side back into the runs.
+What strategy 8728 does with them (src/test/GurobiHelper.cpp, use_best_bound, since #136): Gurobi reads the
+.mst file as a MIP start, and with stored optimum z and t = 1e-9 * max(1, |z|) (bestBoundTolerance in
+include/test/BBHelper.hpp) it sets Cutoff = z + t and BestBdStop = z - t (for a minimization model; mirrored
+for maximization). Gurobi discards every solution worse than the cutoff, the start included, and stops once
+its dual bound reaches z - t. So, in the model's sense (minimize or maximize):
+  - a stored value better than the optimum by more than t makes the cutoff remove the optimum: every run
+    ends with no solution (CUTOFF_NO_SOL = 1 in the results);
+  - a start worse than the stored value by more than t is rejected by the cutoff, so the runs have to find a
+    solution themselves (the primal side comes back);
+  - a stored value worse than the optimum changes nothing: BestBdStop never fires before optimality is
+    proven, and the optimal start stays under the cutoff.
 The check computes the objective value of the MIP start on the presolved model (objective row of the MPS
 file, with its constant) and compares it with the stored value.
   ERROR missing instance or solution file.                                    (always stops prepare_rerun.sh)
-  FLAG  start_worse: the start's value is worse than the stored value by more than 1e-4 (relative): the
-        start is not optimal, or the stored value is too good and runs would stop early. Find out which.
+  FLAG  start_worse: the start's value is worse than the stored value by more than t: the start is not
+        optimal (the cutoff rejects it), or the stored value is better than the optimum (the cutoff removes
+        the optimum). Find out which.
         no_ip_obj, starred (best found, not proven; #112), unreadable start, start naming variables the
         model does not have, or a stored value that looks rounded when the start's value cannot be
-        computed and the rounding could be larger than the gap stop allows (unverified: a full unit in
-        its last shown decimal, plus 1e-7, above 1e-4 * |stored|). (stops prepare_rerun.sh unless -F is given)
+        computed and the rounding could exceed t, or any stored value with a decimal part in that case whose
+        last shown decimal is worth more than t (unverified: a full unit in that decimal, above t).
+                                                       (stops prepare_rerun.sh unless -F is given)
   WARN  start_better: the start's value is better than the stored value by more than 1e-6 (relative): the
-        stored value is not the optimum, but BestBdStop then never fires, so the runs are not affected.
+        stored value is not the optimum, but it is worse than it, so the cutoff keeps the start and
+        BestBdStop never fires early: the runs are not affected.
         rounded: the value looks rounded (the rules of scripts/ip_obj/build_list.py, or the #112 list) but
         agrees with the start. unverified: the start leaves out variables with objective coefficients (a
         .mst file may hold only the integer variables), so its value cannot be computed; the stored value
-        does not look rounded, or its rounding is too small to matter: a stored value below the optimum
-        (in the model's sense, better) by at most 1e-4 * |stored| - 1e-7 lets BestBdStop fire only
-        where the gap stop fires anyway.               (printed; does not stop prepare_rerun.sh)
+        is a whole number that does not look rounded, or a full unit in its last shown decimal is at most t,
+        so the cutoff cannot remove the optimum. Any other stored value is flagged (as above).
+                                                       (printed; does not stop prepare_rerun.sh)
 Exit status: 0 nothing flagged (warnings allowed), 3 flags but no errors, 1 errors.
 """
 import argparse
@@ -52,9 +57,12 @@ try:
 except Exception:  # pragma: no cover
   classify = None
 
-GAP_TOL = 1e-4      # Gurobi's default MIPGap (relative)
 AGREE_TOL = 1e-6    # relative; differences below this are rounding of the start's values
-BBS_OFFSET = 1e-7   # GurobiHelper.cpp sets BestBdStop to the stored value minus this
+
+
+def cutoff_tol(z):
+  """t in Cutoff = z + t and BestBdStop = z - t (bestBoundTolerance in include/test/BBHelper.hpp)."""
+  return 1e-9 * max(1., abs(z))
 
 
 def rounding_error(text, near_int=False):
@@ -184,7 +192,7 @@ def check_pair(pr, ip_rows, rounded, inst_dir, sol_dir):
   rec['stored'] = text if text is not None else ''
   stored = num(text) if text is not None else None
   if text is None or stored is None:
-    rec['flags'].append('no_ip_obj: no usable row %s in ip_obj.csv (BestBdStop is not set)' % name)
+    rec['flags'].append('no_ip_obj: no usable row %s in ip_obj.csv (Cutoff and BestBdStop are not set)' % name)
   else:
     if text.endswith('*'):
       rec['flags'].append('starred: stored value is the best found, not proven (#112)')
@@ -227,42 +235,50 @@ def check_pair(pr, ip_rows, rounded, inst_dir, sol_dir):
     # cannot be computed without solving for the rest, so the stored value cannot be checked against it
     msg = ('start gives %d of %d variables, and %d left-out variables have objective coefficients: '
         'its value cannot be computed' % (len(cols) - len(missing), len(cols), len(missing_obj)))
+    # A stored value can sit below the optimum (in the model's sense, better) by up to err: a full unit in its
+    # last shown decimal for a value that looks rounded, and also for any other value with a decimal part (a
+    # value with many decimals can still be cut off by more than t when |z| is small; issue #149). Whole
+    # numbers that do not look rounded are taken as exact. If err exceeds t, the cutoff at stored + t could
+    # remove the optimum and leave every run without a solution; if err is at most t, the optimum stays under
+    # the cutoff. A stored value worse than the optimum is harmless (see the docstring). If the start is not
+    # optimal, analyze_rerun.py's checks after the runs show it.
+    err = None
     if rec.get('rounded'):
-      # A rounded stored value can sit below the optimum (in the model's sense, better) by at most err.
-      # If the start completes to the optimum (Gurobi's gap is measured against the incumbent), BestBdStop
-      # then fires at a gap of at most (err + 1e-7) / |optimum|; if that is within MIPGap, the gap stop fires
-      # at the same point or earlier, so the rounding cannot change when a run stops. |optimum| is at least
-      # |stored| - err. If the start is not optimal, analyze_rerun.py's checks after the runs show it.
       err = rounding_error(text, near_int='near_int' in rec['rounded'])
-      scale = max(abs(stored) - err, 1e-10)
-      rec['rounding_rel'] = (err + BBS_OFFSET) / scale
-      if err + BBS_OFFSET > GAP_TOL * scale:
-        rec['flags'].append('unverified: stored value looks rounded (%s), by up to %.3g (relative), more than the '
-            '1e-4 gap; and %s; give the exact optimum, or check it another way'
-            % (rec['rounded'], rec['rounding_rel'], msg))
+      why = 'looks rounded (%s)' % rec['rounded']
+    elif stored is not None and stored != math.floor(stored):
+      err = rounding_error(text)
+      why = 'is shown to %g' % err
+    if err is not None:
+      tol = cutoff_tol(stored)
+      rec['rounding_rel'] = err / max(1., abs(stored))
+      if err > tol:
+        rec['flags'].append('unverified: stored value %s, so it may be off by up to %.3g, more than the cutoff '
+            'tolerance %.3g, and the cutoff could remove the optimum; and %s; give the exact optimum, or check it '
+            'another way' % (why, err, tol, msg))
       else:
-        rec['warnings'].append('unverified: %s; stored value looks rounded (%s), but by at most %.3g (relative), '
-            'within the 1e-4 gap, so with an optimal start the gap stop comes first (no effect on the runs)'
-            % (msg, rec['rounded'], rec['rounding_rel']))
+        rec['warnings'].append('unverified: %s; stored value %s, but off by at most %.3g, within the cutoff '
+            'tolerance %.3g, so the cutoff keeps the optimum (no effect on the runs)' % (msg, why, err, tol))
     else:
       rec['warnings'].append('unverified: ' + msg)
   elif stored is not None:
     val = const + math.fsum(c * start.get(col, 0.) for col, c in coef.items())
     rec['start_obj'] = val
-    # Gurobi's relative gap divides by |objective value| (MIPGapAbs 1e-10 covers values near 0)
     scale = max(abs(stored), 1e-10)
+    tol = cutoff_tol(stored)
     diff = sense * (val - stored)  # > 0: the stored value is better than the start's (in the model's sense)
     rec['rel_diff'] = diff / scale
-    if diff > GAP_TOL * scale:
-      rec['flags'].append('start_worse: start value %.17g is worse than stored %s by %.3g (relative); start not '
-          'optimal, or stored value too good, which would stop runs before optimality is proven' % (val, text, diff / scale))
+    if diff > tol:
+      rec['flags'].append('start_worse: start value %.17g is worse than stored %s by %.3g, more than the cutoff '
+          'tolerance %.3g: the start is not optimal (the cutoff rejects it), or the stored value is better than '
+          'the optimum (the cutoff removes the optimum, and runs end with no solution)' % (val, text, diff, tol))
     elif -diff > AGREE_TOL * scale:
       rec['warnings'].append('start_better: start value %.17g is better than stored %s by %.3g (relative); the stored '
-          'value is not the optimum, but it is worse than it, so BestBdStop never fires and only the gap stop '
-          'applies (no effect on the runs)' % (val, text, -diff / scale))
+          'value is not the optimum, but it is worse than it, so the cutoff keeps the start and BestBdStop never '
+          'fires (no effect on the runs)' % (val, text, -diff / scale))
     elif rec.get('rounded'):
-      rec['warnings'].append('rounded (%s), but agrees with the start (within 1e-4 one way, 1e-6 the other): no effect on the runs'
-          % rec['rounded'])
+      rec['warnings'].append('rounded (%s), but agrees with the start (within the cutoff tolerance one way, 1e-6 '
+          'the other): no effect on the runs' % rec['rounded'])
   if (unknown or missing) and not missing_obj:
     rec['notes'].append('start gives %d of %d variables' % (len(cols) - len(missing), len(cols)))
   rec['status'] = 'flag' if rec['flags'] else ('warn' if rec['warnings'] else 'ok')
