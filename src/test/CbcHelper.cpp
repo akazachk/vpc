@@ -76,10 +76,18 @@ bool readMIPStartCbc(const std::string& filename, CbcModel* const cbc_model,
   std::vector<bool> listed(num_cols, false);
   char buffer[4096];
   std::string line;
-  while (input->gets(buffer, sizeof(buffer))) {
-    line += buffer;
-    if (line.empty() || line.back() != '\n') {
-      continue; // the line continues in the next buffer
+  bool at_end = false;
+  while (!at_end) {
+    if (input->gets(buffer, sizeof(buffer))) {
+      line += buffer;
+      if (line.empty() || line.back() != '\n') {
+        continue; // the line continues in the next buffer
+      }
+    } else {
+      at_end = true; // parse a last line with no newline at the end
+      if (line.empty()) {
+        break;
+      }
     }
     std::istringstream iss(line);
     line.clear();
@@ -159,14 +167,15 @@ void setStrategyForBBTestCbc(
     // Feed the solver the best bound provided
     if (use_bb_option(strategy, BB_Strategy_Options::use_best_bound)) {
       if (useBestBoundCutoffCbc(strategy, best_bound)) {
-        // With z = best_bound and t = 1e-9 * max(1, |z|), for a minimization problem:
-        // cutoff at z + t (Cbc keeps the cutoff as minimization, so for a maximization problem it is -(z - t)).
+        // With z = best_bound and t = 1e-9 * max(1, |z|): cutoff at z + t for a minimization problem.
+        // Cbc keeps the cutoff as minimization, and z is in the sense of the instance file
+        // (vpc may have negated the objective to make the problem a minimization), so the cutoff is file_sense * z + t
+        // (for a maximization file, the cutoff -(z - t)).
         // Cbc has no parameter to stop when the dual bound reaches z - t;
         // instead the absolute gap at which it stops is raised to t, if it is smaller than t
-        // (default CbcAllowableGap: 1e-6, so this only changes it when |z| > 1000)
-        const double sense = cbc_model->solver()->getObjSense(); // 1: min, -1: max
+        // (vpc sets CbcAllowableGap to 1e-10 in setIPSolverParameters)
         const double tol = bestBoundTolerance(best_bound);
-        cbc_model->setCutoff(sense * best_bound + tol);
+        cbc_model->setCutoff(params.file_obj_sense * best_bound + tol);
         cbc_model->setAllowableGap(CoinMax(cbc_model->getAllowableGap(), tol));
       }
 
@@ -182,7 +191,7 @@ void setStrategyForBBTestCbc(
         int num_missing = 0, num_unknown = 0;
         if (!readMIPStartCbc(solfile, cbc_model, start, num_missing, num_unknown)) {
           warning_msg(warnstring,
-              "Cbc: Could not read a MIP start from %s (file not readable, or the model has no column names to match); running without it.\n",
+              "Cbc: Could not read a MIP start from %s (file not readable, the model has no unique column names, or no name in the file matches the model); running without it.\n",
               solfile.c_str());
         } else {
           if (num_missing > 0 || num_unknown > 0) {
@@ -205,12 +214,13 @@ void setStrategyForBBTestCbc(
           } else {
             const double start_obj = check_model.getObjValue();
             const double sense = cbc_model->solver()->getObjSense();
+            // Compare as minimization: Cbc's value sense * start_obj with the cutoff file_sense * z + t
             const bool beyond_cutoff = useBestBoundCutoffCbc(strategy, best_bound)
-                && sense * start_obj > sense * best_bound + bestBoundTolerance(best_bound);
+                && sense * start_obj > params.file_obj_sense * best_bound + bestBoundTolerance(best_bound);
             if (beyond_cutoff) {
               warning_msg(warnstring,
                   "Cbc: MIP start from %s has objective value %.17g, beyond the cutoff from use_best_bound (best known objective value %.17g); running without it.\n",
-                  solfile.c_str(), start_obj, best_bound);
+                  solfile.c_str(), params.file_obj_sense * sense * start_obj, best_bound); // both in the file's sense
             } else {
               cbc_model->setBestSolution(start.data(), static_cast<int>(start.size()), COIN_DBL_MAX, true);
               if (cbc_model->bestSolution()) {
@@ -422,10 +432,11 @@ void doBranchAndBoundWithCbc(
       strategy, params.get(intParam::RANDOM_SEED));
   setStrategyForBBTestCbc(params, strategy, &model, best_bound);
 
-  // Cutoff from use_best_bound, in the sense of the model (setStrategyForBBTestCbc sets it as minimization)
+  // Cutoff from use_best_bound (setStrategyForBBTestCbc sets it as minimization: file_sense * z + t),
+  // in the sense and units of the model's objective values, as info.obj and info.bound report them
   const bool has_cutoff = useBestBoundCutoffCbc(strategy, best_bound);
   const double sense = model.solver()->getObjSense();
-  const double cutoff = has_cutoff ? best_bound + sense * bestBoundTolerance(best_bound) : 0.;
+  const double cutoff = has_cutoff ? sense * (params.file_obj_sense * best_bound + bestBoundTolerance(best_bound)) : 0.;
 
   model.branchAndBound(params.get(intParam::VERBOSITY) > 0 ? 3 : 0);
 

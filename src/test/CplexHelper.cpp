@@ -772,7 +772,7 @@ void doBranchAndBoundWithCplexCallable(const VPCParameters& params, int strategy
     }
   }
 
-  if (use_temp_option(params.get(intParam::TEMP), TempOptions::SAVE_IP_OPT)) {
+  if (use_temp_option(params.get(intParam::TEMP), TempOptions::SAVE_IP_OPT) && !info.cutoff_no_sol) {
     std::string dir, instname, in_file_ext;
     parseFilename(dir, instname, in_file_ext, params.get(stringParam::FILENAME),
         params.logfile);
