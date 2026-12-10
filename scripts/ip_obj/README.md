@@ -299,10 +299,16 @@ name is in the file (never a `_presolved` row). **Its values are never written i
 `data/ip_obj.csv`**: they are printed decimals with their own rounding (drayage-25-23: .solu
 101282.647018, a Gurobi proof 101282.6470184326; neos-3761878-oglio: 422769.02254 vs 422769.0225447;
 h80x6320d: 6382.099048245999 vs 6382.09904999), so written as is, a .solu value could put the cutoff
-below the true optimum. The file is used in two ways only. One row is a deliberate exception, set
-by hand (issue #112): control20-5-10-5 was stored as Excel's 4.06206E+14 and now holds the .solu
-value 406205618311810, a numerics instance where no solve was run (at this magnitude the 1e-7
-tolerance is below the spacing of doubles, 0.0625).
+below the true optimum. The file is used in two ways only. A few rows are deliberate exceptions,
+set by hand (issue #112):
+- control20-5-10-5 was stored as Excel's 4.06206E+14 and now holds the .solu value
+  406205618311810, a numerics instance where no solve was run (at this magnitude the 1e-7
+  tolerance is below the spacing of doubles, 0.0625).
+- unitcal_7 holds MIPLIB 2010's 19635558.2440195, which is 1.85e-7 above the Gurobi 14 value
+  19635558.244019315, so the cutoff cannot exclude the optimum if MIPLIB 2010's digits are right.
+- ger50-17-ptp-pop-3t (`5219.444*`) and ger50-17-trans-dfn-3t (`3968.4334*`) hold MIPLIB's best
+  known values, whose solutions were checked to be integral and feasible against the .mps; Gurobi
+  14.0.0's tight-tolerance solves reported false optima above them (5531.29 and 4110.03).
 
 **Recording each line's case (`build_list.py`).** No line is dropped because of the .solu file. A
 .solu value can sit on either side of the true optimum by more than its own printed rounding, so it
