@@ -24,7 +24,7 @@ file, with its constant) and compares it with the stored value.
         start is not optimal, or the stored value is too good and runs would stop early. Find out which.
         no_ip_obj, starred (best found, not proven; #112), unreadable start, start naming variables the
         model does not have, or a stored value that looks rounded when the start's value cannot be
-        computed and the rounding could be larger than the gap stop allows (unverified: half a unit in
+        computed and the rounding could be larger than the gap stop allows (unverified: a full unit in
         its last shown decimal, plus 1e-7, above 1e-4 * |stored|). (stops prepare_rerun.sh unless -F is given)
   WARN  start_better: the start's value is better than the stored value by more than 1e-6 (relative): the
         stored value is not the optimum, but BestBdStop then never fires, so the runs are not affected.
@@ -57,13 +57,22 @@ AGREE_TOL = 1e-6    # relative; differences below this are rounding of the start
 BBS_OFFSET = 1e-7   # GurobiHelper.cpp sets BestBdStop to the stored value minus this
 
 
-def rounding_error(text):
-  """Largest error from rounding the shown value to its last shown decimal: half a unit there."""
+def rounding_error(text, near_int=False):
+  """Largest error of the shown value: a full unit in its last shown decimal, since some stored values were
+  cut off rather than rounded (mas074 stored 11801.18572, optimum 11801.185728999995). For a value just off an
+  integer (near_int, e.g. noswot -41.00000885 for -41), at least its distance to that integer."""
   try:
-    exp = decimal.Decimal(text.strip().rstrip('*')).as_tuple().exponent
-  except (decimal.InvalidOperation, AttributeError):
+    t = text.strip().rstrip('*')
+    exp = decimal.Decimal(t).as_tuple().exponent
+    if not isinstance(exp, int):
+      return float('inf')
+    err = 10.0 ** exp
+    if near_int:
+      v = float(t)
+      err = max(err, abs(v - round(v)))
+    return err
+  except (decimal.InvalidOperation, AttributeError, OverflowError, ValueError):
     return float('inf')
-  return 0.5 * 10.0 ** exp if isinstance(exp, int) else float('inf')
 
 
 def open_text(path):
@@ -220,10 +229,12 @@ def check_pair(pr, ip_rows, rounded, inst_dir, sol_dir):
         'its value cannot be computed' % (len(cols) - len(missing), len(cols), len(missing_obj)))
     if rec.get('rounded'):
       # A rounded stored value can sit below the optimum (in the model's sense, better) by at most err.
-      # BestBdStop then fires at a gap of at most (err + 1e-7) / |stored|; if that is within MIPGap, the gap
-      # stop fires at the same point or earlier, so the rounding cannot change when a run stops.
-      err = rounding_error(text)
-      scale = max(abs(stored), 1e-10)
+      # If the start completes to the optimum (Gurobi's gap is measured against the incumbent), BestBdStop
+      # then fires at a gap of at most (err + 1e-7) / |optimum|; if that is within MIPGap, the gap stop fires
+      # at the same point or earlier, so the rounding cannot change when a run stops. |optimum| is at least
+      # |stored| - err. If the start is not optimal, analyze_rerun.py's checks after the runs show it.
+      err = rounding_error(text, near_int='near_int' in rec['rounded'])
+      scale = max(abs(stored) - err, 1e-10)
       rec['rounding_rel'] = (err + BBS_OFFSET) / scale
       if err + BBS_OFFSET > GAP_TOL * scale:
         rec['flags'].append('unverified: stored value looks rounded (%s), by up to %.3g (relative), more than the '
@@ -231,7 +242,7 @@ def check_pair(pr, ip_rows, rounded, inst_dir, sol_dir):
             % (rec['rounded'], rec['rounding_rel'], msg))
       else:
         rec['warnings'].append('unverified: %s; stored value looks rounded (%s), but by at most %.3g (relative), '
-            'within the 1e-4 gap, so the gap stop comes first (no effect on the runs)'
+            'within the 1e-4 gap, so with an optimal start the gap stop comes first (no effect on the runs)'
             % (msg, rec['rounded'], rec['rounding_rel']))
     else:
       rec['warnings'].append('unverified: ' + msg)

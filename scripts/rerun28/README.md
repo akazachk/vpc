@@ -249,16 +249,20 @@ primary setup by the search.
   worse than the stored value by more than 1e-4 (start not optimal, or stored value too good, which would
   stop runs early), a start naming variables the model does not have, and a stored value that looks rounded
   (the rules of `scripts/ip_obj/build_list.py`, or the #112 list) when the start's value cannot be computed
-  and the rounding could exceed the gap stop: half a unit in its last shown decimal, plus 1e-7, above
-  1e-4 * |stored value|. Of the 28 pairs, only bienst2 (54.6, up to 9e-4) is above that; give its exact
-  optimum, or pass `-F` once you have checked it.
+  and the rounding could exceed the gap stop: a full unit in its last shown decimal (some stored values were
+  cut off, not rounded; for a value just off an integer, at least its distance to it), plus 1e-7, above
+  1e-4 * (|stored value| - that unit). Of the 28 pairs, three are above that: bienst2 (54.6, up to 1.8e-3)
+  and neos-911970 and neos-911880 (54.76, up to 1.8e-4). Aleks's Gurobi 14 solves give 54.600000000000001,
+  54.760000000000005 and 54.759999999999991 (OPTIMAL, gap 0); once those exact values are in the
+  `_presolved` rows they no longer look rounded and pass. Until then, pass `-F` only after checking them.
   Its warnings are printed but do not stop it, because they cannot change the runs: a value that looks
   rounded but agrees with the start, a start better than the stored value (the stored value is not the
   optimum, but `BestBdStop` then never fires), and a start whose value cannot be computed because it leaves
   out variables with objective coefficients. The `.mst` files hold only the integer variables (mas074's
   start gives 147 of its 148 columns), and Gurobi solves for the rest itself. If such a stored value looks
-  rounded but by at most 1e-4 (relative, with the 1e-7 offset), `BestBdStop` can fire only where the gap
-  stop fires anyway, so it is a warning (8 pairs well below, neos-911970 and neos-911880 at 9e-5). Note that
+  rounded but by at most 1e-4 (relative, with the 1e-7 offset), then with an optimal start `BestBdStop` can
+  fire only where the gap stop fires anyway, so it is a warning (7 pairs, all below 4e-9; a start that is not
+  optimal shows up in the checks after the runs). Note that
   `scripts/ip_obj/merge_optima.py` updates the original rows of `data/ip_obj.csv`, not the `_presolved` rows
   this setup reads; the check notes when the two differ. If it flags a pair, fix the row (or the solution
   file), or pass `-F` to write the job list anyway (it overrides every flag, so read them first).
