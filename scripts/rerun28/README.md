@@ -12,11 +12,13 @@ Files:
 - `baseline_check.sh` and `compare_baseline.py`: a no-cut-only check of the 28 pairs on 2 seeds under
   Gurobi 14, compared with the screen's Gurobi 10 times (see [Gurobi version](#gurobi-version)).
 - `analyze_rerun.py`: reads the new results and applies the tests below.
+- `requirements.txt`: the Python packages the two analysis scripts need.
 
 Quick start (details in [Setup and running](#setup-and-running)):
 ```
 export VPC_DIR=/path/to/vpc                    # this repository, on branch claude/vpc-rerun-28
 cd $VPC_DIR && make release GUROBI_DIR=... GUROBI_LINK=gurobi140   # Gurobi 14; see "Build" below
+python3 -m pip install --user -r $VPC_DIR/scripts/rerun28/requirements.txt   # numpy, pandas, scipy (or a venv, or distro packages)
 $VPC_DIR/scripts/rerun28/run_test.sh           # about 5 minutes; must end with "Test passed"
 $VPC_DIR/scripts/rerun28/baseline_check.sh     # no cuts, 2 seeds, up to about 4 h; look at the flags
 cd /where/the/job/list/should/go
@@ -232,8 +234,9 @@ in the main [README](../../README.md#installation). Gurobi 14 needs GCC 8.5 or l
    and the license, `GRB_LICENSE_FILE`, if needed) in the shell that runs the jobs. A Gurobi 10 license
    does not cover 14.
 5. Check: `$VPC_DIR/Release/vpc -f $VPC_DIR/test/bm23.mps -d 2 --bb_runs=1 --bb_mode=11 --bb_strategy=536`
-   should print `# Gurobi Version 14.0` followed by the technical release digit (for example
-   `14.00` for 14.0.0) near the top and `Running B&B with Gurobi` for both arms. `run_test.sh` fails if the
+   should print `Running B&B with Gurobi` for both arms and, at the end, `Gurobi Version: 14.` followed by
+   the minor and technical release digits with no dot between them (for example `Gurobi Version: 14.01`
+   for 14.0.1). `run_test.sh` fails if the
    version is not 14.
 
 ### Instances
@@ -314,4 +317,5 @@ in the results path, so keep the job list you started with, instead of regenerat
 python3 $VPC_DIR/scripts/rerun28/analyze_rerun.py <results_dir>/<date>/rerun28 [--out rerun28_results.csv]
 ```
 It prints one row per pair, writes the full table to `rerun28_results.csv`, and ends with how many pairs
-each set confirms. It needs `numpy`, `pandas` and `scipy`.
+each set confirms. It needs `numpy`, `pandas` and `scipy` (listed in `requirements.txt`; `compare_baseline.py`
+needs `numpy` and `pandas`). `run_test.sh` checks for them before its analysis step.
