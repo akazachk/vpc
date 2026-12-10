@@ -575,15 +575,35 @@ void doBranchAndBoundWithUserCutsGurobi(const VPCParameters& params,
   }
 
   try {
+    // With vpcs_as_rows, the cuts are added to the model as rows before optimize(),
+    // and the callback adds none (it still collects the root statistics)
+    const bool cutsAsRows = use_bb_option(strategy, BB_Strategy_Options::vpcs_as_rows)
+        && cuts && cuts->sizeCuts() > 0;
+
     // Due to using the C++ interface, we need to access the variable list first
     //GRBVar* grb_vars = model.getVars();
     GurobiUserCutCallback cb = GurobiUserCutCallback(params,
         model.get(GRB_IntAttr_NumVars), model.get(GRB_DoubleAttr_ObjCon),
-        model.getVars(), cuts, addAsLazy);
+        model.getVars(), cutsAsRows ? NULL : cuts, addAsLazy);
     model.setCallback(&cb);
 
+    if (cutsAsRows) {
+      for (int cut_ind = 0; cut_ind < cuts->sizeCuts(); cut_ind++) {
+        const OsiRowCut* curr_cut = cuts->rowCutPtr(cut_ind);
+        const int num_el = curr_cut->row().getNumElements();
+        const int* ind = curr_cut->row().getIndices();
+        const double* vals = curr_cut->row().getElements();
+        GRBLinExpr lhs = 0;
+        for (int i = 0; i < num_el; i++) {
+          lhs += vals[i] * cb.grb_vars[ind[i]];
+        }
+        model.addConstr(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
+      }
+      cb.cutsAdded = true; // added as rows
+    }
+
     // Gurobi requires LazyConstraints = 1 before optimize() if the callback calls addLazy
-    if (addAsLazy && cuts && cuts->sizeCuts() > 0) {
+    if (addAsLazy && !cutsAsRows && cuts && cuts->sizeCuts() > 0) {
       model.set(GRB_IntParam_LazyConstraints, 1);
     }
 

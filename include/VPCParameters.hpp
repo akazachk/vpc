@@ -93,7 +93,8 @@ enum intParam {
   /// \li  heuristics_off = 2048,
   /// \li  heuristics_on = 4096,
   /// \li  use_best_bound = 8192,
-  /// \li  strong_branching_on = 16384
+  /// \li  strong_branching_on = 16384,
+  /// \li  vpcs_as_rows = 32768 (add the cuts to the model as rows instead of as cuts; see #BB_Strategy_Options::vpcs_as_rows)
   BB_STRATEGY, 
   BB_MODE, ///< 11: each digit says whether to branch with vpcs and with no cuts (tens and ones); branching with gmics (hundreds digit) is not supported
   NUM_INT_PARAMS ///< number of integer params
@@ -228,6 +229,12 @@ enum class BB_Strategy_Options {
   heuristics_on       = ENUM_OPTION_12, ///< in b&b, turn on heuristics for finding primal-feasible solutions
   use_best_bound      = ENUM_OPTION_13, ///< tell b&b solver to use best known obj value bound to prune subtrees
   strong_branching_on = ENUM_OPTION_14, ///< tell b&b solver to use strong branching
+  /// @brief Add the given cuts (e.g., VPCs) to the b&b model as rows before b&b starts, instead of as cuts.
+  /// Off (default): Cbc gets the cuts through a CglStored generator at the root (one pass only),
+  /// and Gurobi gets them as user cuts in its callback, at the first root node with an optimal LP.
+  /// On: Cbc adds the cuts as rows (applyCuts), which is what Cbc did before this option existed,
+  /// and Gurobi adds them as rows (addConstr) before optimize().
+  vpcs_as_rows        = ENUM_OPTION_15,
 }; /* BB_Strategy_Options */
 
 /// @brief Shortcut for checking if a bit is enabled

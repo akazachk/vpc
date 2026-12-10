@@ -1494,6 +1494,7 @@ int processArgs(int argc, char** argv) {
       {"bb_heuristics",         required_argument, 0, 'B'*'6'},
       {"bb_presolve",           required_argument, 0, 'B'*'7'},
       {"bb_strong_branching",   required_argument, 0, 'B'*'8'},
+      {"bb_vpcs_as_rows",       required_argument, 0, 'B'*'9'},
       {"cutlimit",              required_argument, 0, 'c'},
       {"disj_terms",            required_argument, 0, 'd'},
       {"disj_options",          required_argument, 0, 'D'},
@@ -1790,6 +1791,24 @@ int processArgs(int argc, char** argv) {
                       break;
                     case 1:
                       val = enable_bb_option(params.get(param), BB_Strategy_Options::strong_branching_on);
+                      break;
+                  }
+                  params.set(param, val);
+                  break;
+                }
+      case 'B'*'9': {
+                  int val;
+                  intParam param = intParam::BB_STRATEGY;
+                  if (!parseInt(optarg, val) || (val != 0 && val != 1)) {
+                    error_msg(errorstring, "Error reading binary parameter bb_vpcs_as_rows. Given value: %s.\n", optarg);
+                    exit(1);
+                  }
+                  switch (val) {
+                    case 0:
+                      val = disable_bb_option(params.get(param), BB_Strategy_Options::vpcs_as_rows);
+                      break;
+                    case 1:
+                      val = enable_bb_option(params.get(param), BB_Strategy_Options::vpcs_as_rows);
                       break;
                   }
                   params.set(param, val);
@@ -2142,7 +2161,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "--temp\n\tSet temporary options (e.g., value of 1 = do preprocessing on instance).\n";
                 helpstring += "\n# Input/output #\n";
                 helpstring += "-f file, --file=file\n\tFilename.\n";
-                helpstring += "-i val, --ip_obj=val\n\tValue of integer optimum for this instance (takes precedence over -o/--optfile).\n";
+                helpstring += "-i val, --ip_obj=val\n\tValue of integer optimum for this instance (takes precedence over -o/--optfile). The value is in the minimization sense used internally: for a maximization problem, give the negated optimum.\n";
                 helpstring += "-l logfile, --logfile=logfile\n\tWhere to print log messages.\n";
                 helpstring += "-o optfile, --optfile=optfile\n\tWhere to find integer optimum value information (a csv file formatted as \"instance_name,value\" on each row, or a .sol/.mst file to be read by CPLEX/Gurobi).\n";
                 helpstring += "--solfile=solfile\n\tWhere to find integer optimum solution information (e.g., a mst/sol file produced by Gurobi/CPLEX/etc).\n";
@@ -2176,13 +2195,14 @@ int processArgs(int argc, char** argv) {
                 helpstring += "--cbc=0/1\n";
                 helpstring += "--cplex=0/1\n";
                 helpstring += "--gurobi=0/1\n";
-                helpstring += "--use_best_bound=0/1\n";
+                helpstring += "--use_best_bound=0/1\n\tGive the b&b solver the best known IP objective value (from -i/--ip_obj or -o/--optfile) as a bound. The value is in the minimization sense: for a maximization problem, give the negated optimum.\n";
                 helpstring += "--user_cuts=0/1\n";
                 helpstring += "--bb_all_cuts=0/1\n";
                 helpstring += "--bb_gmics=0/1\n";
                 helpstring += "--bb_heuristics=0/1\n";
                 helpstring += "--bb_presolve=0/1\n";
                 helpstring += "--bb_strong_branching=0/1\n";
+                helpstring += "--bb_vpcs_as_rows=0/1\n\tSets bit vpcs_as_rows (32768) of bb_strategy. 0 (default): Cbc gets the VPCs through a CglStored cut generator in one root pass, and Gurobi gets them as user cuts in its callback. 1: the VPCs are added to the model as rows before branch-and-bound (Cbc: applyCuts, as Cbc did before this option; Gurobi: addConstr).\n";
                 helpstring += "--bb_mode={0,1,10,11}\n\tWhich branch-and-bound experiments to run (ones = no cuts, tens = vpcs). Branching with GMICs (hundreds digit) is not supported.\n";
                 helpstring += "--bb_timelimit=num seconds\n\tNumber of seconds allotted to the solver to run branch-and-bound tests.\n";
                 helpstring += "\n# Other options #\n";
