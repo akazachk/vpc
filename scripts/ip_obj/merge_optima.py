@@ -32,10 +32,11 @@ A proven row is flagged and not written (and the summary says why) when:
      therefore always flagged; for a stored "*" value that the new value beats, the flag says it
      beats the best known value);
   5. the new value would tighten the cutoff (below the stored value for a minimization model, above
-     it for a maximization model) and the solve did not use
-     IntFeasTol <= 1e-9 and FeasibilityTol <= 1e-9 (solve_optima.py's defaults). A tolerance-level
-     solution can sit just below the exact optimum (e.g., 46.74999866786624 for 46.75), and the
-     1e-7 cutoff would then cut off the exact optimum; a looser value is harmless.
+     it for a maximization model) and the solve did not use IntFeasTol <= 1e-9 (solve_optima.py's
+     default). A tolerance-level solution can sit just below the exact optimum (e.g.,
+     46.74999866786624 for 46.75), and the 1e-7 cutoff would then cut off the exact optimum; a
+     looser value is harmless. FeasibilityTol does not count: rule 3 checks the solution's
+     violations, and FeasibilityTol=1e-9 gave wrong optima on Gurobi 14.0.0 (issue #131).
   6. the new value tightens the cutoff by any amount but lies within 1e-3 of a unit in the
      stored value's last digit (e.g., 46.74999866786624 for 46.75, or 2984.4999999 for 2984.5),
      even with tight tolerances: with large objective coefficients, violations within 1e-9 can move
@@ -124,7 +125,7 @@ REL_TOL = 1e-9     # proven: |objective - bound| <= REL_TOL * max(1, |objective|
 NOOP_REL = 1e-12   # new value within this (relative) of the stored one: leave the row as it is
 VIO_TOL = 1e-9     # largest violation accepted (MaxVio)
 CUTOFF_TOL = 1e-7  # vpc's cutoff tolerance around the stored value
-TIGHT_TOL = 1e-9   # IntFeasTol and FeasibilityTol at most this count as tight
+TIGHT_TOL = 1e-9   # IntFeasTol at most this counts as tight (FeasibilityTol does not count; issue #131)
 NEAR_ROUND = 1e-3  # rule 6: a tightening within this fraction of a unit in the stored value's last digit
 PRES_SUFFIX = '_presolved'
 
@@ -168,13 +169,11 @@ def parse_params(text):
 
 
 def tight_tolerances(row):
-    """True if the solve used IntFeasTol <= 1e-9 and FeasibilityTol <= 1e-9."""
-    p = parse_params(row.get('params'))
-    for key in ('intfeastol', 'feasibilitytol'):
-        x = fnum(p.get(key))
-        if x is None or x > TIGHT_TOL:
-            return False
-    return True
+    """True if the solve used IntFeasTol <= 1e-9. FeasibilityTol does not count: rule 3 checks the
+    solution's violations (MaxVio <= 1e-9) whatever it was, and FeasibilityTol=1e-9 made Gurobi
+    14.0.0 report wrong optima (issue #131)."""
+    x = fnum(parse_params(row.get('params')).get('intfeastol'))
+    return x is not None and x <= TIGHT_TOL
 
 
 def tightens(new, stored_num, sense):
@@ -451,7 +450,7 @@ def check_row(name, new, stored, stored_num, row, sense, kept=True):
     if sense not in (1, -1):
         return 'model sense unknown or differs between solves; solve again', False
     if tightens(new, stored_num, sense) and not tight_tolerances(row):
-        return 'would tighten the cutoff, but IntFeasTol/FeasibilityTol were not <= %g (%s)' % (
+        return 'would tighten the cutoff, but IntFeasTol was not <= %g (%s)' % (
             TIGHT_TOL, row.get('params') or 'no params recorded'), False
     soft = []
     if not consistent_with_stored(new, stored):

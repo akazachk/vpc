@@ -198,8 +198,9 @@ write it) when:
    value, give or take one unit in that place (for a stored `*` value that the new value beats,
    the flag says it beats the best known value);
 5. the new value would tighten the cutoff (lower for a minimization model, higher for a
-   maximization model) and the solve did not use
-   IntFeasTol ≤ 1e-9 and FeasibilityTol ≤ 1e-9 (a looser value is harmless);
+   maximization model) and the solve did not use IntFeasTol ≤ 1e-9 (a looser value is harmless;
+   FeasibilityTol does not count, since rule 3 checks the violations and FeasibilityTol=1e-9 gave
+   wrong optima, issue #131). Below, "tight" means IntFeasTol ≤ 1e-9;
 6. the new value tightens the cutoff, by any amount, but lies within 1e-3 of a unit in the stored
    value's last digit (e.g., 46.74999866786624 for 46.75, or 2984.4999999 for 2984.5), even with
    the tight tolerances: with large objective coefficients, violations within 1e-9 can still move
