@@ -15,7 +15,7 @@ because of it and none of its values is written; see
 | --- | --- |
 | `rounded_instances.csv` | the list: one line per original-model row of `data/ip_obj.csv` to recompute (356 lines), easiest first |
 | `build_list.py` | rebuilds the list from the repository, and with `--instance-dir` checks which files are on disk |
-| `solve_optima.py` | solves the list with Gurobi to gap 0 with tight tolerances, appending to a CSV; resumable, parallel, pinned |
+| `solve_optima.py` | solves the list with Gurobi to gap 0 with a tight integrality tolerance, appending to a CSV; resumable, parallel, pinned |
 | `merge_optima.py` | writes the proven optima into `data/ip_obj.csv`, cross-checking them against the .solu file (standard library only) |
 | `solu.py` | reads a MIPLIB .solu file and an MPS file's objective sense; the rules that compare .solu values with stored and solved ones (used by all three scripts) |
 | `../../data/miplib2017-v38.solu` | MIPLIB 2017's solution file, v38 (1065 instances) |
@@ -100,13 +100,27 @@ nohup python3 scripts/ip_obj/solve_optima.py --list ~/rounded_instances.csv \
 tail -f ~/ip_obj_solves.out
 ```
 
-- **Tolerances.** Every solve uses MIPGap=0, MIPGapAbs=0 and, by default, IntegralityFocus=1,
-  IntFeasTol=1e-9, FeasibilityTol=1e-9. With Gurobi's default tolerances (1e-5, 1e-6) an "optimal"
-  solution can sit just below the exact optimum (e.g., 46.74999866786624 for 46.75), and the 1e-7
-  cutoff would then cut off the exact optimum. `--param Name=Value` overrides any of these (and sets
+- **Tolerances.** Every solve uses MIPGap=0, MIPGapAbs=0 and, by default, IntegralityFocus=1 and
+  IntFeasTol=1e-9. With Gurobi's default IntFeasTol (1e-5) an "optimal" solution can sit just below
+  the exact optimum (e.g., 46.74999866786624 for 46.75), and the 1e-7 cutoff would then cut off the
+  exact optimum. FeasibilityTol stays at Gurobi's default (1e-6); the merge accepts constraint and
+  bound violations up to that FeasibilityTol, integrality violations up to 1e-9, and holds a value
+  that tightens the cutoff to violations within 1e-9 (step 6, rules 3 and 10). `--param Name=Value` overrides any of these (and sets
   any other Gurobi parameter, e.g. `--param NumericFocus=1`); the row's `params` column records what
-  was used. On 22 small models from `data/instances`, the tight tolerances gave the same objective as
-  the defaults up to the last one or two digits, in about the same time (noswot: 136 s vs 70 s).
+  was used. On 22 small models from `data/instances`, IntFeasTol=1e-9 and FeasibilityTol=1e-9 gave
+  the same objective as the defaults up to the last one or two digits, in about the same time
+  (noswot: 136 s vs 70 s).
+- **Do not set FeasibilityTol=1e-9** (issue #131). The first full run used it, and Gurobi 14.0.0
+  (build v14.0.0rc1) then reported wrong optima at gap 0 with no warning. On ger50-17-ptp-pop-3t
+  (600 s, one thread), the defaults, IntegralityFocus=1 alone and IntFeasTol=1e-9 alone all end at
+  the time limit with a gap of about 1.65% (best about 5265.9), while FeasibilityTol=1e-9 alone
+  reports 7303.94 as optimal, and IntFeasTol=1e-9 with FeasibilityTol=1e-9 (with or without
+  IntegralityFocus=1) reports 5531.29 as optimal in about 6 s. MIPLIB's best known solution,
+  5219.444, is exactly integral and feasible for the same file. ger50-17-trans-dfn-3t did the same
+  (4110.03 "optimal", MIPLIB's 3968.4334 exactly feasible). `merge_optima.py` therefore does not
+  count an OPTIMAL row from a solve with FeasibilityTol ≤ 1e-9 as a proof (step 6, rule 9): an
+  instance proven only that way is flagged, solve again. Write a rerun to a new `--out` file
+  (step 5).
 - **Memory.** `--mem-limit-gb` sets Gurobi's SoftMemLimit per solve; a solve that reaches it ends
   with status MEM_LIMIT instead of taking the machine down. 12 GB × 8 jobs fits a 128 GB machine with
   room to spare; set it to about (RAM − 16 GB) / jobs for rupert's actual RAM (`free -g`).
@@ -157,10 +171,16 @@ python3 scripts/ip_obj/solve_optima.py --list ~/rounded_instances.csv \
 (`--retry` takes any statuses, e.g. `TIME_LIMIT,MEM_LIMIT,ERROR`; the new rows are appended, and the
 last row of an instance decides whether it is done.)
 
+**After issue #131:** a file written with FeasibilityTol=1e-9 (the first full run) holds proofs
+that may be false; `merge_optima.py` no longer counts them (rule 9 in step 6). A rerun with the
+current defaults into that file skips every instance already in it, so write the rerun to a new
+`--out` file. Merging both files together is fine: the new proofs decide, and an instance proven
+only in the old file is flagged, solve again.
+
 **An output file from the first version of the script** (without the `max_vio`, `params`, ...
 columns) is upgraded in place on the next run: the old file is copied to `<out>.v1.bak`, the header
-gets the new columns, the old rows are kept, and their instances are solved again with the tight
-tolerances (the merge does not use the old rows; see step 6).
+gets the new columns, the old rows are kept, and their instances are solved again with the default
+parameters above (the merge does not use the old rows; see step 6).
 
 ### 6. Merge into `data/ip_obj.csv` (dry run first)
 
@@ -175,19 +195,26 @@ was not read from a gurobi_cl log (an instance proven only by such a log is neve
 flagged, solve again, when the stored value's cutoff may exclude the log's value, whatever its 13th
 digit; from 1e6 in magnitude up, 13 digits cannot certify a 1e-7 cutoff, so most such instances
 are flagged there). A tightening within two units in the last place or 1e-12 (relative) of the
-stored value is not written, and the stored value stays (already exact), unless the stored cutoff
-excludes a proof; rule 6 then judges it only when it would be written (rule 5 still flags a loose
+stored value, or a loosening within the same that the stored cutoff covers, is not written, and
+the stored value stays (already exact), unless the stored cutoff excludes a proof; rule 6 then judges it only when it would be written (rule 5 still flags a loose
 solve, solve again, if another flag is raised). The merge then **flags** it (prints it with the reason and does not
 write it) when:
 1. it comes from the first version of `solve_optima.py` (no violations or tolerances recorded);
 2. the solved file is not an original model (by its name or folders);
-3. the solution's largest violation (`max_vio`) is missing or above 1e-9;
+3. the solution's violations are missing or too large (issue #134): `int_vio` must be at most
+   1e-9, and `constr_vio`, `bound_vio` and `max_vio` at most the FeasibilityTol in that row's
+   `params` (1e-6, Gurobi's default, if none is named; capped at 1e-6 and never below 1e-9), since
+   Gurobi counts a solution within FeasibilityTol as feasible. A violation equal to it passes (a
+   `constr_vio` of `1e-06` with FeasibilityTol=1e-6, as for momentum2). A row without all three of
+   `constr_vio`, `bound_vio` and `int_vio` needs `max_vio` ≤ 1e-9, as before;
 4. the new value disagrees with the stored one beyond rounding: rounding the new value to the
    stored value's last digit (for E notation, its last significant digit) must give the stored
-   value, give or take one unit in that place;
+   value, give or take one unit in that place (for a stored `*` value that the new value beats,
+   the flag says it beats the best known value);
 5. the new value would tighten the cutoff (lower for a minimization model, higher for a
-   maximization model) and the solve did not use
-   IntFeasTol ≤ 1e-9 and FeasibilityTol ≤ 1e-9 (a looser value is harmless);
+   maximization model) and the solve did not use IntFeasTol ≤ 1e-9 (a looser value is harmless;
+   FeasibilityTol does not count, since rules 3 and 10 check the violations and FeasibilityTol=1e-9
+   gave wrong optima, issue #131). Below, "tight" means IntFeasTol ≤ 1e-9;
 6. the new value tightens the cutoff, by any amount, but lies within 1e-3 of a unit in the stored
    value's last digit (e.g., 46.74999866786624 for 46.75, or 2984.4999999 for 2984.5), even with
    the tight tolerances: with large objective coefficients, violations within 1e-9 can still move
@@ -199,7 +226,7 @@ write it) when:
    and the weakest cutoff among them is the value written (with no tight solve, the weakest valid
    one). Any other solve (loose, first-version, with no `max_vio`, or an OPTIMAL value read from a
    `gurobi_cl` log, if weaker whatever its 13th digit; unless the wrong variant or a
-   violation above 1e-9 rules it out) is flagged too if it proves a weaker value than that, or a
+   violation beyond rule 3 rules it out) is flagged too if it proves a weaker value than that, or a
    value that the cutoff of the value that stays (stored or written, ± 1e-7 in double) would
    exclude; above about 1e8 in magnitude, float noise alone can exceed that 1e-7. Loose tolerances
    can make a value too strong, never too weak, so such a proof points to an error in the value that
@@ -207,7 +234,25 @@ write it) when:
    proof, and otherwise the stays note below says the stored cutoff excludes it. Whenever a row is flagged, the report also says if the stored value, which then
    stays, has a cutoff that excludes a proven value (with the model sense unknown, one more than 1e-7
    away);
-8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section).
+8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section);
+9. the only proofs come from solves that set FeasibilityTol ≤ 1e-9 (issue #131; a `gurobi_cl` log's
+   included). Such a row is not a proof: with another proof, that one decides and this row is set
+   aside; without one, the instance is flagged, solve again with FeasibilityTol at its default, and
+   the stored value stays, even when it equals the solved value. The solution of such a solve still
+   counts as a solution, as for an unproven solve: the flag adds what the checks under **Unproven
+   solves** below find (a better solution, a bound beyond the stored cutoff, a best found value that
+   would otherwise be written), and against another proof a better solution counts for rule 7. A
+   row that rules 1-3 rule out is flagged with that reason, as before. Only FeasibilityTol ≤ 1e-9 counts
+   (the setting that failed); values up to Gurobi's default 1e-6 are untested. Rows already in
+   `data/ip_obj.csv` are not changed by this; it only decides what a merge writes.
+10. the new value tightens the cutoff and the solution violates a constraint or bound by more than
+    1e-9 (issue #134). Rule 3 lets such a solution prove a value, but a slightly infeasible
+    solution can be better than the optimum, so a value that loosens the cutoff (or keeps it) may
+    rest on it and a tightening waits for a look (can accept). The stored value, which is weaker,
+    stays until then. In the FeasibilityTol 1e-6 rerun of the 61 flagged rows, six proofs do this
+    (leo1, neos-3699377-maori, neos-3703351-marne, neos-3734794-moppy, neos-799711, ns2017839), each
+    less than a unit in the stored value's last digit below it; the five with an `=opt=` value in
+    the MIPLIB 2017 `.solu` file match it to its printed digits. A tightening within float noise of a stored value that stays is exempt.
 
 The objective sense comes from the backend (gurobipy's ModelSense); for `gurobi_cl` rows it is read
 from the MPS file's `OBJSENSE` section. "Weakest" needs the sense, so a row whose sense is unknown,
@@ -215,9 +260,11 @@ or whose valid solves disagree on it, is flagged and cannot be accepted (solve a
 counts as already exact and is not written when its text equals the stored one; when it tightens the
 cutoff by at most two units in the last place of a double or 1e-12 relative (e.g., 788.263 vs
 788.2629999999999 for a minimization model); or when it loosens it by at most two units in the last
-place and the cutoff built from the stored value (stored + 1e-7 for min, − 1e-7 for max, computed in
-double) still covers it. Every other loosening is written: above about 1.07e9, stored + 1e-7 equals
-stored in double, so even one unit in the last place would cut off the optimum. A row that fails
+place or 1e-12 relative and the cutoff built from the stored value (stored + 1e-7 for min, − 1e-7
+for max, computed in double) still covers it (e.g., bley_xs2's 1051266.38 vs 1051266.3800000027,
+issue #128). Every other loosening is written: from about 1e5 in magnitude, 1e-12 relative exceeds
+1e-7, so the cutoff test decides, and above about 1.07e9, stored + 1e-7 equals stored in double, so
+even one unit in the last place would cut off the optimum. A row that fails
 rules 1-3 is reported as flagged, never as already exact. `_presolved` rows are never written; the
 summary counts them as "not re-solved (presolved; redo after Gurobi 14 presolve)".
 
@@ -227,16 +274,61 @@ optimum, so the new value is meant to differ. It also flags real errors in the s
 test on the models in `data/instances`, bell4 stores 18541484.24 and Gurobi 14 proves 18541484.198).
 
 **`--accept-flagged name1,name2`** writes flagged rows after a look, but only for the flags that
-judge the value: rules 4, 6, 7 and 8 (the report marks them `[can accept]`). Accept one if its row
-in the solve file is OPTIMAL with gap 0, `max_vio` ≤ 1e-9 and the tight `params`, and the stored
+judge the value: rules 4, 6, 7, 8 and 10 (the report marks them `[can accept]`). Accept one if its row
+in the solve file is OPTIMAL with gap 0, violations within rule 3 and IntFeasTol ≤ 1e-9 in `params` (and
+not from a solve with FeasibilityTol ≤ 1e-9, which rule 9 sets aside), and the stored
 value is plausibly a tolerance artifact or a typo; for rule 7 the weakest tight row is written (with
-no tight solve, the weakest valid row). Rules 1, 2, 3 and 5 are about how the row was solved and
+no tight solve, the weakest valid row). Rules 1, 2, 3, 5 and 9 are about how the row was solved and
 cannot be accepted (`[solve again]`; `--accept-flagged` is ignored for them, and the report says
 so): solve those again. Accepted rows are listed under `Accepted:` with their flags, including a row
 whose stored value is kept because the solved value is within float noise of it. A stored value
 whose cutoff excludes a proof is never kept as float noise; accepting its flag writes the solved
 value, which may then be a tightening within float noise (judged by rule 6, not exempt), so check the
 value. Names given to `--accept-flagged` that match no flagged row are listed.
+
+**Unproven solves (time limit, ...).** Solvers often find the optimum long before they prove it,
+so an instance that no solve proved can still be refined from the best solution its unproven solves
+found. A solve counts if it passes rules 1-3, was tight (IntFeasTol ≤ 1e-9), recorded the model sense and
+found a solution that was not read from a `gurobi_cl` log and violates nothing by more than 1e-9
+(rule 3's looser bound for constraints and bounds is for proofs only). The best of those values v
+is used (the lowest for a minimization model; everything below mirrors for maximization). A
+feasible solution is not better than the optimum, so v's cutoff (v + 1e-7) does not cut the
+optimum off. With stored value s:
+- v below s beyond rule 4's rounding: flagged, solve again (s is not the optimum). If s has a `*`
+  (best known, not proven), a better solution is no contradiction: s is kept, since its cutoff
+  admits v;
+- v within s's cutoff (v ≤ s + 1e-7 in double, or below s within its rounding): s is kept, since
+  its cutoff already admits a solution;
+- v above s + 1e-7 and v rounds to s at s's last digit (within half a unit, half to even, of the
+  exact double): v is written **with a `*`** and listed under **Updated (best found, not
+  proven)**. Two exceptions keep s: s does not look rounded to `build_list.py` (an integer such as
+  12 is likely exact, so 12.3 found at a time limit does not replace it; the closing note lists
+  such rows, since s's cutoff excludes v), or a `gurobi_cl` log proves a value that s's cutoff
+  admits. Rounding to s is stricter than rule 4's one unit, and v's cutoff is safe either way.
+  If v is above the optimum, it differs from s by less than half a unit of s's last digit, so it
+  distorts measures such as the gap closed by no more than the stored rounding already did, and
+  BestBdStop (bound ≥ v − 1e-7) fires a little later. That assumes s was rounded: where s was exact
+  but looks rounded (misc01 stores 563.5), a time-limit solution such as 563.53 replaces the exact
+  optimum with `563.53*`, whose cutoff is still safe. The `*` keeps it apart from proven values.
+  Keep such instances on the list you solve: a later proof that beats the `*` value beyond its
+  rounding is flagged by rule 4 as beating the best known value (`[can accept]`; accept it only
+  after checking the proof, since a proof of the wrong model would look the same). The `*` stays
+  after an accepted proof, as for any `*` row (the report's closing note lists them);
+- v further above s: s is kept, and the report says that s's cutoff excludes v: either the solve
+  has not reached the optimum or s is too strong (as for near-integer values like noswot's
+  -41.00000885); only a proof decides. These rows are also listed in a note at the end of the
+  report, without `-v`.
+
+The best bounds of unproven tight solves (IntFeasTol ≤ 1e-9) are evidence too: a bound above the
+cutoff that stays (s + 1e-7, or v + 1e-7 when v is written) means that cutoff excludes the optimum,
+or the solves disagree, and the row is flagged, solve again. A bound within float noise of the
+cutoff (four units in the last place of the stored value) does not count. Solves that disagree on
+the model sense are flagged too. For a proven row, a bound beyond the cutoff of the value that
+stays, or unproven solves of another model sense, are flagged, solve again, and an unproven
+solution better than the proven value (beyond the tolerance within which proofs agree) is flagged
+like rule 7 (can accept). Apart from that rule-7 case, none of these flags can be accepted.
+In the report, these flags name the value they are about ("best found",
+"bound") in place of "solved".
 
 The merge changes only the value field of the rows it updates, written with `repr()` (the shortest
 text that reads back as the same double; an integral value as an integer), keeps a trailing `*`, and
@@ -253,7 +345,16 @@ name is in the file (never a `_presolved` row). **Its values are never written i
 `data/ip_obj.csv`**: they are printed decimals with their own rounding (drayage-25-23: .solu
 101282.647018, a Gurobi proof 101282.6470184326; neos-3761878-oglio: 422769.02254 vs 422769.0225447;
 h80x6320d: 6382.099048245999 vs 6382.09904999), so written as is, a .solu value could put the cutoff
-below the true optimum. The file is used in two ways only.
+below the true optimum. The file is used in two ways only. A few rows are deliberate exceptions,
+set by hand (issue #112):
+- control20-5-10-5 was stored as Excel's 4.06206E+14 and now holds the .solu value
+  406205618311810, a numerics instance where no solve was run (at this magnitude the 1e-7
+  tolerance is below the spacing of doubles, 0.0625).
+- unitcal_7 holds MIPLIB 2010's 19635558.2440195, which is 1.85e-7 above the Gurobi 14 value
+  19635558.244019315, so the cutoff cannot exclude the optimum if MIPLIB 2010's digits are right.
+- ger50-17-ptp-pop-3t (`5219.444*`) and ger50-17-trans-dfn-3t (`3968.4334*`) hold MIPLIB's best
+  known values, whose solutions were checked to be integral and feasible against the .mps; Gurobi
+  14.0.0's solves with FeasibilityTol=1e-9 reported false optima above them (5531.29 and 4110.03).
 
 **Recording each line's case (`build_list.py`).** No line is dropped because of the .solu file. A
 .solu value can sit on either side of the true optimum by more than its own printed rounding, so it
@@ -265,8 +366,8 @@ models) is below Gurobi's optimum, so only a solve can fix it. The list records 
 
 | case | when | lines | on the list? |
 | --- | --- | --- | --- |
-| `solu_opt` | `=opt=` with more digits than the stored value, agreeing with it within rounding (rule 4 above) | 167 | kept |
-| `solu_same` | `=opt=` equal to the stored value, no extra digits | 81 | kept |
+| `solu_opt` | `=opt=` with more digits than the stored value, agreeing with it within rounding (rule 4 above) | 166 | kept |
+| `solu_same` | `=opt=` equal to the stored value, no extra digits | 82 | kept |
 | `solu_mismatch` | `=opt=` that disagrees beyond rounding | 3 | kept |
 | `solu_best` | `=best=` (also `=inf=`, `=unbd=`, `=unkn=`) | 26 | kept |
 | (none) | no entry: the older sets, and 2 miplib2017 rows | 79 | kept |
@@ -339,8 +440,8 @@ if (counts are of the 356 lines on the list):
 | --- | --- | --- |
 | `dec<=4` | non-integer with 1-4 decimals (the criterion in issue #112) | 221 |
 | `dec5-6` | non-integer with 5 or 6 decimals and fewer than 13 significant digits: rounding at the last digit can be off by 5e-6 or 5e-7, more than the 1e-7 tolerance. Many fill exactly 11 characters, the width of Excel's "General" format (the file is an Excel export: BOM, CRLF), e.g. a1c1s1's 11503.44413. With 13 or more digits (e.g., 13796452423.08137) the value is full precision | 99 |
-| `enotation` | E notation (e.g., bmocbd's -3.2041E+13), i.e., Excel cut it to 5-6 significant digits | 9 |
-| `wide_int` | integer with 10 or more digits, which in 11 characters cannot show a fraction (neos-1225589 stores 1231065192; Gurobi 10 found 1231065191.85) | 19 |
+| `enotation` | E notation (e.g., bmocbd's -3.2041E+13), i.e., Excel cut it to 5-6 significant digits | 8 |
+| `wide_int` | integer with 10 or more digits, which in 11 characters cannot show a fraction (neos-1225589 stores 1231065192; Gurobi 10 found 1231065191.85) | 20 |
 | `near_int` | non-integer within 1e-4 of an integer, at most 11 digits: a solver's tolerance-level output (noswot stores -41.00000885; the optimum is -41, so the stored value is below the optimum) | 14 |
 
 (A line can have two reasons.) Values with 7 or more decimals are otherwise kept: their rounding error
