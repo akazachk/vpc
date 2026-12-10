@@ -25,8 +25,13 @@ A proven row is flagged and not written (and the summary says why) when:
      tolerances and the file used (columns max_vio, params, file_variant missing);
   2. the solved file is not the listed variant (an original row solved from a file that is, by its
      name or folders, a presolved model; see instance_paths.py);
-  3. the solution's largest violation (MaxVio, or a larger recorded ConstrVio, BoundVio or IntVio)
-     is missing or above 1e-9;
+  3. the solution's violations are missing or too large: the integrality violation (IntVio) must
+     be at most 1e-9, and the constraint and bound violations (ConstrVio, BoundVio, and MaxVio,
+     which covers all three) at most the FeasibilityTol of that solve (read from its params, 1e-6,
+     Gurobi's default, if none is named; never more than 1e-6 and never less than 1e-9), since
+     Gurobi treats a solution within FeasibilityTol as feasible (issue #134). The boundary counts as
+     within: a violation recorded as 1e-06 passes with FeasibilityTol=1e-6. A row that does not
+     record ConstrVio, BoundVio and IntVio needs MaxVio <= 1e-9, as before;
   4. the new value disagrees with the stored one beyond rounding: rounding the new value to the
      stored value's last digit (for E notation, its last significant digit) must give the stored
      value, allowing one unit in that place (near-integer values such as noswot's -41.00000885 are
@@ -36,13 +41,18 @@ A proven row is flagged and not written (and the summary says why) when:
      it for a maximization model) and the solve did not use IntFeasTol <= 1e-9 (solve_optima.py's
      default). A tolerance-level solution can sit just below the exact optimum (e.g.,
      46.74999866786624 for 46.75), and the 1e-7 cutoff would then cut off the exact optimum; a
-     looser value is harmless. FeasibilityTol does not count: rule 3 checks the solution's
-     violations, and FeasibilityTol=1e-9 gave wrong optima on Gurobi 14.0.0 (issue #131).
+     looser value is harmless. FeasibilityTol does not make a solve tight: rules 3 and 10 check the
+     solution's violations, and FeasibilityTol=1e-9 gave wrong optima on Gurobi 14.0.0 (issue #131).
   6. the new value tightens the cutoff by any amount but lies within 1e-3 of a unit in the
      stored value's last digit (e.g., 46.74999866786624 for 46.75, or 2984.4999999 for 2984.5),
      even with tight tolerances: with large objective coefficients, violations within 1e-9 can move
      the objective by more than 1e-7, and a tightening of less than 1e-7 leaves almost no slack
      below a round stored value that is more likely the exact optimum.
+ 10. the new value tightens the cutoff and the solution violates a constraint or bound by more
+     than 1e-9 (allowed by rule 3 up to FeasibilityTol; issue #134): a slightly infeasible solution
+     can be better than the optimum, so a value that does not tighten the cutoff may rest on it,
+     but a tightening waits for a look (can accept; the stored value, weaker, stays until then). A
+     tightening within float noise of a stored value that stays is exempt.
 A solve that set FeasibilityTol <= 1e-9 proves nothing (issue #131): Gurobi 14.0.0 reported wrong
 optima at gap 0 with it (ger50-17-ptp-pop-3t "optimal" at 5531.29, against a clean 5219.444
 solution). Such an OPTIMAL row (a gurobi_cl log's included) is set aside (rule 9): if another
@@ -70,7 +80,7 @@ decide; the weakest cutoff among them is written (with no tight solve, the weake
 Flagged (can be accepted): tight solves that disagree with each other by more than min(1e-7, 1e-9 *
 max(1, |v|)) (never below float noise), and any other solve (loose, first-version, with no max_vio,
 or an OPTIMAL value read from a gurobi_cl log, if weaker whatever its 13th digit; unless the wrong variant
-or a violation above 1e-9 rules it out) that proves a weaker value than the one written, or a value
+or a violation beyond rule 3 rules it out) that proves a weaker value than the one written, or a value
 that the cutoff of the value that stays (stored or written, +/- 1e-7 in double) would exclude, since
 loose tolerances can make a value too strong but not too weak. Whenever a row is flagged, the report
 also says if the stored value, which then stays, has a cutoff that excludes a proven value (with the
@@ -83,7 +93,7 @@ Instances that no solve proved (time limit and so on) may still be refined from 
 of their unproven solves (use_incumbent()): only solves that pass rules 1-3, used tight tolerances,
 recorded the model sense and found a solution (not one read from a gurobi_cl log) count, and the
 best of their solution values v is used (lowest for a minimization model). A feasible solution is
-not better than the optimum (up to the 1e-9 tolerances), so v's cutoff (v + 1e-7 for min) does
+not better than the optimum (up to its violations, rule 3), so v's cutoff (v + 1e-7 for min) does
 not exclude it. For a minimization model (mirrored for maximization), with stored value s:
   - v < s beyond rule 4's rounding: flagged, solve again (s is not the optimum), unless s has a
     "*" (best known, not proven), which a better solution may beat: s is kept;
@@ -115,9 +125,10 @@ rounding). Rows whose =opt= value disagrees with the stored value beyond roundin
 are listed for information. .solu values are never used for _presolved rows.
 
 --accept-flagged NAME,... writes named flagged rows anyway, after a look, but only for the flags
-that judge the value: rule 4 (rounding), rule 6 (near-round tightening), solves that disagree, and
-a solve that disagrees with the .solu file. Rules 1, 2, 3 and 5 concern how the row was solved and
-cannot be accepted: solve it again, and neither can a row proven only with FeasibilityTol <= 1e-9.
+that judge the value: rule 4 (rounding), rule 6 (near-round tightening), rule 10 (a tightening that
+rests on violations above 1e-9), solves that disagree, and a solve that disagrees with the .solu
+file. Rules 1, 2, 3 and 5 concern how the row was solved and cannot be accepted: solve it again,
+and neither can a row proven only with FeasibilityTol <= 1e-9.
 The report marks each flag "can accept" or "solve again".
 """
 import argparse
@@ -136,7 +147,8 @@ from solu import (DEFAULT_SOLU, classify_solu, consistent_with_stored, parse_sol
 BOM = b'\xef\xbb\xbf'
 REL_TOL = 1e-9     # proven: |objective - bound| <= REL_TOL * max(1, |objective|)
 NOOP_REL = 1e-12   # new value within this (relative) of the stored one: leave the row as it is
-VIO_TOL = 1e-9     # largest violation accepted (MaxVio)
+VIO_TOL = 1e-9     # largest integrality violation accepted (rule 3); any larger violation flags a tightening (rule 10)
+FEAS_DEFAULT = 1e-6  # Gurobi's default FeasibilityTol: the most a constraint or bound violation may reach (issue #134)
 CUTOFF_TOL = 1e-7  # vpc's cutoff tolerance around the stored value
 TIGHT_TOL = 1e-9   # IntFeasTol at most this counts as tight (FeasibilityTol does not count; issue #131)
 SUSPECT_FEAS = 1e-9  # a solve with FeasibilityTol at most this proves nothing (issue #131)
@@ -183,9 +195,9 @@ def parse_params(text):
 
 
 def tight_tolerances(row):
-    """True if the solve used IntFeasTol <= 1e-9. FeasibilityTol does not count: rule 3 checks the
-    solution's violations (MaxVio <= 1e-9) whatever it was, and FeasibilityTol=1e-9 made Gurobi
-    14.0.0 report wrong optima (issue #131)."""
+    """True if the solve used IntFeasTol <= 1e-9. FeasibilityTol does not count: rules 3 and 10 check
+    the solution's violations whatever it was, and FeasibilityTol=1e-9 made Gurobi 14.0.0 report
+    wrong optima (issue #131)."""
     x = fnum(parse_params(row.get('params')).get('intfeastol'))
     return x is not None and x <= TIGHT_TOL
 
@@ -194,7 +206,7 @@ def suspect_solve(row):
     """True if the solve set FeasibilityTol <= 1e-9 (the last setting in params wins): Gurobi 14.0.0
     then reported wrong optima at gap 0 (issue #131: ger50-17-ptp-pop-3t "optimal" at 5531.29 and at
     7303.94 against a clean 5219.444 solution), so its optimality proof is not trusted. Its solution
-    is still a solution: with violations within 1e-9 it counts as a best found value. The best
+    is still a solution: with violations within rule 3 it counts as a best found value. The best
     bound of such a solve that stopped early (time limit) still counts in the bound checks, which
     can only add flags, never write a value. Values above 1e-9 and below Gurobi's default 1e-6 are
     untested and do not count (SUSPECT_FEAS)."""
@@ -250,8 +262,7 @@ def row_sense(row):
 
 def row_vio(row):
     """The solution's largest violation: max_vio, or a larger constr_vio, bound_vio or int_vio if
-    one is recorded (None without max_vio). FeasibilityTol no longer guards the constraints
-    (issue #131), so every recorded violation counts."""
+    one is recorded (None without max_vio). Rule 10 flags a tightening when this is above 1e-9."""
     vio = fnum(row.get('max_vio'))
     if vio is None:
         return None
@@ -259,12 +270,45 @@ def row_vio(row):
     return max([vio] + [x for x in parts if x is not None])
 
 
-def valid_solve(name, row):
-    """True if the row passes rules 1-3 (current format, listed variant, violation recorded and
-    within 1e-9)."""
+def feas_allowance(row):
+    """Rule 3's bound on constraint and bound violations: the solve's FeasibilityTol (the last
+    setting in params wins; Gurobi's default 1e-6 if none is named), at most 1e-6 and at least
+    1e-9 (issue #134)."""
+    x = fnum(parse_params(row.get('params')).get('feasibilitytol'))
+    if x is None or x < 0:
+        x = FEAS_DEFAULT
+    return max(VIO_TOL, min(x, FEAS_DEFAULT))
+
+
+def vio_problem(row):
+    """Why rule 3 rules the row out ('' if it does not; None if no violation is recorded). The
+    integrality violation must be at most 1e-9, and the constraint and bound violations (and
+    max_vio, which covers all three) at most feas_allowance(); a violation equal to it counts as
+    within, as in Gurobi. Without all three of constr_vio, bound_vio and int_vio, every recorded
+    violation must be at most 1e-9, as before issue #134."""
     vio = row_vio(row)
+    if vio is None:
+        return None
+    parts = [fnum(row.get(k)) for k in ('constr_vio', 'bound_vio', 'int_vio')]
+    if any(x is None for x in parts):
+        if vio > VIO_TOL:
+            return 'solution violates constraints, bounds or integrality by %.3g (> %g)' % (vio, VIO_TOL)
+        return ''
+    cv, bv, iv = parts
+    if iv > VIO_TOL:
+        return 'solution violates integrality by %.3g (> %g)' % (iv, VIO_TOL)
+    allow = feas_allowance(row)
+    cb = max(fnum(row.get('max_vio')), cv, bv)
+    if cb > allow:
+        return 'solution violates constraints or bounds by %.8g (> FeasibilityTol %g)' % (cb, allow)
+    return ''
+
+
+def valid_solve(name, row):
+    """True if the row passes rules 1-3 (current format, listed variant, violations recorded and
+    within rule 3's bounds)."""
     return (is_new_format(row) and row.get('file_variant') == listed_variant(name)
-            and vio is not None and vio <= VIO_TOL)
+            and vio_problem(row) == '')
 
 
 def agree_tol(v):
@@ -323,9 +367,8 @@ def already_exact(new, text, stored, stored_num, sense):
 
 def plausible(name, row):
     """Not ruled out by rules 2-3 (a first-version row records neither the variant nor max_vio)."""
-    vio = row_vio(row)
     return (row.get('file_variant') in (None, '', listed_variant(name))
-            and (vio is None or vio <= VIO_TOL))
+            and not vio_problem(row))
 
 
 def log_proof(row):
@@ -367,8 +410,8 @@ def starred(stored):
 
 def valid_incumbent(name, row):
     """An unproven solve whose best solution may refine the stored value: rules 1-3 (current
-    format, listed variant, violation recorded and <= 1e-9), tight tolerances, a known sense, and a
-    solution value not read from a gurobi_cl log. A proof from a solve with FeasibilityTol <= 1e-9
+    format, listed variant, violations recorded and within rule 3), tight tolerances, a known sense,
+    and a solution value not read from a gurobi_cl log. A proof from a solve with FeasibilityTol <= 1e-9
     (suspect_solve) counts here as an unproven solve: its solution is still a solution (rule 9)."""
     return ((proven(row)[0] is None or suspect_solve(row)) and not from_log(row) and valid_solve(name, row)
             and tight_tolerances(row) and row_sense(row) in (1, -1)
@@ -402,7 +445,7 @@ def choose_solve(name, good):
     weaker value than the one written (loose tolerances can make a value too strong, never too
     weak, so that points to an error in the value written). proofs lists the values of every
     plausible row (loose, first-version, or missing max_vio included; the wrong variant or a
-    violation above 1e-9 rules a row out), for main() to check against the cutoff of the value
+    violation beyond rule 3 rules a row out), for main() to check against the cutoff of the value
     that stays."""
     every = good
     proofs = [v for v, r in every if plausible(name, r)]
@@ -470,28 +513,33 @@ def weaker_proofs(proofs, new, base, sense, from_log=False):
 
 def check_row(name, new, stored, stored_num, row, sense, kept=True):
     """(reason, acceptable): why to flag a proven row instead of writing it ('' to write it), and
-    whether --accept-flagged may override it. Of the rules checked here, only 4 and 6 (judgments
+    whether --accept-flagged may override it. Of the rules checked here, only 4, 6 and 10 (judgments
     about the value) can be accepted; rules 1-3 and 5 (how the row was solved) cannot. Rules 7 and
     8, which can be accepted too, are added by choose_solve() and main(). kept: the stored value
-    stays if this row is not flagged (a noise-level tightening is then not judged by rule 6). Rule 9
-    (FeasibilityTol <= 1e-9, solve again) is applied in main() before a row gets here."""
+    stays if this row is not flagged (a noise-level tightening is then not judged by rules 6 and
+    10). Rule 9 (FeasibilityTol <= 1e-9, solve again) is applied in main() before a row gets here."""
     if not is_new_format(row):
         return 'older solve_optima.py output (no violations, tolerances or file variant recorded); solve again', False
     variant = row.get('file_variant') or ''
     if variant != listed_variant(name):
         return 'solved file %s is the %s variant, not the listed %s one' % (
             row.get('file') or '?', variant or 'unknown', listed_variant(name)), False
-    vio = row_vio(row)
-    if vio is None:
+    vp = vio_problem(row)
+    if vp is None:
         return 'no violation recorded', False
-    if vio > VIO_TOL:
-        return 'solution violates constraints, bounds or integrality by %.3g (> %g)' % (vio, VIO_TOL), False
+    if vp:
+        return vp, False
     if sense not in (1, -1):
         return 'model sense unknown or differs between solves; solve again', False
     if tightens(new, stored_num, sense) and not tight_tolerances(row):
         return 'would tighten the cutoff, but IntFeasTol was not <= %g (%s)' % (
             TIGHT_TOL, row.get('params') or 'no params recorded'), False
     soft = []
+    if tightens(new, stored_num, sense) and row_vio(row) > VIO_TOL and not kept:
+        # rule 10: rule 3 allows violations up to FeasibilityTol, but a slightly infeasible solution
+        # may be better than the optimum, so a look decides before it tightens the cutoff
+        soft.append('tightens the cutoff, but the solution violates constraints or bounds by %.3g (> %g), '
+                    'so the value may be slightly too strong' % (row_vio(row), VIO_TOL))
     if not consistent_with_stored(new, stored):
         if starred(stored) and tightens(new, stored_num, sense):
             # a "*" value is a best known solution: a proof may beat it, but a wrong proof (wrong
