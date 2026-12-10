@@ -25,7 +25,8 @@ A proven row is flagged and not written (and the summary says why) when:
      tolerances and the file used (columns max_vio, params, file_variant missing);
   2. the solved file is not the listed variant (an original row solved from a file that is, by its
      name or folders, a presolved model; see instance_paths.py);
-  3. the solution's largest violation (MaxVio) is missing or above 1e-9;
+  3. the solution's largest violation (MaxVio, or a larger recorded ConstrVio, BoundVio or IntVio)
+     is missing or above 1e-9;
   4. the new value disagrees with the stored one beyond rounding: rounding the new value to the
      stored value's last digit (for E notation, its last significant digit) must give the stored
      value, allowing one unit in that place (near-integer values such as noswot's -41.00000885 are
@@ -222,10 +223,21 @@ def row_sense(row):
         return 0
 
 
+def row_vio(row):
+    """The solution's largest violation: max_vio, or a larger constr_vio, bound_vio or int_vio if
+    one is recorded (None without max_vio). FeasibilityTol no longer guards the constraints
+    (issue #131), so every recorded violation counts."""
+    vio = fnum(row.get('max_vio'))
+    if vio is None:
+        return None
+    parts = [fnum(row.get(k)) for k in ('constr_vio', 'bound_vio', 'int_vio')]
+    return max([vio] + [x for x in parts if x is not None])
+
+
 def valid_solve(name, row):
     """True if the row passes rules 1-3 (current format, listed variant, violation recorded and
     within 1e-9)."""
-    vio = fnum(row.get('max_vio'))
+    vio = row_vio(row)
     return (is_new_format(row) and row.get('file_variant') == listed_variant(name)
             and vio is not None and vio <= VIO_TOL)
 
@@ -286,7 +298,7 @@ def already_exact(new, text, stored, stored_num, sense):
 
 def plausible(name, row):
     """Not ruled out by rules 2-3 (a first-version row records neither the variant nor max_vio)."""
-    vio = fnum(row.get('max_vio'))
+    vio = row_vio(row)
     return (row.get('file_variant') in (None, '', listed_variant(name))
             and (vio is None or vio <= VIO_TOL))
 
@@ -442,7 +454,7 @@ def check_row(name, new, stored, stored_num, row, sense, kept=True):
     if variant != listed_variant(name):
         return 'solved file %s is the %s variant, not the listed %s one' % (
             row.get('file') or '?', variant or 'unknown', listed_variant(name)), False
-    vio = fnum(row.get('max_vio'))
+    vio = row_vio(row)
     if vio is None:
         return 'no violation recorded', False
     if vio > VIO_TOL:

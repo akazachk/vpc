@@ -116,8 +116,11 @@ tail -f ~/ip_obj_solves.out
   reports 7303.94 as optimal, and IntFeasTol=1e-9 with FeasibilityTol=1e-9 (with or without
   IntegralityFocus=1) reports 5531.29 as optimal in about 6 s. MIPLIB's best known solution,
   5219.444, is exactly integral and feasible for the same file. ger50-17-trans-dfn-3t did the same
-  (4110.03 "optimal", MIPLIB's 3968.4334 exactly feasible). A proof from such a solve is not
-  trusted unless a stored or MIPLIB value, or a check of the solution, backs it.
+  (4110.03 "optimal", MIPLIB's 3968.4334 exactly feasible). `merge_optima.py` has no special
+  rule for such solves: they count as tight (IntFeasTol ≤ 1e-9), and only rules 4, 7 and 8 and the
+  checks against unproven solves can catch a false proof. So do not accept a flag on a proof that
+  used FeasibilityTol=1e-9 unless a stored or MIPLIB value, or a check of the solution, backs it,
+  and write a rerun to a new `--out` file (step 5).
 - **Memory.** `--mem-limit-gb` sets Gurobi's SoftMemLimit per solve; a solve that reaches it ends
   with status MEM_LIMIT instead of taking the machine down. 12 GB × 8 jobs fits a 128 GB machine with
   room to spare; set it to about (RAM − 16 GB) / jobs for rupert's actual RAM (`free -g`).
@@ -168,6 +171,11 @@ python3 scripts/ip_obj/solve_optima.py --list ~/rounded_instances.csv \
 (`--retry` takes any statuses, e.g. `TIME_LIMIT,MEM_LIMIT,ERROR`; the new rows are appended, and the
 last row of an instance decides whether it is done.)
 
+**After issue #131:** a file written with FeasibilityTol=1e-9 (the first full run) holds proofs
+that may be false. A rerun with the current defaults skips every instance already in that file, and
+`--retry` would append new rows next to the old ones, where `merge_optima.py` weighs both. Write the
+rerun to a new `--out` file and merge only that file.
+
 **An output file from the first version of the script** (without the `max_vio`, `params`, ...
 columns) is upgraded in place on the next run: the old file is copied to `<out>.v1.bak`, the header
 gets the new columns, the old rows are kept, and their instances are solved again with the default
@@ -192,7 +200,8 @@ solve, solve again, if another flag is raised). The merge then **flags** it (pri
 write it) when:
 1. it comes from the first version of `solve_optima.py` (no violations or tolerances recorded);
 2. the solved file is not an original model (by its name or folders);
-3. the solution's largest violation (`max_vio`) is missing or above 1e-9;
+3. the solution's largest violation (`max_vio`, or a larger recorded `constr_vio`, `bound_vio` or
+   `int_vio`) is missing or above 1e-9;
 4. the new value disagrees with the stored one beyond rounding: rounding the new value to the
    stored value's last digit (for E notation, its last significant digit) must give the stored
    value, give or take one unit in that place (for a stored `*` value that the new value beats,
@@ -243,7 +252,8 @@ test on the models in `data/instances`, bell4 stores 18541484.24 and Gurobi 14 p
 
 **`--accept-flagged name1,name2`** writes flagged rows after a look, but only for the flags that
 judge the value: rules 4, 6, 7 and 8 (the report marks them `[can accept]`). Accept one if its row
-in the solve file is OPTIMAL with gap 0, `max_vio` ≤ 1e-9 and the tight `params`, and the stored
+in the solve file is OPTIMAL with gap 0, `max_vio` ≤ 1e-9 and IntFeasTol ≤ 1e-9 in `params` (and
+not FeasibilityTol=1e-9, issue #131, unless a stored or MIPLIB value backs it), and the stored
 value is plausibly a tolerance artifact or a typo; for rule 7 the weakest tight row is written (with
 no tight solve, the weakest valid row). Rules 1, 2, 3 and 5 are about how the row was solved and
 cannot be accepted (`[solve again]`; `--accept-flagged` is ignored for them, and the report says
@@ -255,7 +265,7 @@ value. Names given to `--accept-flagged` that match no flagged row are listed.
 
 **Unproven solves (time limit, ...).** Solvers often find the optimum long before they prove it,
 so an instance that no solve proved can still be refined from the best solution its unproven solves
-found. A solve counts if it passes rules 1-3, used the tight tolerances, recorded the model sense and
+found. A solve counts if it passes rules 1-3, was tight (IntFeasTol ≤ 1e-9), recorded the model sense and
 found a solution that was not read from a `gurobi_cl` log. The best of those values v is used (the
 lowest for a minimization model; everything below mirrors for maximization). A feasible solution is
 not better than the optimum, up to the 1e-9 tolerances, so v's cutoff (v + 1e-7) does not cut the
@@ -285,7 +295,7 @@ optimum off. With stored value s:
   -41.00000885); only a proof decides. These rows are also listed in a note at the end of the
   report, without `-v`.
 
-The best bounds of unproven solves with the tight tolerances are evidence too: a bound above the
+The best bounds of unproven tight solves (IntFeasTol ≤ 1e-9) are evidence too: a bound above the
 cutoff that stays (s + 1e-7, or v + 1e-7 when v is written) means that cutoff excludes the optimum,
 or the solves disagree, and the row is flagged, solve again. A bound within float noise of the
 cutoff (four units in the last place of the stored value) does not count. Solves that disagree on
@@ -320,7 +330,7 @@ set by hand (issue #112):
   19635558.244019315, so the cutoff cannot exclude the optimum if MIPLIB 2010's digits are right.
 - ger50-17-ptp-pop-3t (`5219.444*`) and ger50-17-trans-dfn-3t (`3968.4334*`) hold MIPLIB's best
   known values, whose solutions were checked to be integral and feasible against the .mps; Gurobi
-  14.0.0's tight-tolerance solves reported false optima above them (5531.29 and 4110.03).
+  14.0.0's solves with FeasibilityTol=1e-9 reported false optima above them (5531.29 and 4110.03).
 
 **Recording each line's case (`build_list.py`).** No line is dropped because of the .solu file. A
 .solu value can sit on either side of the true optimum by more than its own printed rounding, so it
