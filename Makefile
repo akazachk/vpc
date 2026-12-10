@@ -98,7 +98,7 @@ ifeq ($(USER),akazachkov)
 		endif
 
 		ifdef not_hpg
-			GUROBI_LINK = gurobi100
+			GUROBI_LINK = ${GRB_LINK}
 			GUROBI_DIR = ${GUROBI_HOME}
 			CPLEX_DIR = ${CPLEX_HOME}
 		else
