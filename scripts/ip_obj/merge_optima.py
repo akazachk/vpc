@@ -43,6 +43,17 @@ A proven row is flagged and not written (and the summary says why) when:
      even with tight tolerances: with large objective coefficients, violations within 1e-9 can move
      the objective by more than 1e-7, and a tightening of less than 1e-7 leaves almost no slack
      below a round stored value that is more likely the exact optimum.
+A solve that set FeasibilityTol <= 1e-9 proves nothing (issue #131): Gurobi 14.0.0 reported wrong
+optima at gap 0 with it (ger50-17-ptp-pop-3t "optimal" at 5531.29, against a clean 5219.444
+solution). Such an OPTIMAL row (a gurobi_cl log's included) is set aside (rule 9): if another
+solve, or a gurobi_cl log of a solve without that setting, proves the instance, that proof decides;
+if not, the instance is flagged (solve again, with FeasibilityTol at its default) and the stored
+value stays, even when it equals the solved value. Its solution still counts as a solution, as for
+an unproven solve: in the flag, the checks on unproven solves below say what they find (a better
+solution, a bound beyond the stored cutoff, a best found value that would otherwise be written);
+against another proof, a better solution flags the solves as disagreeing. A row that rules 1-3
+rule out is reported with that reason, as before. Rows already in data/ip_obj.csv are never changed
+by this: it only decides what a merge writes.
 A row whose model sense is unknown, or whose valid solves disagree on the sense, is flagged (solve
 again). A new value is not written when its text equals the stored one; when it tightens the cutoff
 by at most two units in the last place of a double or 1e-12 (relative), e.g. 788.263 ->
@@ -90,7 +101,7 @@ within float noise (four units in the last place of the stored value) of the cut
 None of these flags can be accepted. For
 proven rows, such a bound beyond the cutoff of the value that stays, or unproven solves of another
 model sense, are flagged (solve again), and an unproven solution better than the proven value is
-flagged like rule 7 (can accept). A later proof that beats a "*" value (best known, including one
+flagged as solves that disagree (can accept). A later proof that beats a "*" value (best known, including one
 written here) beyond its rounding is flagged by rule 4 as beating the best known value (can accept):
 a wrong proof would look the same. The written value differs from the stored one by less than half
 a unit of its last digit; where the stored value was exact rather than rounded (it may look rounded,
@@ -106,7 +117,8 @@ are listed for information. .solu values are never used for _presolved rows.
 --accept-flagged NAME,... writes named flagged rows anyway, after a look, but only for the flags
 that judge the value: rule 4 (rounding), rule 6 (near-round tightening), solves that disagree, and
 a solve that disagrees with the .solu file. Rules 1, 2, 3 and 5 concern how the row was solved and
-cannot be accepted: solve it again. The report marks each flag "can accept" or "solve again".
+cannot be accepted: solve it again, and neither can a row proven only with FeasibilityTol <= 1e-9.
+The report marks each flag "can accept" or "solve again".
 """
 import argparse
 import csv
@@ -127,6 +139,7 @@ NOOP_REL = 1e-12   # new value within this (relative) of the stored one: leave t
 VIO_TOL = 1e-9     # largest violation accepted (MaxVio)
 CUTOFF_TOL = 1e-7  # vpc's cutoff tolerance around the stored value
 TIGHT_TOL = 1e-9   # IntFeasTol at most this counts as tight (FeasibilityTol does not count; issue #131)
+SUSPECT_FEAS = 1e-9  # a solve with FeasibilityTol at most this proves nothing (issue #131)
 NEAR_ROUND = 1e-3  # rule 6: a tightening within this fraction of a unit in the stored value's last digit
 PRES_SUFFIX = '_presolved'
 
@@ -175,6 +188,18 @@ def tight_tolerances(row):
     14.0.0 report wrong optima (issue #131)."""
     x = fnum(parse_params(row.get('params')).get('intfeastol'))
     return x is not None and x <= TIGHT_TOL
+
+
+def suspect_solve(row):
+    """True if the solve set FeasibilityTol <= 1e-9 (the last setting in params wins): Gurobi 14.0.0
+    then reported wrong optima at gap 0 (issue #131: ger50-17-ptp-pop-3t "optimal" at 5531.29 and at
+    7303.94 against a clean 5219.444 solution), so its optimality proof is not trusted. Its solution
+    is still a solution: with violations within 1e-9 it counts as a best found value. The best
+    bound of such a solve that stopped early (time limit) still counts in the bound checks, which
+    can only add flags, never write a value. Values above 1e-9 and below Gurobi's default 1e-6 are
+    untested and do not count (SUSPECT_FEAS)."""
+    x = fnum(parse_params(row.get('params')).get('feasibilitytol'))
+    return x is not None and x <= SUSPECT_FEAS
 
 
 def tightens(new, stored_num, sense):
@@ -343,8 +368,9 @@ def starred(stored):
 def valid_incumbent(name, row):
     """An unproven solve whose best solution may refine the stored value: rules 1-3 (current
     format, listed variant, violation recorded and <= 1e-9), tight tolerances, a known sense, and a
-    solution value not read from a gurobi_cl log."""
-    return (proven(row)[0] is None and not from_log(row) and valid_solve(name, row)
+    solution value not read from a gurobi_cl log. A proof from a solve with FeasibilityTol <= 1e-9
+    (suspect_solve) counts here as an unproven solve: its solution is still a solution (rule 9)."""
+    return ((proven(row)[0] is None or suspect_solve(row)) and not from_log(row) and valid_solve(name, row)
             and tight_tolerances(row) and row_sense(row) in (1, -1)
             and finite_value(row, 'objective') is not None)
 
@@ -447,7 +473,8 @@ def check_row(name, new, stored, stored_num, row, sense, kept=True):
     whether --accept-flagged may override it. Of the rules checked here, only 4 and 6 (judgments
     about the value) can be accepted; rules 1-3 and 5 (how the row was solved) cannot. Rules 7 and
     8, which can be accepted too, are added by choose_solve() and main(). kept: the stored value
-    stays if this row is not flagged (a noise-level tightening is then not judged by rule 6)."""
+    stays if this row is not flagged (a noise-level tightening is then not judged by rule 6). Rule 9
+    (FeasibilityTol <= 1e-9, solve again) is applied in main() before a row gets here."""
     if not is_new_format(row):
         return 'older solve_optima.py output (no violations, tolerances or file variant recorded); solve again', False
     variant = row.get('file_variant') or ''
@@ -641,13 +668,19 @@ def main():
         i = names_in_file[name]
         nm, val, rest, eol = split_line(lines[i])
         stored = val.decode('utf-8')
-        good, reasons = [], []
+        good, reasons, suspect = [], [], []
         for r in rows:
             v, why = proven(r)
-            (good.append((v, r)) if v is not None else reasons.append(why))
+            if v is not None and suspect_solve(r):
+                suspect.append((v, r))  # issue #131: not a proof
+            elif v is not None:
+                good.append((v, r))
+            else:
+                reasons.append(why)
         stored_num = fnum(stored.rstrip('*'))
         log_rows = [(log_proof(r), r) for r in rows if plausible(name, r)]
-        log_rows = [(v, r) for v, r in log_rows if v is not None]
+        suspect += [(v, r) for v, r in log_rows if v is not None and suspect_solve(r)]
+        log_rows = [(v, r) for v, r in log_rows if v is not None and not suspect_solve(r)]
         log_vals = [v for v, _ in log_rows]
         # best bounds of the unproven solves (not read from a log): the optimum is at least this
         # for a minimization model (at most, for a maximization model), so a cutoff below it
@@ -656,6 +689,24 @@ def main():
                   if proven(r)[0] is None and not from_log(r) and plausible(name, r)
                   and tight_tolerances(r) and row_sense(r) in (1, -1)]
         bounds = [(b, sn) for b, sn in bounds if b is not None]
+        rule9 = ''
+        if not good and not log_vals and suspect:
+            valid_s = [(x, r) for x, r in suspect if valid_solve(name, r)]
+            if valid_s:
+                # the only proofs come from solves with FeasibilityTol <= 1e-9, which gave wrong
+                # optima on Gurobi 14.0.0 (issue #131): nothing is written, whatever the value; their
+                # solutions still count as best found values, so use_incumbent() below adds its notes
+                rule9 = ('proven only by a solve with FeasibilityTol <= %g (%s), which gave wrong optima on '
+                         'Gurobi 14.0.0 (issue #131), so nothing is written and the stored value stays; solve '
+                         'again with FeasibilityTol at its default' % (SUSPECT_FEAS, valid_s[-1][1].get('params') or '?'))
+                rule9_v = valid_s[-1][0]
+                if len(set(row_sense(r) for _, r in valid_s) - {0}) != 1 or any(row_sense(r) == 0 for _, r in valid_s):
+                    rule9 += '; the model sense is unknown or differs between solves'
+            else:
+                # rules 1-3 already rule these rows out: keep them as before, so the flag gives that reason
+                good = [(x, r) for x, r in suspect if not from_log(r)]
+                log_rows = [(x, r) for x, r in suspect if from_log(r)]
+                log_vals = [x for x, _ in log_rows]
         if not good:
             # only a gurobi_cl log may prove an optimum: never written, but flag a stored value
             # whose cutoff would exclude it
@@ -681,6 +732,13 @@ def main():
             # the best solution found by solves that did not prove optimality (time limit, ...)
             res = use_incumbent(name, stored, stored_num, rows, bounds, log_vals,
                                 bool(classify(stored.strip())[0]))
+            if rule9:
+                note = ('an unproven solve\'s best found value %s would otherwise be written (marked "*")' % res[1]
+                        if res[0] == 'write' else res[1])
+                flagged.append((name, stored, '%.17g' % rule9_v, '; '.join(x for x in (rule9, note) if x), False))
+                if name in accept:
+                    accept_ignored.append(name)
+                continue
             if res[0] == 'keep' and 'stored cutoff excludes it' in res[1]:
                 excl_found.append((name, stored, res[1]))
             if res[0] == 'write':

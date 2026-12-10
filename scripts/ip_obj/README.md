@@ -116,11 +116,10 @@ tail -f ~/ip_obj_solves.out
   reports 7303.94 as optimal, and IntFeasTol=1e-9 with FeasibilityTol=1e-9 (with or without
   IntegralityFocus=1) reports 5531.29 as optimal in about 6 s. MIPLIB's best known solution,
   5219.444, is exactly integral and feasible for the same file. ger50-17-trans-dfn-3t did the same
-  (4110.03 "optimal", MIPLIB's 3968.4334 exactly feasible). `merge_optima.py` has no special
-  rule for such solves: they count as tight (IntFeasTol ≤ 1e-9), and only rules 4, 7 and 8 and the
-  checks against unproven solves can catch a false proof. So do not accept a flag on a proof that
-  used FeasibilityTol=1e-9 unless a stored or MIPLIB value, or a check of the solution, backs it,
-  and write a rerun to a new `--out` file (step 5).
+  (4110.03 "optimal", MIPLIB's 3968.4334 exactly feasible). `merge_optima.py` therefore does not
+  count an OPTIMAL row from a solve with FeasibilityTol ≤ 1e-9 as a proof (step 6, rule 9): an
+  instance proven only that way is flagged, solve again. Write a rerun to a new `--out` file
+  (step 5).
 - **Memory.** `--mem-limit-gb` sets Gurobi's SoftMemLimit per solve; a solve that reaches it ends
   with status MEM_LIMIT instead of taking the machine down. 12 GB × 8 jobs fits a 128 GB machine with
   room to spare; set it to about (RAM − 16 GB) / jobs for rupert's actual RAM (`free -g`).
@@ -172,9 +171,10 @@ python3 scripts/ip_obj/solve_optima.py --list ~/rounded_instances.csv \
 last row of an instance decides whether it is done.)
 
 **After issue #131:** a file written with FeasibilityTol=1e-9 (the first full run) holds proofs
-that may be false. A rerun with the current defaults skips every instance already in that file, and
-`--retry` would append new rows next to the old ones, where `merge_optima.py` weighs both. Write the
-rerun to a new `--out` file and merge only that file.
+that may be false; `merge_optima.py` no longer counts them (rule 9 in step 6). A rerun with the
+current defaults into that file skips every instance already in it, so write the rerun to a new
+`--out` file. Merging both files together is fine: the new proofs decide, and an instance proven
+only in the old file is flagged, solve again.
 
 **An output file from the first version of the script** (without the `max_vio`, `params`, ...
 columns) is upgraded in place on the next run: the old file is copied to `<out>.v1.bak`, the header
@@ -229,7 +229,17 @@ write it) when:
    proof, and otherwise the stays note below says the stored cutoff excludes it. Whenever a row is flagged, the report also says if the stored value, which then
    stays, has a cutoff that excludes a proven value (with the model sense unknown, one more than 1e-7
    away);
-8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section).
+8. the solve disagrees with the `=opt=` value of `data/miplib2017-v38.solu` (next section);
+9. the only proofs come from solves that set FeasibilityTol ≤ 1e-9 (issue #131; a `gurobi_cl` log's
+   included). Such a row is not a proof: with another proof, that one decides and this row is set
+   aside; without one, the instance is flagged, solve again with FeasibilityTol at its default, and
+   the stored value stays, even when it equals the solved value. The solution of such a solve still
+   counts as a solution, as for an unproven solve: the flag adds what the checks under **Unproven
+   solves** below find (a better solution, a bound beyond the stored cutoff, a best found value that
+   would otherwise be written), and against another proof a better solution counts for rule 7. A
+   row that rules 1-3 rule out is flagged with that reason, as before. Only FeasibilityTol ≤ 1e-9 counts
+   (the setting that failed); values up to Gurobi's default 1e-6 are untested. Rows already in
+   `data/ip_obj.csv` are not changed by this; it only decides what a merge writes.
 
 The objective sense comes from the backend (gurobipy's ModelSense); for `gurobi_cl` rows it is read
 from the MPS file's `OBJSENSE` section. "Weakest" needs the sense, so a row whose sense is unknown,
@@ -253,9 +263,9 @@ test on the models in `data/instances`, bell4 stores 18541484.24 and Gurobi 14 p
 **`--accept-flagged name1,name2`** writes flagged rows after a look, but only for the flags that
 judge the value: rules 4, 6, 7 and 8 (the report marks them `[can accept]`). Accept one if its row
 in the solve file is OPTIMAL with gap 0, `max_vio` ≤ 1e-9 and IntFeasTol ≤ 1e-9 in `params` (and
-not FeasibilityTol=1e-9, issue #131, unless a stored or MIPLIB value backs it), and the stored
+not from a solve with FeasibilityTol ≤ 1e-9, which rule 9 sets aside), and the stored
 value is plausibly a tolerance artifact or a typo; for rule 7 the weakest tight row is written (with
-no tight solve, the weakest valid row). Rules 1, 2, 3 and 5 are about how the row was solved and
+no tight solve, the weakest valid row). Rules 1, 2, 3, 5 and 9 are about how the row was solved and
 cannot be accepted (`[solve again]`; `--accept-flagged` is ignored for them, and the report says
 so): solve those again. Accepted rows are listed under `Accepted:` with their flags, including a row
 whose stored value is kept because the solved value is within float noise of it. A stored value
