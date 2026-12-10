@@ -175,8 +175,8 @@ was not read from a gurobi_cl log (an instance proven only by such a log is neve
 flagged, solve again, when the stored value's cutoff may exclude the log's value, whatever its 13th
 digit; from 1e6 in magnitude up, 13 digits cannot certify a 1e-7 cutoff, so most such instances
 are flagged there). A tightening within two units in the last place or 1e-12 (relative) of the
-stored value, or a loosening within the same that the stored cutoff covers, is not written, and the stored value stays (already exact), unless the stored cutoff
-excludes a proof; rule 6 then judges it only when it would be written (rule 5 still flags a loose
+stored value, or a loosening within the same that the stored cutoff covers, is not written, and
+the stored value stays (already exact), unless the stored cutoff excludes a proof; rule 6 then judges it only when it would be written (rule 5 still flags a loose
 solve, solve again, if another flag is raised). The merge then **flags** it (prints it with the reason and does not
 write it) when:
 1. it comes from the first version of `solve_optima.py` (no violations or tolerances recorded);
@@ -218,8 +218,9 @@ cutoff by at most two units in the last place of a double or 1e-12 relative (e.g
 788.2629999999999 for a minimization model); or when it loosens it by at most two units in the last
 place or 1e-12 relative and the cutoff built from the stored value (stored + 1e-7 for min, − 1e-7
 for max, computed in double) still covers it (e.g., bley_xs2's 1051266.38 vs 1051266.3800000027,
-issue #128). Every other loosening is written: above about 1.07e9, stored + 1e-7 equals
-stored in double, so even one unit in the last place would cut off the optimum. A row that fails
+issue #128). Every other loosening is written: from about 1e5 in magnitude, 1e-12 relative exceeds
+1e-7, so the cutoff test decides, and above about 1.07e9, stored + 1e-7 equals stored in double, so
+even one unit in the last place would cut off the optimum. A row that fails
 rules 1-3 is reported as flagged, never as already exact. `_presolved` rows are never written; the
 summary counts them as "not re-solved (presolved; redo after Gurobi 14 presolve)".
 
