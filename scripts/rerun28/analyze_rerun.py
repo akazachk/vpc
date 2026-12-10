@@ -31,8 +31,11 @@ must match) from the primary run. compare_setups.py puts the two results tables 
 Checks on each run (notes only; they do not change the test): runs that finished below the time limit with an
 objective value that differs from IP OBJ by more than Gurobi's gap tolerance (1e-4, relative); for solgiven,
 runs that stopped with a gap above 1e-4 (BestBdStop fired before Gurobi's own gap test: the stored optimum is
-too good), and runs whose last improving solution came after 1 s and 1% of the run (the start was not used,
-or was not optimal).
+too good), and runs whose last improving solution came after 1 s and 1% of the run and whose final objective value
+beats IP OBJ by more than 1e-9 * max(1, |IP OBJ|) (the tolerance the code uses for Cutoff and BestBdStop): the
+stored optimum, and so the start, was not optimal. A late improvement smaller than that is floating-point noise
+(issue #147), and is not counted; so a run that did not use its start but still ended at the stored optimum is
+not flagged either. The check assumes minimization, as in all 28 pairs.
 """
 import argparse
 import glob
@@ -52,6 +55,7 @@ BB_STRATEGY = {'primary': 536, 'solgiven': 8728}  # 8728 = 536 + use_best_bound 
 GUROBI_MAJOR = '14'  # the rerun uses Gurobi 14 (the screen used 10.0.3); see README, "Gurobi version"
 TIMEOUT_TOL = 1e-3  # relative: a time >= (1 - tol) * limit counts as reaching the limit
 GAP_TOL = 1e-4  # Gurobi's default MIPGap (relative), which the code does not change
+BEST_BOUND_TOL = 1e-9  # relative, floor 1: bestBoundTolerance in include/test/BBHelper.hpp (Cutoff and BestBdStop)
 LABEL = {'primary': 'PRIMARY (pre-registered)',
     'solgiven': 'SECONDARY: optimal solution given (not pre-registered; confirms nothing)'}
 
@@ -146,10 +150,18 @@ def run_checks(r, setup, ok, lim):
       if early.any():
         notes += f'{name}: {int(early.sum())} runs stopped with gap above 1e-4 (stored optimum too good?); '
     if last is not None and tim is not None and len(last) >= len(fin) and len(tim) >= len(fin):
-      late = (last[:len(fin)] > np.maximum(1., 0.01 * tim[:len(fin)]))
+      # A late improvement counts only if the run ends below the stored optimum by more than the code's tolerance
+      # (minimization, as in all 28 pairs); smaller ones are floating-point noise (issue #147)
+      if np.isfinite(ip):
+        beats = np.isfinite(obj) & (obj < ip - BEST_BOUND_TOL * max(1., abs(ip)))
+      else:
+        beats = np.ones(len(fin), dtype=bool)  # no stored optimum to compare with: count every late improvement
+      late = (last[:len(fin)] > np.maximum(1., 0.01 * tim[:len(fin)])) & beats
       counts[f'{name}_late_solutions'] = int(late.sum())
-      if late.any():
-        notes += f'{name}: {int(late.sum())} runs found a better solution after the start (start not used or not optimal?); '
+      if late.any() and np.isfinite(ip):
+        notes += f'{name}: {int(late.sum())} runs found a solution better than IP OBJ after the start (stored optimum not optimal?); '
+      elif late.any():
+        notes += f'{name}: {int(late.sum())} runs improved their solution after the start (no IP OBJ to compare with); '
   return notes, counts
 
 
