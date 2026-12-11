@@ -394,6 +394,35 @@ thread, and two jobs on the two hyperthreads of one P-core slow each other down.
 CPU of `-c` with `taskset`, so no two jobs share a CPU. `-j` sets fewer jobs than CPUs; `-c none -j N`
 turns pinning off.
 
+### Clock log
+
+The cores of one machine do not always run at the same clock, and the same core can switch between fast and
+slow periods. So each job logs the clock of its own CPU (issue #153). The command that
+`prepare_rerun.sh` writes runs vpc under `clock_log.sh`, which reads the job CPU's
+`/sys/devices/system/cpu/cpuN/cpufreq/scaling_cur_freq` (or `/proc/cpuinfo` where that is missing) every
+second, from another CPU, into `cpufreq.csv` (`epoch,cpu,khz`) in the job folder, and writes
+`cpufreq_summary.csv` (min, mean and max MHz over the job) when the job ends. The sampler never runs on a
+job's CPU or its hyperthread sibling: `run_rerun.sh` picks the highest-numbered online CPU that no job uses
+(an E-core on the i9-13900K), or the CPU given with `-s` (`-s 16`); `-s none` turns the log off. One read a
+second from an idle core costs the jobs' cores nothing measurable. `CLOCK_INTERVAL=5` changes the interval.
+
+vpc also prints `B&B run wall clock start:` and `end:` around each Gurobi B&B run (in `log.out`), so
+`analyze_rerun.py` gives each run its own mean and minimum clock: per pair `clock_ref_mhz` and
+`clock_vpc_mhz` (mean over all samples inside that arm's runs), `clock_seeds_vpc_slower` and
+`clock_seeds_ref_slower` (seeds where one arm's mean was more than 2% below the other's), a note when the
+arm means differ by more than 2%, and one row per run in `<out>_clock_runs.csv`. These columns are for
+information only; the pre-registered tests do not use them. The start and end lines need a vpc built
+from this branch at or after #153, so a job run with an older binary gets only the per-job summary.
+
+For a run started without the per-job log (such as the primary run started on December 11), log the CPUs
+from a free core in a separate file and pass it with the joblog:
+```
+taskset -c 16 nohup bash -c 'echo "epoch,cpu0,cpu2,cpu4,cpu6,cpu8,cpu10"; while true; do printf "%s" "$(date +%s)"; for c in 0 2 4 6 8 10; do printf ",%s" "$(cat /sys/devices/system/cpu/cpu$c/cpufreq/scaling_cur_freq)"; done; echo; sleep 10; done' > cpufreq_rerun28.csv 2> cpufreq_rerun28.err &
+python3 $VPC_DIR/scripts/rerun28/analyze_rerun.py <results_dir>/<date>/rerun28 --cpufreq cpufreq_rerun28.csv --joblog job_list_rerun28.txt.joblog
+```
+That gives each job's clock (from the CPU in its `cpu_id` column, over its start and end in the joblog),
+not each run's. At one sample every 10 s, a run shorter than about 30 s gets two or three samples at most.
+
 ### Run
 
 ```
@@ -421,7 +450,10 @@ needs `numpy` and `pandas`). `run_test.sh` checks for them before its analysis s
 
 ### Second setup
 
-After the primary run has finished (every job folder has its `vpc-rerun28.cuts.gz`):
+After the primary run has finished (every job folder has its `vpc-rerun28.cuts.gz`), update this branch and
+rebuild vpc (see Build) so the second setup gets the per-run clock times. Do not pull or rebuild in the
+checkout the primary run uses while it is still running: jobs that have not started yet launch the binary
+from disk, so a rebuild would change the code partway through the run.
 ```
 cd /where/the/job/list/should/go
 $VPC_DIR/scripts/rerun28/prepare_rerun.sh -S solgiven -p <results_dir>/<date>/rerun28 [-o results_dir] [-i instance_dir] [-s solution_dir]

@@ -33,6 +33,8 @@
 # .mst file, and stored optima that check_solgiven.py does not flag; otherwise it writes no job list.
 # Results go to <results_dir>/<date>/rerun28-solgiven/.
 # The commands do not pin cores; run_rerun.sh does that (see README).
+# Each command runs vpc under clock_log.sh, which logs the clock of the job's CPU every second to cpufreq.csv
+# (and cpufreq_summary.csv) in the job folder, from a CPU that no job uses; it does not change the run (issue #153).
 #
 # For run_test.sh and baseline_check.sh only, these environment variables change the plan's settings:
 #   RERUN_PAIRS (pairs file), RERUN_MODE (results subdirectory), RERUN_NUM_RUNS, RERUN_CUT_TIMELIMIT,
@@ -40,7 +42,7 @@
 # Do not set them for the real run.
 
 usage() {
-  sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 if [ ! -z "$VPC_DIR" ]; then
@@ -214,7 +216,8 @@ while IFS=, read -r SET GROUP INST RELPATH D BBTIME REST; do
   else
     JOB_D=${D}
   fi
-  CMD="mkdir -p ${OUT_DIR}; ${PRECHECK}if [ -f ${CSV} ]; then mv ${CSV} ${CSV}.prev.\$(date +%s); fi; ${TIMECMD} $EXECUTABLE -f ${FILE} --logfile=${CSV} $SOLPARAM $CUTPARAM $PARAMS --bb_timelimit=${BBTIME} -d${JOB_D} >> ${OUT_DIR}/log.out 2>&1"
+  CLOCKCMD="${PROJ_DIR}/scripts/rerun28/clock_log.sh ${OUT_DIR}/cpufreq.csv"
+  CMD="mkdir -p ${OUT_DIR}; ${PRECHECK}if [ -f ${CSV} ]; then mv ${CSV} ${CSV}.prev.\$(date +%s); fi; ${CLOCKCMD} ${TIMECMD} $EXECUTABLE -f ${FILE} --logfile=${CSV} $SOLPARAM $CUTPARAM $PARAMS --bb_timelimit=${BBTIME} -d${JOB_D} >> ${OUT_DIR}/log.out 2>&1"
   echo -e "${EST_HOURS}\t${CMD}" >> ${TMP_LIST}
 done < ${PAIRS_FILE}
 
