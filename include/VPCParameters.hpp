@@ -495,6 +495,9 @@ protected:
 /// Class for parameters and carrying the logfile FILE pointer
 struct VPCParameters {
   FILE* logfile = NULL; ///< NB: right now this is a shallow copy if this struct gets copied
+  /// Objective sense of the instance file (1: minimize, -1: maximize), set when the file is read;
+  /// vpc makes every problem a minimization, but the best known value (IP_OBJ, --optfile) stays in the file's sense
+  double file_obj_sense = 1.;
 
   /// @brief int parameter values
   /// unordered_map gets printed in reverse order; advantage over map is constant access time on average
@@ -685,6 +688,7 @@ struct VPCParameters {
   /// @brief Copy constructor
   VPCParameters(const VPCParameters& source) {
     this->logfile = source.logfile;
+    this->file_obj_sense = source.file_obj_sense;
     this->intParamValues = source.intParamValues;
     this->doubleParamValues = source.doubleParamValues;
     this->stringParamValues = source.stringParamValues;

@@ -5,6 +5,8 @@ See scripts/rerun28/README.md for the plan; this script implements it as written
 
 Usage:
   python3 analyze_rerun.py RESULTS_DIR [--pairs pairs.csv] [--out rerun28_results.csv]
+  python3 analyze_rerun.py SOLGIVEN_RESULTS_DIR --setup solgiven --primary PRIMARY_RESULTS_DIR
+      [--out rerun28-solgiven_results.csv]
 
 RESULTS_DIR is searched recursively for vpc-rerun28.csv files (one per job, written by the
 commands from prepare_rerun.sh). Each file has the two header rows that the vpc code writes.
@@ -18,6 +20,25 @@ Censoring: a run that reaches its B&B time limit is recorded at the limit (see R
 A pair with no VPCs generated, or with no usable seeds, counts as not confirmed (p = 1).
 Secondary (reported, not part of the confirmation): the same test with VPC generation time
 added to every VPC run, with its own Holm correction.
+
+--setup solgiven analyzes the second setup (README, "Second setup: optimal solution given"): the same pairs,
+seeds and cuts, with --bb_strategy=8728 (the optimal solution given to Gurobi as a MIP start, and BestBdStop at
+the stored optimum). It runs the same test, labeled secondary: it was added after the plan was registered and
+confirms nothing. Its jobs load the primary jobs' cuts, so their VPC_GEN_TIME is only the time to load them;
+--primary takes the generation time (for the test with generation time added) and the number of cuts (which
+must match) from the primary run. compare_setups.py puts the two results tables side by side.
+
+Checks on each run (notes only; they do not change the test): runs that finished below the time limit with an
+objective value that differs from IP OBJ by more than Gurobi's gap tolerance (1e-4, relative; for solgiven,
+not counting runs with no solution); for solgiven, runs, finished or at the time limit, that ended with no
+solution under the cutoff (CUTOFF_NO_SOL = 1, or an objective of 1e100 in results without that column: since
+#136 a stored optimum better than the true optimum by more than 1e-9 * max(1, |IP OBJ|), or a start the cutoff
+rejects, leaves the run with no solution; issue #151), runs that stopped with a solution and a gap above 1e-4
+(unexpected with the cutoff), and runs whose last improving solution came after 1 s and 1% of the run and
+whose final objective value beats IP OBJ by more than 1e-9 * max(1, |IP OBJ|) (the tolerance the code uses for
+Cutoff and BestBdStop): the stored optimum, and so the start, was not optimal. A late improvement smaller than
+that is floating-point noise (issue #147), and is not counted; so a run that did not use its start but still
+ended at the stored optimum is not flagged either. The check assumes minimization, as in all 28 pairs.
 """
 import argparse
 import glob
@@ -33,9 +54,14 @@ ALPHA = 0.05
 SEED = 7919
 NUM_RUNS = 20
 BB_MODE = 11
-BB_STRATEGY = 536
+BB_STRATEGY = {'primary': 536, 'solgiven': 8728}  # 8728 = 536 + use_best_bound (8192)
 GUROBI_MAJOR = '14'  # the rerun uses Gurobi 14 (the screen used 10.0.3); see README, "Gurobi version"
 TIMEOUT_TOL = 1e-3  # relative: a time >= (1 - tol) * limit counts as reaching the limit
+GAP_TOL = 1e-4  # Gurobi's default MIPGap (relative), which the code does not change
+BEST_BOUND_TOL = 1e-9  # relative, floor 1: bestBoundTolerance in include/test/BBHelper.hpp (Cutoff and BestBdStop)
+NO_SOL_OBJ = 1e99  # the code writes GRB_INFINITY (1e100) as the objective of a run with no solution
+LABEL = {'primary': 'PRIMARY (pre-registered)',
+    'solgiven': 'SECONDARY: optimal solution given (not pre-registered; confirms nothing)'}
 
 
 def parse_times(s):
@@ -47,6 +73,22 @@ def parse_times(s):
     return np.array([float(v) for v in vals])
   except ValueError:
     return None
+
+
+def cuts_not_added(r):
+  """
+  Columns of a results row named ... NUM_CUTS_NOT_ADDED that are non-zero (cuts that the Gurobi user cut
+  callback could not add as user cuts), as {column: largest value}. The ALL ... columns hold one value per
+  B&B run, separated by ';'. Logs from builds without these columns give {}.
+  """
+  found = {}
+  for col in r.index:
+    if 'NUM_CUTS_NOT_ADDED' not in str(col):
+      continue
+    vals = parse_times(r[col])
+    if vals is not None and len(vals) > 0 and np.nanmax(vals) > 0:
+      found[col] = int(np.nanmax(vals))
+  return found
 
 
 def wilcoxon_one_sided(delta, alternative):
@@ -82,6 +124,65 @@ def holm(pvals):
   return adj
 
 
+def run_checks(r, setup, ok, lim):
+  """
+  Per-run checks, as notes. ok: runs that finished below the time limit, per arm ('REF', 'REF+V').
+  Returns (notes, counts).
+  """
+  notes, counts = '', {}
+  ip = pd.to_numeric(r.get('IP OBJ'), errors='coerce')
+  for arm, name in [('REF', 'no-cut'), ('REF+V', 'VPC')]:
+    obj = parse_times(r.get(f'ALL {arm} OBJ'))
+    bnd = parse_times(r.get(f'ALL {arm} BOUND'))
+    tim = parse_times(r.get(f'ALL {arm} TIME'))
+    last = parse_times(r.get(f'ALL {arm} LAST_SOL_TIME'))
+    fin = ok[arm]
+    if obj is None or len(obj) < len(fin):
+      continue
+    obj = obj[:len(fin)]
+    # solgiven: runs that ended with no solution under the cutoff (CUTOFF_NO_SOL = 1; issue #151); the code
+    # writes their objective as 1e100 and their bound as the cutoff. Results without that column: objective 1e100.
+    nosol = np.zeros(len(fin), dtype=bool)
+    if setup == 'solgiven':
+      cns = parse_times(r.get(f'ALL {arm} CUTOFF_NO_SOL'))
+      if cns is not None and len(cns) >= len(fin):
+        nosol = cns[:len(fin)] > 0
+      else:
+        nosol = obj >= NO_SOL_OBJ
+    if np.isfinite(ip):
+      off = fin & ~nosol & np.isfinite(obj) & (np.abs(obj - ip) > GAP_TOL * max(abs(ip), 1e-10))
+      if off.any():
+        notes += f'{name}: {int(off.sum())} finished runs end at an objective value other than IP OBJ; '
+    if setup != 'solgiven':
+      continue
+    counts[f'{name}_no_solution'] = int(nosol.sum())
+    if nosol.any():
+      notes += (f'{name}: {int(nosol.sum())} runs ended with no solution under the cutoff (stored optimum better '
+          'than the true optimum, or start rejected and no solution found); their times are not proofs of optimality; ')
+    if bnd is not None and len(bnd) >= len(fin):
+      bnd = bnd[:len(fin)]
+      gap = np.abs(obj - bnd) / np.maximum(np.abs(obj), 1e-10)  # Gurobi's relative gap
+      early = fin & ~nosol & np.isfinite(obj) & np.isfinite(bnd) & (gap > GAP_TOL)
+      counts[f'{name}_early_stops'] = int(early.sum())
+      if early.any():
+        notes += (f'{name}: {int(early.sum())} runs stopped with a solution and gap above 1e-4 (unexpected: the cutoff '
+            'and bound stop at the stored optimum +/- 1e-9 relative leave a gap of about 2e-9; see log.out); ')
+    if last is not None and tim is not None and len(last) >= len(fin) and len(tim) >= len(fin):
+      # A late improvement counts only if the run ends below the stored optimum by more than the code's tolerance
+      # (minimization, as in all 28 pairs); smaller ones are floating-point noise (issue #147)
+      if np.isfinite(ip):
+        beats = np.isfinite(obj) & (obj < ip - BEST_BOUND_TOL * max(1., abs(ip)))
+      else:
+        beats = np.ones(len(fin), dtype=bool)  # no stored optimum to compare with: count every late improvement
+      late = (last[:len(fin)] > np.maximum(1., 0.01 * tim[:len(fin)])) & beats
+      counts[f'{name}_late_solutions'] = int(late.sum())
+      if late.any() and np.isfinite(ip):
+        notes += f'{name}: {int(late.sum())} runs found a solution better than IP OBJ after the start (stored optimum not optimal?); '
+      elif late.any():
+        notes += f'{name}: {int(late.sum())} runs improved their solution after the start (no IP OBJ to compare with); '
+  return notes, counts
+
+
 def read_results(results_dir):
   files = sorted(glob.glob(os.path.join(results_dir, '**', 'vpc-rerun28.csv'), recursive=True))
   if not files:
@@ -104,13 +205,29 @@ def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument('results_dir')
   ap.add_argument('--pairs', default=os.path.join(here, 'pairs.csv'))
-  ap.add_argument('--out', default='rerun28_results.csv')
+  ap.add_argument('--setup', choices=['primary', 'solgiven'], default='primary')
+  ap.add_argument('--primary', default=None,
+      help='solgiven only: the primary run\'s results folder (for generation times and cut counts)')
+  ap.add_argument('--out', default=None,
+      help='default: rerun28_results.csv, or rerun28-solgiven_results.csv with --setup solgiven')
   args = ap.parse_args()
+  if args.out is None:
+    args.out = 'rerun28_results.csv' if args.setup == 'primary' else 'rerun28-solgiven_results.csv'
+  if args.primary and args.setup != 'solgiven':
+    sys.exit('--primary is for --setup solgiven only')
 
   pairs = pd.read_csv(args.pairs)
   res = read_results(args.results_dir)
   res['inst'] = res['INSTANCE'].astype(str).str.replace('_presolved', '', regex=False)
+  print(f'=== {LABEL[args.setup]}')
   print(f'scipy {scipy.__version__}; read {res["_file"].nunique()} result files')
+  prim = None
+  if args.setup == 'solgiven':
+    if args.primary:
+      prim = read_results(args.primary)
+      prim['inst'] = prim['INSTANCE'].astype(str).str.replace('_presolved', '', regex=False)
+    else:
+      print('*** WARNING: no --primary; the test with generation time added is skipped (p_incl_gen = 1)')
 
   rows = []
   for pr in pairs.itertuples():
@@ -128,7 +245,7 @@ def main():
 
     # Check that the run used the pre-registered settings
     checks = {'random_seed': SEED, 'bb_runs': NUM_RUNS, 'bb_mode': BB_MODE,
-        'bb_strategy': BB_STRATEGY, 'bb_timelimit': float(pr.bb_timelimit)}
+        'bb_strategy': BB_STRATEGY[args.setup], 'bb_timelimit': float(pr.bb_timelimit)}
     for col, want in checks.items():
       if col in r.index and float(r[col]) != float(want):
         rec['notes'] += f'{col}={r[col]} (expected {want}); '
@@ -140,18 +257,46 @@ def main():
       k = log_text.count('user cuts were not added')
       if k > 0:
         rec['notes'] += f'cuts not added in {k} VPC runs; '
+      k = log_text.count('cuts could not be added')
+      if k > 0:
+        rec['notes'] += f'"cuts could not be added" warning in {k} runs; '
+      k = log_text.count('lazy copies could not be added')
+      if k > 0:
+        rec['notes'] += f'"lazy copies could not be added" warning in {k} runs; '
       k = log_text.count('No feasible solution found before stopping')
       if k > 0:
         rec['notes'] += f'{k} runs stopped with no solution; '
     else:
       rec['notes'] += 'no log.out; '
+    not_added = cuts_not_added(r)
+    if not_added:
+      rec['notes'] += 'NUM_CUTS_NOT_ADDED > 0 (' + ', '.join(f'{c}: {v}' for c, v in not_added.items()) + '); '
     rec['gurobi_version'] = r.get('gurobi_version', '')
     if not str(rec['gurobi_version']).startswith(GUROBI_MAJOR + '.'):
       rec['notes'] += f"Gurobi {rec['gurobi_version']} (expected {GUROBI_MAJOR}.x); "
     rec['vpc_version'] = r.get('vpc_version', '')
 
-    num_vpc = float(r.get('NUM VPC', 0) or 0)
+    num_vpc = pd.to_numeric(r.get('NUM VPC', 0), errors='coerce')
+    if not np.isfinite(num_vpc):
+      # partial row: the job wrote its parameters but was cut off before writing its results
+      rec.update(p=1.0, n=0, status='incomplete row')
+      rows.append(rec)
+      continue
     gen = float(r.get('VPC_GEN_TIME', np.nan))
+    if args.setup == 'solgiven':
+      gen = np.nan  # VPC_GEN_TIME here is only the time to load the primary job's cuts
+      if prim is not None:
+        psub = prim[(prim.inst == pr.instance) & (prim.disj_terms == pr.disj_terms)]
+        if len(psub) == 0:
+          rec['notes'] += 'no primary row; '
+        else:
+          pr_row = psub.iloc[-1]
+          gen = float(pr_row.get('VPC_GEN_TIME', np.nan))
+          p_num = pd.to_numeric(pr_row.get('NUM VPC', 0), errors='coerce')
+          if not np.isfinite(p_num):
+            rec['notes'] += 'primary row incomplete (no NUM VPC); '
+          elif p_num != num_vpc:
+            rec['notes'] += f'NUM VPC {int(num_vpc)} here, {int(p_num)} in the primary run (not the same cuts); '
     rec.update(num_vpc=int(num_vpc), screen_num_vpc=pr.screen_num_vpc, gen_time=gen, screen_gen_time=pr.screen_gen_time)
     a = parse_times(r.get('ALL REF TIME'))
     b = parse_times(r.get('ALL REF+V TIME'))
@@ -177,11 +322,15 @@ def main():
     delta = np.log(a) - np.log(b)
     p, n_used, method = wilcoxon_one_sided(delta, alt)
     delta_gen = np.log(a) - np.log(b + gen)
-    p_gen, _, _ = wilcoxon_one_sided(delta_gen, alt)
+    p_gen, _, _ = wilcoxon_one_sided(delta_gen, alt) if np.isfinite(gen) else (1.0, 0, 'no gen time')
+
+    chk_notes, chk_counts = run_checks(r, args.setup, {'REF': ~a_to, 'REF+V': ~b_to}, lim)
+    rec['notes'] += chk_notes
+    rec.update(chk_counts)
 
     rec.update(status='ok', n=n, n_nonzero=n_used, method=method, p=p, p_incl_gen=p_gen,
         speedup=float(np.exp(delta.mean())),
-        speedup_incl_gen=float(np.exp(delta_gen.mean())),
+        speedup_incl_gen=float(np.exp(delta_gen.mean())) if np.isfinite(gen) else np.nan,
         vpc_wins=int((b < a).sum()), vpc_losses=int((b > a).sum()),
         ref_gm=float(np.exp(np.log(a).mean())), vpc_gm=float(np.exp(np.log(b).mean())),
         ref_timeouts=int(a_to.sum()), vpc_timeouts=int(b_to.sum()))
@@ -204,13 +353,18 @@ def main():
   R.to_csv(args.out, index=False)
   show = ['set', 'group', 'instance', 'd', 'status', 'n', 'speedup', 'speedup_incl_gen', 'vpc_wins',
       'ref_timeouts', 'vpc_timeouts', 'p', 'p_holm', 'confirmed', 'p_holm_incl_gen', 'confirmed_incl_gen',
-      'num_vpc', 'screen_num_vpc', 'gen_time', 'screen_gen_time', 'screen_speedup', 'notes']
+      'num_vpc', 'screen_num_vpc', 'gen_time', 'screen_gen_time', 'screen_speedup',
+      'no-cut_no_solution', 'VPC_no_solution', 'no-cut_early_stops', 'VPC_early_stops',
+      'no-cut_late_solutions', 'VPC_late_solutions', 'notes']
   show = [c for c in show if c in R]
   with pd.option_context('display.width', 250, 'display.max_columns', None):
     print(R[show].to_string(index=False, float_format=lambda x: '%.4g' % x))
   for s, total in [('faster', (R.set == 'faster').sum()), ('slower', (R.set == 'slower').sum())]:
     k = int(R.loc[R.set == s, 'confirmed'].sum())
-    print(f'{s}: {k} of {total} pairs confirmed on B&B time (Holm, alpha {ALPHA})')
+    word = 'confirmed' if args.setup == 'primary' else 'significant (secondary, not a confirmation)'
+    print(f'{s}: {k} of {total} pairs {word} on B&B time (Holm, alpha {ALPHA})')
+  if args.setup == 'solgiven':
+    print('These are secondary results (not pre-registered); "confirmed" here only means p_holm < 0.05.')
   print(f'Wrote {args.out}')
 
 

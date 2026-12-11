@@ -98,7 +98,7 @@ ifeq ($(USER),akazachkov)
 		endif
 
 		ifdef not_hpg
-			GUROBI_LINK = gurobi100
+			GUROBI_LINK = ${GRB_LINK}
 			GUROBI_DIR = ${GUROBI_HOME}
 			CPLEX_DIR = ${CPLEX_HOME}
 		else
@@ -500,6 +500,19 @@ unit_test_cutio: FORCE
 	$(CC) $(CXXFLAGS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_cut_io.cpp $(SRC_DIR)/cut/CutIO.cpp -o $(PROJ_DIR)/test/test_cut_io $(CXXLINKFLAGS) -L$(CBClib) -lOsi -lCoinUtils -lz
 	$(PROJ_DIR)/test/test_cut_io
 	@rm -f $(PROJ_DIR)/test/test_cut_io
+
+# Unit test for the finiteness check of cuts (isCutFinite in CutHelper.hpp, used by the Gurobi user cut callback);
+# header-only. Always built with -O3 -ffast-math, as the release build is, whatever BUILD_CONFIG is,
+# because -ffast-math is the case the check must survive (std::isfinite can be folded to true there)
+unit_test_cut_finite: FORCE
+	$(CC) -Wall -O3 -ffast-math -std=c++17 -I$(PROJ_DIR)/include/common $(PROJ_DIR)/test/test_cut_finite.cpp -o $(PROJ_DIR)/test/test_cut_finite
+	$(PROJ_DIR)/test/test_cut_finite; status=$$?; rm -f $(PROJ_DIR)/test/test_cut_finite; exit $$status
+
+# Check that VPCs on instances with ranged rows (miplib2/cracpb1, test/bm23_negL) are valid (issue #104)
+# Needs the vpc executable of this BUILD_CONFIG to be built first, e.g., make release, then make unit_test_cut_validity BUILD_CONFIG=release
+unit_test_cut_validity: FORCE
+	$(CC) $(CXXFLAGS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_cut_validity.cpp $(SRC_DIR)/cut/CutIO.cpp -o $(PROJ_DIR)/test/test_cut_validity $(CXXLINKFLAGS) -L$(CBClib) -lCbc -lCgl -lOsiClp -lClp -lOsi -lCoinUtils -lz
+	cd $(PROJ_DIR) && test/run_cut_validity_test.sh $(EXECUTABLE) $(PROJ_DIR)/test/test_cut_validity; status=$$?; rm -f $(PROJ_DIR)/test/test_cut_validity; exit $$status
 
 print: FORCE
 	$(info UNAME: ${UNAME})

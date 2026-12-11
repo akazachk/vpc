@@ -18,6 +18,31 @@ namespace VPCParametersNamespace {
 }
 
 /**
+ * @brief Whether the slack of nonbasic row \p row of \p solver is complemented from the row's lower bound
+ *
+ * In the complemented nonbasic space, the slack of a nonbasic row is
+ *   (row activity - row lower bound)                       if this returns true, and
+ *   (row upper bound - row activity) = (rhs - row activity) otherwise,
+ * so that it is zero at the LP optimum of \p solver and nonnegative on the LP relaxation.
+ *
+ * 'G' rows are at their lower bound and 'L' rows at their upper bound.
+ * A ranged ('R') row can be at either end; this is read from the basis status of \p solver,
+ * the same way as the direction of the slack's ray and its reduced cost (isNonBasicUBSlack).
+ * 'E' rows keep (rhs - row activity) (the slack is zero at every feasible point, so either choice is valid).
+ * 'N' (free) rows are treated like 'L' rows with rhs 0, as before; a free row should not be nonbasic.
+ * A ranged row whose slack is nonbasic but at neither bound (free or superbasic) is treated as at its upper bound.
+ */
+bool isSlackComplementedFromRowLower(const OsiSolverInterface* const solver, const int row);
+
+/**
+ * @brief Whether \p row is a ranged row whose slack is nonbasic at the row's lower bound at the LP optimum of \p solver
+ *
+ * For such a row, the complemented slack is (row activity - row lower bound),
+ * whereas VPC's usual slack (rhs - row activity) is measured from the row upper bound.
+ */
+bool isRangedRowAtLower(const OsiSolverInterface* const solver, const int row);
+
+/**
  * @brief Convert optimal solution to \p tmpSolver into a sparse point in the complemented nonbasic space
  *
  * Complemented space = nonbasic variables at their upper bound are flipped.

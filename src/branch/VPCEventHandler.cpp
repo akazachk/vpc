@@ -831,14 +831,14 @@ VPCEventHandler::event(CbcEvent whichEvent) {
               error = row_ind + model_->getNumCols();
               break;
             }
-          } else { // ranged; not 'N'
+          } else if (sense == 'R') { // ranged ('N' rows have no bounds to check)
             // Need to check upper and lower bounds
             // rhs returns rowupper() in this case
             if (greaterThanVal(activity, rhs, owner->params.get(doubleParam::EPS))) {
               error = row_ind + model_->getNumCols();
               break;
             }
-            rhs = model_->solver()->getColLower()[row_ind];
+            rhs = model_->solver()->getRowLower()[row_ind];
             if (lessThanVal(activity, rhs, owner->params.get(doubleParam::EPS))) {
               error = row_ind + model_->getNumCols();
               break;

@@ -228,7 +228,7 @@ int runVPC(int argc, char** argv) {
 
   //====================================================================================================//
   // Set up solver and get initial solution
-  initializeSolver(solver, params.get(stringParam::FILENAME), params.get(VPCParametersNamespace::intParam::VERBOSITY), params.get(VPCParametersNamespace::doubleParam::TIMELIMIT), params.logfile);
+  initializeSolver(solver, params.get(stringParam::FILENAME), params.get(VPCParametersNamespace::intParam::VERBOSITY), params.get(VPCParametersNamespace::doubleParam::TIMELIMIT), params.logfile, &params.file_obj_sense);
   timer.start_timer(OverallTimeStats::INIT_SOLVE_TIME);
   solver->initialSolve();
   if (!checkSolverOptimality(solver, false)) {
@@ -1780,12 +1780,12 @@ int processArgs(int argc, char** argv) {
                   }
                   switch (val) {
                     case 0:
-                      val = enable_bb_option(params.get(param), BB_Strategy_Options::presolve_off);
-                      val = disable_bb_option(val, BB_Strategy_Options::presolve_on);
+                      val = enable_bb_option(params.get(param), BB_Strategy_Options::heuristics_off);
+                      val = disable_bb_option(val, BB_Strategy_Options::heuristics_on);
                       break;
                     case 1:
-                      val = enable_bb_option(params.get(param), BB_Strategy_Options::presolve_on);
-                      val = disable_bb_option(val, BB_Strategy_Options::presolve_off);
+                      val = enable_bb_option(params.get(param), BB_Strategy_Options::heuristics_on);
+                      val = disable_bb_option(val, BB_Strategy_Options::heuristics_off);
                       break;
                   }
                   params.set(param, val);
@@ -1800,12 +1800,12 @@ int processArgs(int argc, char** argv) {
                   }
                   switch (val) {
                     case 0:
-                      val = enable_bb_option(params.get(param), BB_Strategy_Options::heuristics_off);
-                      val = disable_bb_option(val, BB_Strategy_Options::heuristics_on);
+                      val = enable_bb_option(params.get(param), BB_Strategy_Options::presolve_off);
+                      val = disable_bb_option(val, BB_Strategy_Options::presolve_on);
                       break;
                     case 1:
-                      val = enable_bb_option(params.get(param), BB_Strategy_Options::heuristics_on);
-                      val = disable_bb_option(val, BB_Strategy_Options::heuristics_off);
+                      val = enable_bb_option(params.get(param), BB_Strategy_Options::presolve_on);
+                      val = disable_bb_option(val, BB_Strategy_Options::presolve_off);
                       break;
                   }
                   params.set(param, val);
@@ -2230,12 +2230,12 @@ int processArgs(int argc, char** argv) {
                 helpstring += "--cbc=0/1\n";
                 helpstring += "--cplex=0/1\n";
                 helpstring += "--gurobi=0/1\n";
-                helpstring += "--use_best_bound=0/1\n";
+                helpstring += "--use_best_bound=0/1\n\tGive the B&B solver the best known objective value z (--optfile): cutoff at z + t, bound stop at z - t (Gurobi; Cbc and CPLEX: absolute gap t instead), t = 1e-9 * max(1, |z|), and the --solfile solution as a MIP start (Gurobi, Cbc: *_gurobi.mst/.sol; CPLEX: *_cplex.mst/.sol). A run that ends with no solution under the cutoff is flagged in the CUTOFF_NO_SOL columns.\n";
                 helpstring += "--user_cuts=0/1\n";
                 helpstring += "--bb_all_cuts=0/1\n";
                 helpstring += "--bb_gmics=0/1\n";
-                helpstring += "--bb_heuristics=0/1\n";
-                helpstring += "--bb_presolve=0/1\n";
+                helpstring += "--bb_heuristics=0/1\n\tTurn the B&B solver's primal heuristics off (0: heuristics_off, 2048) or on (1: heuristics_on, 4096).\n";
+                helpstring += "--bb_presolve=0/1\n\tTurn the B&B solver's presolve off (0: presolve_off, 512) or on (1: presolve_on, 1024).\n";
                 helpstring += "--bb_strong_branching=0/1\n";
                 helpstring += "--bb_mode={0,1,10,11}\n\tWhich branch-and-bound experiments to run (ones = no cuts, tens = vpcs). Branching with GMICs (hundreds digit) is not supported.\n";
                 helpstring += "--bb_timelimit=num seconds\n\tNumber of seconds allotted to the solver to run branch-and-bound tests.\n";

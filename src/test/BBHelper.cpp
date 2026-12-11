@@ -219,6 +219,20 @@ void runBBTests(
         }
       }
 
+#ifdef USE_CLP_SOLVER
+      // Keep the column names, so a MIP start given by name (use_best_bound with a solution file) can be matched
+      {
+        const OsiClpSolverInterface* const orig_clp = dynamic_cast<const OsiClpSolverInterface*>(solver);
+        OsiClpSolverInterface* const run_clp = dynamic_cast<OsiClpSolverInterface*>(runSolver);
+        if (orig_clp && run_clp && orig_clp->getModelPtr()->lengthNames() > 0) {
+          for (int col = 0; col < solver->getNumCols(); col++) {
+            std::string name = orig_clp->getModelPtr()->getColumnName(this_col_permutation[col]);
+            run_clp->getModelPtr()->setColumnName(col, name);
+          }
+        }
+      }
+#endif // USE_CLP_SOLVER
+
       // The cuts use original column indices; original column this_col_permutation[col] is column col of the permuted problem
       std::vector<int> new_index(solver->getNumCols());
       for (int col = 0; col < solver->getNumCols(); col++) {
@@ -380,6 +394,12 @@ void runBBTests(
   }
 } /* runBBTests */
 
+void warnCutoffNoSolution(const char* const solver_name, const int status, const double cutoff) {
+  warning_msg(warnstring,
+      "%s: No feasible solution found with the cutoff %.17g from use_best_bound (status %d); the best known objective value may be too strong, so rerun this instance without the cutoff (CUTOFF_NO_SOL = 1 in the results row).\n",
+      solver_name, cutoff, status);
+} /* warnCutoffNoSolution */
+
 /** Methods related to BBInfo */
 void updateBestBBInfo(BBInfo& best_info, const BBInfo& curr_info, const bool first) {
   best_info.obj = first ? curr_info.obj : CoinMin(best_info.obj, curr_info.obj);
@@ -393,6 +413,8 @@ void updateBestBBInfo(BBInfo& best_info, const BBInfo& curr_info, const bool fir
   best_info.root_time = first ? curr_info.root_time : CoinMin(best_info.root_time, curr_info.root_time);
   best_info.last_sol_time = first ? curr_info.last_sol_time : CoinMin(best_info.last_sol_time, curr_info.last_sol_time);
   best_info.time = first ? curr_info.time : CoinMin(best_info.time, curr_info.time);
+  best_info.num_cuts_not_added = first ? curr_info.num_cuts_not_added : CoinMin(best_info.num_cuts_not_added, curr_info.num_cuts_not_added);
+  best_info.cutoff_no_sol = first ? curr_info.cutoff_no_sol : CoinMax(best_info.cutoff_no_sol, curr_info.cutoff_no_sol); // 1 if any run ended with no solution under the cutoff
 } /* updateMinBBInfo */
 
 void averageBBInfo(BBInfo& avg_info, const std::vector<BBInfo>& info) {
@@ -408,6 +430,8 @@ void averageBBInfo(BBInfo& avg_info, const std::vector<BBInfo>& info) {
     avg_info.root_time += curr_info.root_time;
     avg_info.last_sol_time += curr_info.last_sol_time;
     avg_info.time += curr_info.time;
+    avg_info.num_cuts_not_added += curr_info.num_cuts_not_added;
+    avg_info.cutoff_no_sol += curr_info.cutoff_no_sol;
   }
   const int num_bb_runs = info.size();
   avg_info.obj /= num_bb_runs;
@@ -421,6 +445,8 @@ void averageBBInfo(BBInfo& avg_info, const std::vector<BBInfo>& info) {
   avg_info.root_time /= num_bb_runs;
   avg_info.last_sol_time /= num_bb_runs;
   avg_info.time /= num_bb_runs;
+  avg_info.num_cuts_not_added /= num_bb_runs;
+  // avg_info.cutoff_no_sol stays the sum: the number of runs that ended with no solution under the cutoff
 } /* averageBBInfo */
 
 void createStringFromBBInfoVec(const std::vector<BBInfo>& vec_info,
@@ -438,6 +464,8 @@ void createStringFromBBInfoVec(const std::vector<BBInfo>& vec_info,
     vec_str[ROOT_TIME_BB_INFO_IND] += (!vec_str[ROOT_TIME_BB_INFO_IND].empty() ? ";" : "") + std::to_string(info.root_time);
     vec_str[LAST_SOL_TIME_BB_INFO_IND] += (!vec_str[LAST_SOL_TIME_BB_INFO_IND].empty() ? ";" : "") + std::to_string(info.last_sol_time);
     vec_str[TIME_BB_INFO_IND] += (!vec_str[TIME_BB_INFO_IND].empty() ? ";" : "") + std::to_string(info.time);
+    vec_str[NUM_CUTS_NOT_ADDED_BB_INFO_IND] += (!vec_str[NUM_CUTS_NOT_ADDED_BB_INFO_IND].empty() ? ";" : "") + std::to_string(info.num_cuts_not_added);
+    vec_str[CUTOFF_NO_SOL_BB_INFO_IND] += (!vec_str[CUTOFF_NO_SOL_BB_INFO_IND].empty() ? ";" : "") + std::to_string(info.cutoff_no_sol);
   }
 } /* createStringFromBBInfoVec */
 

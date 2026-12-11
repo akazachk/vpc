@@ -8,6 +8,8 @@
 
 #include <vector>
 #include <string>
+#include <cmath> // abs
+#include <algorithm> // max
 
 class PartialBBDisjunction;
 class OsiSolverInterface;
@@ -34,6 +36,8 @@ struct BBInfo {
   double root_time = 0.; // time spent at the root node
   double last_sol_time = 0.; // time that best IP-feasible solution was found
   double time = 0.; // total time to solve the instance
+  long num_cuts_not_added = 0; // # cuts not added as user cuts in the Gurobi user cut callback (addCut threw, or a non-finite coefficient or rhs); failed lazy copies are not counted
+  long cutoff_no_sol = 0; // 1 if the run had a cutoff from use_best_bound and ended with no feasible solution (the cutoff may be below the optimum; rerun without it); in the best and avg rows of a summary: max and sum over the runs
 }; /* BBInfo */
 enum BBInfoEnum {
   OBJ_BB_INFO_IND,
@@ -47,10 +51,12 @@ enum BBInfoEnum {
   ROOT_TIME_BB_INFO_IND,
   LAST_SOL_TIME_BB_INFO_IND,
   TIME_BB_INFO_IND,
+  NUM_CUTS_NOT_ADDED_BB_INFO_IND,
+  CUTOFF_NO_SOL_BB_INFO_IND,
   NUM_BB_INFO
 };
 const std::vector<std::string> BB_INFO_CONTENTS = {
-    "OBJ", "BOUND", "ITERS", "NODES", "ROOT_PASSES", "FIRST_CUT_PASS", "LAST_CUT_PASS", "ROOT_ITERS", "ROOT_TIME", "LAST_SOL_TIME", "TIME"
+    "OBJ", "BOUND", "ITERS", "NODES", "ROOT_PASSES", "FIRST_CUT_PASS", "LAST_CUT_PASS", "ROOT_ITERS", "ROOT_TIME", "LAST_SOL_TIME", "TIME", "NUM_CUTS_NOT_ADDED", "CUTOFF_NO_SOL"
 };
 
 struct SummaryBBInfo {
@@ -78,7 +84,24 @@ inline void initializeBBInfo(BBInfo& info, double obj = 0.) {
   info.root_time = 0.;
   info.last_sol_time = 0.;
   info.time = 0.;
+  info.num_cuts_not_added = 0;
+  info.cutoff_no_sol = 0;
 }
+
+/**
+ * @brief Tolerance t used with use_best_bound when the best known objective value is z:
+ * the B&B solver gets a cutoff at z + t and a bound stop at z - t (minimization; mirrored for maximization),
+ * with t = 1e-9 * max(1, |z|), so the margin scales with the objective (a fixed 1e-7 vanishes in a double above about 1e9)
+ */
+inline double bestBoundTolerance(const double best_bound) {
+  return 1e-9 * std::max(1., std::abs(best_bound));
+}
+
+/**
+ * @brief Prints a warning that a B&B run with a cutoff from use_best_bound ended with no feasible solution
+ * (so the cutoff may be below the optimum, and the run should be repeated without it)
+ */
+void warnCutoffNoSolution(const char* const solver_name, const int status, const double cutoff);
 void updateBestBBInfo(BBInfo& min_info, const BBInfo& curr_info, const bool first);
 void averageBBInfo(BBInfo& avg_info, const std::vector<BBInfo>& info);
 
