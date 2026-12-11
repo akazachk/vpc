@@ -39,6 +39,15 @@ whose final objective value beats IP OBJ by more than 1e-9 * max(1, |IP OBJ|) (t
 Cutoff and BestBdStop): the stored optimum, and so the start, was not optimal. A late improvement smaller than
 that is floating-point noise (issue #147), and is not counted; so a run that did not use its start but still
 ended at the stored optimum is not flagged either. The check assumes minimization, as in all 28 pairs.
+
+Work units (information only; issue #154): a vpc built at or after #154 also writes Gurobi's work units of each
+B&B run (ALL REF WORK, ALL REF+V WORK, at the end of the row). Work units do not depend on the clock speed or
+on other load on the machine (for a given seed, thread count and Gurobi version), so they show how much of a
+time difference is machine noise. Per pair: ref_work_gm and vpc_work_gm (geometric means), speedup_work
+(geometric mean of no-cut work / VPC work over the seeds that have both) and p_work (the same one-sided
+Wilcoxon test as for time, without the Holm correction). Runs at the time limit count with the work they did
+by then. The pre-registered test and its columns are unchanged, and results without these columns give the
+same output as before.
 """
 import argparse
 import glob
@@ -73,6 +82,15 @@ def parse_times(s):
     return np.array([float(v) for v in vals])
   except ValueError:
     return None
+
+
+def parse_work(s, n):
+  """The first n values of a ';'-separated list of work units (a blank entry is a run without them, as nan),
+  or None if the column is missing or blank."""
+  if s is None or (isinstance(s, float) and np.isnan(s)) or str(s).strip() == '':
+    return None
+  vals = [float(v) if v.strip() != '' else np.nan for v in str(s).split(';')][:n]
+  return np.array(vals + [np.nan] * (n - len(vals)))
 
 
 def cuts_not_added(r):
@@ -334,6 +352,19 @@ def main():
         vpc_wins=int((b < a).sum()), vpc_losses=int((b > a).sum()),
         ref_gm=float(np.exp(np.log(a).mean())), vpc_gm=float(np.exp(np.log(b).mean())),
         ref_timeouts=int(a_to.sum()), vpc_timeouts=int(b_to.sum()))
+
+    # Gurobi work units (information only; issue #154)
+    wa = parse_work(r.get('ALL REF WORK'), n)
+    wb = parse_work(r.get('ALL REF+V WORK'), n)
+    if wa is not None and wb is not None:
+      both = np.isfinite(wa) & np.isfinite(wb) & (wa > 0) & (wb > 0)
+      if both.sum() > 0:
+        dw = np.log(wa[both]) - np.log(wb[both])
+        p_w, _, _ = wilcoxon_one_sided(dw, alt)
+        rec.update(n_work=int(both.sum()), ref_work_gm=float(np.exp(np.log(wa[both]).mean())),
+            vpc_work_gm=float(np.exp(np.log(wb[both]).mean())), speedup_work=float(np.exp(dw.mean())), p_work=p_w)
+      if both.sum() < n:
+        rec['notes'] += f'work units for {int(both.sum())} of {n} seeds; '
     rows.append(rec)
 
   R = pd.DataFrame(rows)
@@ -355,7 +386,7 @@ def main():
       'ref_timeouts', 'vpc_timeouts', 'p', 'p_holm', 'confirmed', 'p_holm_incl_gen', 'confirmed_incl_gen',
       'num_vpc', 'screen_num_vpc', 'gen_time', 'screen_gen_time', 'screen_speedup',
       'no-cut_no_solution', 'VPC_no_solution', 'no-cut_early_stops', 'VPC_early_stops',
-      'no-cut_late_solutions', 'VPC_late_solutions', 'notes']
+      'no-cut_late_solutions', 'VPC_late_solutions', 'speedup_work', 'p_work', 'notes']
   show = [c for c in show if c in R]
   with pd.option_context('display.width', 250, 'display.max_columns', None):
     print(R[show].to_string(index=False, float_format=lambda x: '%.4g' % x))

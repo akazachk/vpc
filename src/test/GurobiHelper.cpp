@@ -542,6 +542,9 @@ void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
     info.iters = (long) model.get(GRB_DoubleAttr_IterCount);
     info.nodes = (long) model.get(GRB_DoubleAttr_NodeCount);
     info.time = model.get(GRB_DoubleAttr_Runtime);
+#if GRB_VERSION_MAJOR > 9 || (GRB_VERSION_MAJOR == 9 && GRB_VERSION_MINOR >= 5)
+    info.work = model.get(GRB_DoubleAttr_Work); // like Runtime, for the most recent optimize() call
+#endif
 
 #ifdef TRACE
     printf("Gurobi: Solution value: %s.\n", stringValue(info.obj, "%1.6f", GRB_INFINITY).c_str());

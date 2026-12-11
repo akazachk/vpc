@@ -1289,6 +1289,10 @@ int wrapUp(int retCode, int argc, char** argv) {
     fprintf(logfile, "%s,", end_time_string);
     fprintf(logfile, "%.f,", difftime(end_time_t, start_time_t));
     fprintf(logfile, "%s,", instname.c_str());
+    // Gurobi work units of each B&B run, after the columns above so they keep their places (issue #154)
+    if (params.get(PREPROCESS) == 0) {
+      printWorkInfo({info_nocuts, info_mycuts}, logfile);
+    }
     fprintf(logfile, "DONE\n");
     fclose(logfile); // closes params.logfile
   }
