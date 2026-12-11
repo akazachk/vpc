@@ -45,8 +45,8 @@ B&B run (ALL REF WORK, ALL REF+V WORK, at the end of the row). Work units do not
 on other load on the machine (for a given seed, thread count and Gurobi version), so they show how much of a
 time difference is machine noise. Per pair: ref_work_gm and vpc_work_gm (geometric means), speedup_work
 (geometric mean of no-cut work / VPC work over the seeds that have both) and p_work (the same one-sided
-Wilcoxon test as for time, without the Holm correction). Runs at the time limit count with the work they did
-by then. The pre-registered test and its columns are unchanged, and results without these columns give the
+Wilcoxon test as for time, without the Holm correction), over the seeds where neither run reached the time
+limit (at the limit, the work a run gets done depends on the machine's speed). The pre-registered test and its columns are unchanged, and results without these columns give the
 same output as before.
 """
 import argparse
@@ -89,7 +89,10 @@ def parse_work(s, n):
   or None if the column is missing or blank."""
   if s is None or (isinstance(s, float) and np.isnan(s)) or str(s).strip() == '':
     return None
-  vals = [float(v) if v.strip() != '' else np.nan for v in str(s).split(';')][:n]
+  try:
+    vals = [float(v) if v.strip() != '' else np.nan for v in str(s).split(';')][:n]
+  except ValueError:
+    return None
   return np.array(vals + [np.nan] * (n - len(vals)))
 
 
@@ -358,13 +361,17 @@ def main():
     wb = parse_work(r.get('ALL REF+V WORK'), n)
     if wa is not None and wb is not None:
       both = np.isfinite(wa) & np.isfinite(wb) & (wa > 0) & (wb > 0)
+      at_limit = both & (a_to | b_to)
+      both &= ~(a_to | b_to)  # at the time limit, the work done depends on the machine's speed
+      if at_limit.sum() > 0:
+        rec['notes'] += f'work units leave out {int(at_limit.sum())} seeds with a run at the time limit; '
       if both.sum() > 0:
         dw = np.log(wa[both]) - np.log(wb[both])
         p_w, _, _ = wilcoxon_one_sided(dw, alt)
         rec.update(n_work=int(both.sum()), ref_work_gm=float(np.exp(np.log(wa[both]).mean())),
             vpc_work_gm=float(np.exp(np.log(wb[both]).mean())), speedup_work=float(np.exp(dw.mean())), p_work=p_w)
-      if both.sum() < n:
-        rec['notes'] += f'work units for {int(both.sum())} of {n} seeds; '
+      if (both | at_limit).sum() < n:
+        rec['notes'] += f'work units for {int((both | at_limit).sum())} of {n} seeds; '
     rows.append(rec)
 
   R = pd.DataFrame(rows)

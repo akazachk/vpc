@@ -94,6 +94,9 @@ void printHeader(const VPCParameters& params,
   fprintf(logfile, "%s", "WRAP UP INFO");
   tmpstring.assign(countExtraInfoEntries, SEP);
   fprintf(logfile, "%s", tmpstring.c_str());
+  fprintf(logfile, "%s", "WORK INFO");
+  tmpstring.assign(countWorkInfoEntries, SEP);
+  fprintf(logfile, "%s", tmpstring.c_str());
   fprintf(logfile, "%s", "END");
   fprintf(logfile, "\n");
 
