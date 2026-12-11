@@ -89,7 +89,14 @@ expand_list() {
   done
 }
 CLOCK_INTERVAL=${CLOCK_INTERVAL:-1}
-if [ -z "$PIN" ] || [ "$CLOCK_CPU" == "none" ]; then
+if ! [[ $CLOCK_INTERVAL =~ ^[0-9]*\.?[0-9]+$ ]]; then
+  echo "*** ERROR: CLOCK_INTERVAL=${CLOCK_INTERVAL} is not a number of seconds (0 turns the clock log off)."
+  exit 1
+fi
+if awk -v x="$CLOCK_INTERVAL" 'BEGIN { exit !(x + 0 == 0) }'; then
+  CLOCK_INTERVAL=0
+fi
+if [ -z "$PIN" ] || [ "$CLOCK_CPU" == "none" ] || [ "$CLOCK_INTERVAL" == "0" ]; then
   CLOCK_CPU=""
   CLOCK_INTERVAL=0
 else
@@ -98,9 +105,13 @@ else
     BUSY="$BUSY $(expand_list "$(cat /sys/devices/system/cpu/cpu${c}/topology/thread_siblings_list 2>/dev/null || echo ${c})")"
   done
   BUSY=$(echo $BUSY | tr ' ' '\n' | sort -un)
+  # CPUs the sampler may use: online, and allowed for this script (a cpuset or cgroup can narrow them)
+  ALLOWED=$(expand_list "$(grep Cpus_allowed_list /proc/$$/status | awk '{print $2}')" | sort -un)
+  ONLINE=$(expand_list "$(cat /sys/devices/system/cpu/online)" | sort -un)
+  USABLE=$(comm -12 <(echo "$ALLOWED") <(echo "$ONLINE") | sort -rn)
   if [ -n "$CLOCK_CPU" ]; then
-    if ! [[ $CLOCK_CPU =~ ^[0-9]+$ ]] || [ ! -d /sys/devices/system/cpu/cpu${CLOCK_CPU} ]; then
-      echo "*** ERROR: -s ${CLOCK_CPU} is not a CPU of this machine."
+    if ! [[ $CLOCK_CPU =~ ^[0-9]+$ ]] || ! echo "$USABLE" | grep -qx "$CLOCK_CPU"; then
+      echo "*** ERROR: -s ${CLOCK_CPU} is not an online CPU that this run may use ($(echo $USABLE | tr ' ' '\n' | sort -n | tr '\n' ',' | sed 's/,$//'))."
       exit 1
     fi
     if echo "$BUSY" | grep -qx "$CLOCK_CPU"; then
@@ -108,7 +119,7 @@ else
       exit 1
     fi
   else
-    for c in $(expand_list "$(cat /sys/devices/system/cpu/online)" | sort -rn); do
+    for c in $USABLE; do
       if ! echo "$BUSY" | grep -qx "$c"; then
         CLOCK_CPU=$c
         break

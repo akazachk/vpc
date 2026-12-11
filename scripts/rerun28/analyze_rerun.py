@@ -282,7 +282,7 @@ def run_spans(log_text):
 def run_clock(clk, spans, arms, n, pair):
   """Clock samples of each B&B run: vpc runs the arms in turn on each seed (no cuts, then VPCs).
   Returns per-run rows and per-pair columns, or (None, None) if the runs cannot be matched."""
-  if len(spans) < len(arms) * n:
+  if n <= 0 or len(spans) < len(arms) * n:
     return None, None
   spans = spans[-len(arms) * n:]  # a resumed job's log.out also holds the earlier attempt's runs
   epoch, khz = clk['epoch'], clk['khz']
@@ -403,7 +403,7 @@ def main():
           clock_min_mhz=khz.min() / 1000 if len(khz) else np.nan,
           clock_mean_mhz=khz.mean() / 1000 if len(khz) else np.nan,
           clock_max_mhz=khz.max() / 1000 if len(khz) else np.nan)
-      if np.isfinite(row_cpu) and np.isfinite(clk['cpu']) and int(row_cpu) != int(clk['cpu']):
+      if np.isfinite(row_cpu) and row_cpu >= 0 and np.isfinite(clk['cpu']) and int(row_cpu) != int(clk['cpu']):
         rec['notes'] += f"clock log is for CPU {clk['cpu']}, but the run reports CPU {int(row_cpu)}; "
     not_added = cuts_not_added(r)
     if not_added:
@@ -443,12 +443,12 @@ def main():
       rows.append(rec)
       continue
     if clk is not None and len(clk['khz']) > 0 and len(a) == len(b):
-      spans = run_spans(log_text)
-      runs, cols = run_clock(clk, spans, ['REF', 'REF+V'], len(a),
-          dict(set=pr.set, instance=pr.instance, d=pr.disj_terms))
+      bb_spans = run_spans(log_text)
+      runs, cols = run_clock(clk, bb_spans, ['REF', 'REF+V'], len(a),
+          dict(set=pr.set, instance=pr.instance, d=pr.disj_terms)) if bb_spans else (None, None)
       if cols is None:
-        rec['notes'] += (f'clock not matched to runs ({len(spans)} run start/end times in log.out, '
-            f'{2 * len(a)} runs){"; vpc built before #153" if not spans else ""}; ')
+        if bb_spans:  # with no start/end lines at all (a vpc built before #153), the clock is per job only
+          rec['notes'] += f'clock not matched to runs ({len(bb_spans)} run start/end times in log.out, {2 * len(a)} runs); '
       else:
         rec.update(cols)
         for run, t in zip(runs, np.ravel(np.column_stack([a, b]))):

@@ -28,7 +28,11 @@ if [ -z "$OUT" ] || [ $# -eq 0 ]; then
   exit 2
 fi
 INTERVAL=${CLOCK_INTERVAL:-1}
-if [ "$INTERVAL" == "0" ]; then
+if ! [[ $INTERVAL =~ ^[0-9]*\.?[0-9]+$ ]]; then
+  echo "clock_log.sh: CLOCK_INTERVAL=${INTERVAL} is not a number of seconds; no clock log" >&2
+  exec "$@"
+fi
+if awk -v x="$INTERVAL" 'BEGIN { exit !(x + 0 == 0) }'; then
   exec "$@"
 fi
 SUMMARY="${OUT%.csv}_summary.csv"
@@ -97,6 +101,9 @@ fi
 rm -f "$SUMMARY"
 echo "clock_log.sh: logging the clock of CPU ${CPU} (${SRC}) every ${INTERVAL} s from CPU ${SCPU} to ${OUT}" >&2
 
+# Like the nohup it wraps, this script ignores a hangup (set before the command starts, so the command and
+# the sampler inherit it); TERM and INT are passed on to the command below
+trap '' HUP
 "$@" &
 CMD_PID=$!
 
@@ -110,26 +117,30 @@ CMD_PID=$!
   # Sleep in the background so that a TERM from below ends the sampler at once, quietly
   SLEEP_PID=""
   trap 'kill $SLEEP_PID 2> /dev/null; exit 0' TERM
-  sleep 1 & SLEEP_PID=$!; wait $SLEEP_PID
+  sleep 1 & SLEEP_PID=$!; wait $SLEEP_PID; SLEEP_PID=""
   while kill -0 $CMD_PID 2> /dev/null; do
     read_khz
     printf '%s,%s,%s\n' "${EPOCHREALTIME:-$(date +%s)}" "$CPU" "$KHZ" >> "$OUT"
-    sleep "$INTERVAL" & SLEEP_PID=$!; wait $SLEEP_PID
+    sleep "$INTERVAL" & SLEEP_PID=$!; wait $SLEEP_PID; SLEEP_PID=""
   done
 ) &
 SAMPLER_PID=$!
 
-stop_all() {
-  kill -TERM $CMD_PID 2> /dev/null
-}
-trap stop_all TERM INT HUP
+trap 'kill -s TERM $CMD_PID 2> /dev/null' TERM
+trap 'kill -s INT $CMD_PID 2> /dev/null' INT
 wait $CMD_PID
 STATUS=$?
 # wait returns early (status > 128) when a trapped signal arrives; wait for the command itself to end
-while kill -0 $CMD_PID 2> /dev/null; do
+while [ $STATUS -ne 127 ] && kill -0 $CMD_PID 2> /dev/null; do
   wait $CMD_PID
   STATUS=$?
 done
+# If the command ended just as a signal interrupted wait, bash still holds its exit status: take it
+wait $CMD_PID 2> /dev/null
+LAST=$?
+if [ $LAST -ne 127 ]; then
+  STATUS=$LAST
+fi
 kill -TERM $SAMPLER_PID 2> /dev/null
 wait $SAMPLER_PID 2> /dev/null
 
