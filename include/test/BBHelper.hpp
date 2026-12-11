@@ -37,6 +37,7 @@ struct BBInfo {
   double last_sol_time = 0.; // time that best IP-feasible solution was found
   double time = 0.; // total time to solve the instance
   long num_cuts_not_added = 0; // # cuts not added as user cuts in the Gurobi user cut callback (addCut threw, or a non-finite coefficient or rhs); failed lazy copies are not counted
+  double work = -1.; // Gurobi work units of the run (the Work attribute; deterministic for a given seed and thread count, unlike time); -1 if not available (another solver, or Gurobi before 9.5); written only in the WORK columns at the end of the row, not in BB_INFO_CONTENTS, so existing columns keep their places
   long cutoff_no_sol = 0; // 1 if the run had a cutoff from use_best_bound and ended with no feasible solution (the cutoff may be below the optimum; rerun without it); in the best and avg rows of a summary: max and sum over the runs
 }; /* BBInfo */
 enum BBInfoEnum {

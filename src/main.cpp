@@ -19,6 +19,7 @@
 
 // For option handling
 #include <exception> // std::exception
+#include <fstream> // std::ifstream, to check an existing log's header
 #include <getopt.h> // getopt, getopt_long, no_argument = 0, required_argument = 1, optional_argument = 2
 
 // COIN-OR
@@ -114,6 +115,7 @@ char hostname[HOST_NAME_MAX];
 // For CPU model and number
 std::string cpu_model = "";
 int cpu_id = -1;
+bool log_has_work_columns = true; // false if appending to a log whose header predates the WORK columns (#154)
 #ifdef __linux__
 #include <sched.h> // for cpu_id
 #endif
@@ -1150,6 +1152,21 @@ int startUp(int argc, char** argv) {
   bool logexists = false; 
   if (!logname.empty()) {
     logexists = fexists(logname.c_str());
+    if (logexists) {
+      // A log whose header an older binary wrote has no WORK columns; do not add them to its rows,
+      // so the rows keep the header's number of fields (issue #154)
+      std::ifstream logstream(logname);
+      std::string line;
+      log_has_work_columns = false;
+      for (int i = 0; i < 2 && std::getline(logstream, line); i++) {
+        if (line.find("AVG REF WORK") != std::string::npos) {
+          log_has_work_columns = true;
+        }
+      }
+      if (!log_has_work_columns) {
+        warning_msg(warnstring, "The header of %s has no WORK columns (written by an older vpc); the work units of the B&B runs are not written to it.\n", logname.c_str());
+      }
+    }
     params.logfile = fopen(logname.c_str(), "a");
   }
 
@@ -1289,6 +1306,10 @@ int wrapUp(int retCode, int argc, char** argv) {
     fprintf(logfile, "%s,", end_time_string);
     fprintf(logfile, "%.f,", difftime(end_time_t, start_time_t));
     fprintf(logfile, "%s,", instname.c_str());
+    // Gurobi work units of each B&B run, after the columns above so they keep their places (issue #154)
+    if (params.get(PREPROCESS) == 0 && log_has_work_columns) {
+      printWorkInfo({info_nocuts, info_mycuts}, logfile);
+    }
     fprintf(logfile, "DONE\n");
     fclose(logfile); // closes params.logfile
   }

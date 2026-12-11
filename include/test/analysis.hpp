@@ -93,6 +93,8 @@ void printSummaryBBInfo(const std::vector<SummaryBBInfo>& info, FILE* logfile,
 /// @brief Write to log full branch-and-bound information
 void printFullBBInfo(const std::vector<SummaryBBInfo>& info, FILE* logfile,
     const bool print_blanks = false, const char SEP = ',');
+/// @brief Write to log the Gurobi work units of each B&B run (no cuts, then with VPCs), at the end of the row
+void printWorkInfo(const std::vector<SummaryBBInfo>& info, FILE* logfile, const char SEP = ',');
 /// @brief Write to log statistics about number of rows, cols, etc. for original problem
 void printOrigProbInfo(const OsiSolverInterface* const solver, FILE* logfile,
     const char SEP = ',');

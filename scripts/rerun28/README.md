@@ -184,6 +184,17 @@ would.
 - Reported alongside, not part of the confirmation: geometric-mean speedup, wins out of 20, timeouts per
   arm, and the same test with VPC generation time added to each VPC run (`p_holm_incl_gen`), with its own
   Holm correction.
+- Also reported, for information only (issue #154): Gurobi's work units of each run (`ALL REF WORK` and
+  `ALL REF+V WORK`, the `Work` attribute). For a given seed, thread count and Gurobi version they do not
+  depend on the clock speed or on other load on the machine, so `speedup_work` and `p_work` (the same test
+  on work units, without Holm, over the seeds where neither run reached the time limit, since the work
+  done by the limit depends on the machine) show how much of a time result could be machine noise. They need a vpc
+  built at or after #154, so the primary run started on December 11 does not have them; rebuild after it
+  finishes and before the second setup (and do not rebuild in the checkout it uses while it runs, since jobs
+  that have not started yet launch the binary from disk). The four WORK columns come after `instname`, at
+  the end of the row, so every earlier column keeps its place. A new binary that appends to a results file
+  whose header an older binary wrote leaves the WORK columns out of its rows (with a warning), so the
+  file stays readable.
 
 ## Compute estimate
 

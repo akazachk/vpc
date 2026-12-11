@@ -38,6 +38,7 @@ const int countParamInfoEntries = intParam::NUM_INT_PARAMS + doubleParam::NUM_DO
 int countTimeInfoEntries = 0; // set in printHeader
 const int countVersionInfoEntries = 8; // vpc, cbc, clp, gurobi, cplex, hostname, cpu_model, cpu_info
 const int countExtraInfoEntries = 4; // ExitReason, end_time_string, time elapsed, instname
+const int countWorkInfoEntries = 4; // AVG REF WORK, AVG REF+V WORK, ALL REF WORK, ALL REF+V WORK (after instname, so the earlier columns keep their places)
 
 void printHeader(const VPCParameters& params,
     const std::vector<std::string>& time_name,
@@ -92,6 +93,9 @@ void printHeader(const VPCParameters& params,
   fprintf(logfile, "%s", tmpstring.c_str());
   fprintf(logfile, "%s", "WRAP UP INFO");
   tmpstring.assign(countExtraInfoEntries, SEP);
+  fprintf(logfile, "%s", tmpstring.c_str());
+  fprintf(logfile, "%s", "WORK INFO");
+  tmpstring.assign(countWorkInfoEntries, SEP);
   fprintf(logfile, "%s", tmpstring.c_str());
   fprintf(logfile, "%s", "END");
   fprintf(logfile, "\n");
@@ -275,6 +279,14 @@ void printHeader(const VPCParameters& params,
     fprintf(logfile, "%s%c", "instname", SEP); count++;
     assert(count == countExtraInfoEntries);
   } // WRAP UP INFO
+  { // WORK INFO
+    int count = 0;
+    fprintf(logfile, "%s%c", "AVG REF WORK", SEP); count++;
+    fprintf(logfile, "%s%c", "AVG REF+V WORK", SEP); count++;
+    fprintf(logfile, "%s%c", "ALL REF WORK", SEP); count++;
+    fprintf(logfile, "%s%c", "ALL REF+V WORK", SEP); count++;
+    assert(count == countWorkInfoEntries);
+  } // WORK INFO
   fprintf(logfile, "end\n");
   fflush(logfile);
 } /* printHeader */
@@ -601,6 +613,45 @@ void printFullBBInfo(const std::vector<SummaryBBInfo>& info_vec, FILE* logfile,
   fflush(logfile);
   assert(count == countFullBBInfoEntries);
 } /* printFullBBInfo */
+
+/**
+ * The average and the list (separated by ';', as in the ALL columns) of the work units of the runs of
+ * info[0] (no cuts) and info[1] (with VPCs). A blank average and list when no run has work units
+ * (another solver, an old Gurobi, or no B&B runs); a run without them is blank in the list.
+ */
+void printWorkInfo(const std::vector<SummaryBBInfo>& info_vec, FILE* logfile, const char SEP) {
+  if (!logfile)
+    return;
+  std::vector<std::string> avg_str(2), all_str(2);
+  for (int i = 0; i < 2 && i < (int) info_vec.size(); i++) {
+    double sum = 0.;
+    int num = 0;
+    std::string all;
+    for (unsigned run = 0; run < info_vec[i].vec_bb_info.size(); run++) {
+      const double work = info_vec[i].vec_bb_info[run].work;
+      if (run > 0)
+        all += ";";
+      if (work >= 0.) {
+        all += std::to_string(work);
+        sum += work;
+        num++;
+      }
+    }
+    if (num > 0) {
+      avg_str[i] = std::to_string(sum / num);
+      all_str[i] = all;
+    }
+  }
+  int count = 0;
+  for (int i = 0; i < 2; i++) {
+    fprintf(logfile, "%s%c", avg_str[i].c_str(), SEP); count++;
+  }
+  for (int i = 0; i < 2; i++) {
+    fprintf(logfile, "%s%c", all_str[i].c_str(), SEP); count++;
+  }
+  fflush(logfile);
+  assert(count == countWorkInfoEntries);
+} /* printWorkInfo */
 
 void printOrigProbInfo(const OsiSolverInterface* const solver, FILE* logfile,
     const char SEP) {
