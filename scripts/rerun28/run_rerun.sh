@@ -3,13 +3,16 @@
 # See scripts/rerun28/README.md ("Cores") for which cores to use.
 #
 # Usage:
-#   run_rerun.sh [-c cores] [-j jobs] [-r] [-n] job_list
+#   run_rerun.sh [-c cores] [-j jobs] [-s cpu] [-r] [-n] job_list
 #
 #   -c  comma-separated list of logical CPUs to use, one job per CPU at a time
 #       (default: 0,2,4,6,8,10,12,14, which on an i9-13900K under Linux is one hardware thread on each
 #       of the 8 P-cores; check with `lscpu -e=CPU,CORE,MAXMHZ`). Use -c none for no pinning.
 #   -j  number of jobs at a time (default: the number of CPUs in -c; with -c none, required).
 #       With -c, it may be smaller than the number of CPUs; it may not be larger.
+#   -s  the CPU that samples each job's clock (clock_log.sh, issue #153); it may not be in -c or a hyperthread
+#       sibling of a CPU in -c. Default: the highest-numbered such CPU (on an i9-13900K with the default -c,
+#       CPU 31, an E-core). Use -s none for no clock log. Nothing is logged with -c none.
 #   -r  resume: skip jobs that the job log marks as finished successfully, and rerun the rest
 #       (GNU parallel --resume-failed); a rerun job moves its earlier results file aside first
 #   -n  dry run: print what would run, with the CPU each job would get, and exit
@@ -18,17 +21,19 @@
 # A job in slot k always runs on the k-th CPU of -c, so two jobs never share a CPU.
 
 usage() {
-  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 CORES="0,2,4,6,8,10,12,14"
 JOBS=""
+CLOCK_CPU=""
 RESUME=""
 DRY=0
-while getopts "c:j:rnh" opt; do
+while getopts "c:j:s:rnh" opt; do
   case $opt in
     c) CORES=$OPTARG ;;
     j) JOBS=$OPTARG ;;
+    s) CLOCK_CPU=$OPTARG ;;
     r) RESUME="--resume-failed" ;;
     n) DRY=1 ;;
     h) usage; exit 0 ;;
@@ -76,14 +81,59 @@ else
   PIN="$CORES"
 fi
 
+# The clock sampler's CPU (see clock_log.sh): not a job's CPU, nor a hyperthread sibling of one
+expand_list() {
+  local IFS=, r
+  for r in $1; do
+    if [[ $r == *-* ]]; then seq "${r%-*}" "${r#*-}"; else echo "$r"; fi
+  done
+}
+CLOCK_INTERVAL=${CLOCK_INTERVAL:-1}
+if [ -z "$PIN" ] || [ "$CLOCK_CPU" == "none" ]; then
+  CLOCK_CPU=""
+  CLOCK_INTERVAL=0
+else
+  BUSY=""
+  for c in "${CORE_ARR[@]}"; do
+    BUSY="$BUSY $(expand_list "$(cat /sys/devices/system/cpu/cpu${c}/topology/thread_siblings_list 2>/dev/null || echo ${c})")"
+  done
+  BUSY=$(echo $BUSY | tr ' ' '\n' | sort -un)
+  if [ -n "$CLOCK_CPU" ]; then
+    if ! [[ $CLOCK_CPU =~ ^[0-9]+$ ]] || [ ! -d /sys/devices/system/cpu/cpu${CLOCK_CPU} ]; then
+      echo "*** ERROR: -s ${CLOCK_CPU} is not a CPU of this machine."
+      exit 1
+    fi
+    if echo "$BUSY" | grep -qx "$CLOCK_CPU"; then
+      echo "*** ERROR: -s ${CLOCK_CPU} is one of the jobs' CPUs or a hyperthread sibling of one ($(echo $BUSY | tr ' ' ','))."
+      exit 1
+    fi
+  else
+    for c in $(expand_list "$(cat /sys/devices/system/cpu/online)" | sort -rn); do
+      if ! echo "$BUSY" | grep -qx "$c"; then
+        CLOCK_CPU=$c
+        break
+      fi
+    done
+    if [ -z "$CLOCK_CPU" ]; then
+      echo "*** WARNING: every CPU is a job's CPU or a sibling of one; no clock log (use fewer CPUs in -c to get one)."
+      CLOCK_INTERVAL=0
+    fi
+  fi
+fi
+
 NUM_JOBS=`wc -l < ${JOB_LIST}`
 echo "Running ${NUM_JOBS} jobs from ${JOB_LIST}, ${JOBS} at a time, CPUs: ${CORES}."
 echo "Job log: ${JOB_LIST}.joblog"
+if [ "$CLOCK_INTERVAL" != "0" ]; then
+  echo "Clock log: each job's CPU every ${CLOCK_INTERVAL} s, sampled from CPU ${CLOCK_CPU} (cpufreq.csv in each job folder)."
+else
+  echo "Clock log: off."
+fi
 
 # Each job runs as: taskset -c <CPU of its slot> bash -c '<command>' (see pin_run.sh).
 # Children (vpc, Gurobi) inherit the affinity. Gurobi runs single-threaded in these settings.
 HERE=$(cd "$(dirname "$0")" && pwd)
-export PIN
+export PIN CLOCK_CPU CLOCK_INTERVAL
 if [ $DRY -eq 1 ]; then
   parallel --dry-run -j ${JOBS} ${HERE}/pin_run.sh {%} {} :::: ${JOB_LIST}
   if [ -n "$PIN" ]; then

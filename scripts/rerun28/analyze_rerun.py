@@ -7,6 +7,7 @@ Usage:
   python3 analyze_rerun.py RESULTS_DIR [--pairs pairs.csv] [--out rerun28_results.csv]
   python3 analyze_rerun.py SOLGIVEN_RESULTS_DIR --setup solgiven --primary PRIMARY_RESULTS_DIR
       [--out rerun28-solgiven_results.csv]
+  Either form also takes [--cpufreq MACHINE_CLOCK_CSV --joblog JOB_LIST.joblog] (see "Clock" below).
 
 RESULTS_DIR is searched recursively for vpc-rerun28.csv files (one per job, written by the
 commands from prepare_rerun.sh). Each file has the two header rows that the vpc code writes.
@@ -39,8 +40,21 @@ whose final objective value beats IP OBJ by more than 1e-9 * max(1, |IP OBJ|) (t
 Cutoff and BestBdStop): the stored optimum, and so the start, was not optimal. A late improvement smaller than
 that is floating-point noise (issue #147), and is not counted; so a run that did not use its start but still
 ended at the stored optimum is not flagged either. The check assumes minimization, as in all 28 pairs.
+
+Clock (information only; issue #153): the clock speed of the job's CPU while it ran, as clock_cpu,
+clock_samples and clock_min/mean/max_mhz. It comes from the job folder's cpufreq.csv (written by clock_log.sh,
+every second), or, for a job without one, from a machine-wide file given with --cpufreq (a header
+epoch,cpuN,cpuM,... and one row per sample, in kHz, as the one-line sampler in the README writes), cut to the
+job's start and end from the GNU parallel job log (--joblog) on the CPU that the job's results row names
+(cpu_id). Each sample is the kernel's current frequency at that moment, not an average over the interval.
+When log.out has vpc's "B&B run wall clock start/end" lines (a vpc built at or after #153), the job's
+samples are also split by B&B run (seed i runs no cuts, then VPCs): clock_ref_mhz and clock_vpc_mhz are each
+arm's mean over its runs, clock_seeds_vpc_slower / clock_seeds_ref_slower count seeds where that arm's mean
+was more than 2% below the other's, the notes say when the arm means differ by more than 2%, and
+<out>_clock_runs.csv has one row per run. None of this changes the tests.
 """
 import argparse
+import csv
 import glob
 import os
 import sys
@@ -60,6 +74,9 @@ TIMEOUT_TOL = 1e-3  # relative: a time >= (1 - tol) * limit counts as reaching t
 GAP_TOL = 1e-4  # Gurobi's default MIPGap (relative), which the code does not change
 BEST_BOUND_TOL = 1e-9  # relative, floor 1: bestBoundTolerance in include/test/BBHelper.hpp (Cutoff and BestBdStop)
 NO_SOL_OBJ = 1e99  # the code writes GRB_INFINITY (1e100) as the objective of a run with no solution
+CLOCK_DIFF = 0.02  # relative: a difference in mean clock between the arms that the notes mention (issue #153)
+RUN_START = 'B&B run wall clock start:'  # printed by vpc (GurobiHelper.cpp) around each Gurobi B&B run
+RUN_END = 'B&B run wall clock end:'
 LABEL = {'primary': 'PRIMARY (pre-registered)',
     'solgiven': 'SECONDARY: optimal solution given (not pre-registered; confirms nothing)'}
 
@@ -200,6 +217,97 @@ def read_results(results_dir):
   return pd.concat(frames, ignore_index=True).copy()
 
 
+def read_job_clock(job_dir):
+  """Samples (kHz) and CPU from the job folder's cpufreq.csv (clock_log.sh), or None if there is none."""
+  f = os.path.join(job_dir, 'cpufreq.csv')
+  if not os.path.isfile(f):
+    return None
+  try:
+    df = pd.read_csv(f)
+  except Exception:  # empty file from a job that was cut off at once
+    return None
+  epoch = pd.to_numeric(df.get('epoch'), errors='coerce')
+  khz = pd.to_numeric(df.get('khz'), errors='coerce')
+  ok = epoch.notna() & khz.notna()
+  cpus = pd.to_numeric(df.get('cpu'), errors='coerce').dropna().unique()
+  return dict(cpu=int(cpus[0]) if len(cpus) == 1 else np.nan, epoch=epoch[ok].values, khz=khz[ok].values,
+      source='job')
+
+
+def read_joblog(path):
+  """GNU parallel job log: job folder (parent/name, as in the command) -> (start epoch, end epoch)."""
+  jl = pd.read_csv(path, sep='\t', quoting=csv.QUOTE_NONE)
+  spans = {}
+  for row in jl.itertuples():
+    for tok in str(row.Command).split():
+      if tok.startswith('--logfile='):
+        folder = os.path.dirname(tok[len('--logfile='):])
+        key = os.path.join(os.path.basename(os.path.dirname(folder)), os.path.basename(folder))
+        start, end = float(row.Starttime), float(row.Starttime) + float(row.JobRuntime)
+        if key not in spans or start > spans[key][0]:  # a resumed job: keep the latest attempt
+          spans[key] = (start, end)
+  return spans
+
+
+def machine_clock(machine, spans, job_dir, cpu):
+  """Samples (kHz) of CPU cpu in the machine-wide file during the job's run, or None."""
+  key = os.path.join(os.path.basename(os.path.dirname(job_dir)), os.path.basename(job_dir))
+  col = f'cpu{cpu}'
+  if key not in spans or col not in machine:
+    return None
+  start, end = spans[key]
+  m = machine[(machine['epoch'] >= start) & (machine['epoch'] <= end)]
+  khz = pd.to_numeric(m[col], errors='coerce')
+  ok = khz.notna()
+  return dict(cpu=cpu, epoch=m['epoch'][ok].values, khz=khz[ok].values, source='machine file')
+
+
+def run_spans(log_text):
+  """(start, end) wall-clock times of the Gurobi B&B runs that vpc printed to log.out, in order.
+  A start with no end (a run cut off, e.g. before a resumed job started again) is dropped."""
+  spans, pending = [], None
+  for line in log_text.splitlines():
+    line = line.strip()
+    try:
+      if line.startswith(RUN_START):
+        pending = float(line[len(RUN_START):])
+      elif line.startswith(RUN_END) and pending is not None:
+        spans.append((pending, float(line[len(RUN_END):])))
+        pending = None
+    except ValueError:
+      pending = None
+  return spans
+
+
+def run_clock(clk, spans, arms, n, pair):
+  """Clock samples of each B&B run: vpc runs the arms in turn on each seed (no cuts, then VPCs).
+  Returns per-run rows and per-pair columns, or (None, None) if the runs cannot be matched."""
+  if len(spans) < len(arms) * n:
+    return None, None
+  spans = spans[-len(arms) * n:]  # a resumed job's log.out also holds the earlier attempt's runs
+  epoch, khz = clk['epoch'], clk['khz']
+  runs = []
+  for i, (t0, t1) in enumerate(spans):
+    inside = khz[(epoch >= t0) & (epoch < t1)]
+    runs.append(dict(pair, seed=i // len(arms) + 1, arm=arms[i % len(arms)], start=t0, end=t1,
+        wall_time=t1 - t0, clock_samples=len(inside),
+        clock_mean_mhz=inside.mean() / 1000 if len(inside) else np.nan,
+        clock_min_mhz=inside.min() / 1000 if len(inside) else np.nan))
+  R_ = pd.DataFrame(runs)
+  cols = dict(clock_runs_sampled=int((R_.clock_samples > 0).sum()))
+  name = {'REF': 'ref', 'REF+V': 'vpc'}
+  for arm in arms:
+    sub = R_[R_.arm == arm]
+    inside = np.concatenate([khz[(epoch >= t0) & (epoch < t1)] for t0, t1 in zip(sub.start, sub.end)])
+    cols[f'clock_{name[arm]}_mhz'] = inside.mean() / 1000 if len(inside) else np.nan
+    cols[f'clock_{name[arm]}_min_mhz'] = inside.min() / 1000 if len(inside) else np.nan
+  if len(arms) == 2:
+    w = R_.pivot(index='seed', columns='arm', values='clock_mean_mhz').dropna()
+    cols['clock_seeds_vpc_slower'] = int((w['REF+V'] < (1 - CLOCK_DIFF) * w['REF']).sum())
+    cols['clock_seeds_ref_slower'] = int((w['REF'] < (1 - CLOCK_DIFF) * w['REF+V']).sum())
+  return runs, cols
+
+
 def main():
   here = os.path.dirname(os.path.abspath(__file__))
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -210,7 +318,12 @@ def main():
       help='solgiven only: the primary run\'s results folder (for generation times and cut counts)')
   ap.add_argument('--out', default=None,
       help='default: rerun28_results.csv, or rerun28-solgiven_results.csv with --setup solgiven')
+  ap.add_argument('--cpufreq', default=None,
+      help='machine-wide clock samples (header epoch,cpuN,...; kHz), for jobs without cpufreq.csv; needs --joblog')
+  ap.add_argument('--joblog', default=None, help='the GNU parallel job log of the run (<job_list>.joblog)')
   args = ap.parse_args()
+  if (args.cpufreq is None) != (args.joblog is None):
+    sys.exit('--cpufreq and --joblog go together')
   if args.out is None:
     args.out = 'rerun28_results.csv' if args.setup == 'primary' else 'rerun28-solgiven_results.csv'
   if args.primary and args.setup != 'solgiven':
@@ -229,7 +342,14 @@ def main():
     else:
       print('*** WARNING: no --primary; the test with generation time added is skipped (p_incl_gen = 1)')
 
+  machine, spans = None, {}
+  if args.cpufreq:
+    machine = pd.read_csv(args.cpufreq)
+    machine['epoch'] = pd.to_numeric(machine['epoch'], errors='coerce')
+    spans = read_joblog(args.joblog)
+
   rows = []
+  clock_runs = []
   for pr in pairs.itertuples():
     alt = 'greater' if pr.set == 'faster' else 'less'
     rec = dict(set=pr.set, group=pr.group, instance=pr.instance, d=pr.disj_terms,
@@ -251,6 +371,7 @@ def main():
         rec['notes'] += f'{col}={r[col]} (expected {want}); '
     # Warnings that the Gurobi code writes to the job's log.out (see README, "Code version")
     log_out = os.path.join(os.path.dirname(r['_file']), 'log.out')
+    log_text = ''
     if os.path.isfile(log_out):
       with open(log_out, errors='replace') as fh:
         log_text = fh.read()
@@ -268,6 +389,22 @@ def main():
         rec['notes'] += f'{k} runs stopped with no solution; '
     else:
       rec['notes'] += 'no log.out; '
+    # Clock of the job's CPU (information only)
+    job_dir = os.path.dirname(r['_file'])
+    row_cpu = pd.to_numeric(r.get('cpu_id', np.nan), errors='coerce')
+    clk = read_job_clock(job_dir)
+    if clk is None and machine is not None and np.isfinite(row_cpu):
+      clk = machine_clock(machine, spans, job_dir, int(row_cpu))
+    if clk is not None and len(clk['khz']) == 0:
+      rec['notes'] += 'no clock samples; '
+    if clk is not None:
+      khz = clk['khz']
+      rec.update(clock_cpu=clk['cpu'], clock_samples=len(khz), clock_source=clk['source'],
+          clock_min_mhz=khz.min() / 1000 if len(khz) else np.nan,
+          clock_mean_mhz=khz.mean() / 1000 if len(khz) else np.nan,
+          clock_max_mhz=khz.max() / 1000 if len(khz) else np.nan)
+      if np.isfinite(row_cpu) and np.isfinite(clk['cpu']) and int(row_cpu) != int(clk['cpu']):
+        rec['notes'] += f"clock log is for CPU {clk['cpu']}, but the run reports CPU {int(row_cpu)}; "
     not_added = cuts_not_added(r)
     if not_added:
       rec['notes'] += 'NUM_CUTS_NOT_ADDED > 0 (' + ', '.join(f'{c}: {v}' for c, v in not_added.items()) + '); '
@@ -305,6 +442,23 @@ def main():
       rec.update(p=1.0, n=0, status='no cuts' if num_vpc <= 0 else 'no times')
       rows.append(rec)
       continue
+    if clk is not None and len(clk['khz']) > 0 and len(a) == len(b):
+      spans = run_spans(log_text)
+      runs, cols = run_clock(clk, spans, ['REF', 'REF+V'], len(a),
+          dict(set=pr.set, instance=pr.instance, d=pr.disj_terms))
+      if cols is None:
+        rec['notes'] += (f'clock not matched to runs ({len(spans)} run start/end times in log.out, '
+            f'{2 * len(a)} runs){"; vpc built before #153" if not spans else ""}; ')
+      else:
+        rec.update(cols)
+        for run, t in zip(runs, np.ravel(np.column_stack([a, b]))):
+          run['bb_time'] = t
+        clock_runs.extend(runs)
+        ref_c, vpc_c = cols['clock_ref_mhz'], cols['clock_vpc_mhz']
+        if np.isfinite(ref_c) and np.isfinite(vpc_c) and abs(ref_c - vpc_c) > CLOCK_DIFF * max(ref_c, vpc_c):
+          slower = 'VPC' if vpc_c < ref_c else 'no-cut'
+          rec['notes'] += (f'{slower} runs ran at a {100 * abs(ref_c - vpc_c) / max(ref_c, vpc_c):.1f}% lower '
+              f'mean clock ({ref_c:.0f} vs {vpc_c:.0f} MHz, no-cut vs VPC); ')
     n = min(len(a), len(b))
     if len(a) != NUM_RUNS or len(b) != NUM_RUNS:
       rec['notes'] += f'{len(a)} no-cut and {len(b)} VPC times; '
@@ -351,11 +505,16 @@ def main():
   R['confirmed_incl_gen'] = R['p_holm_incl_gen'] < ALPHA
 
   R.to_csv(args.out, index=False)
+  if clock_runs:
+    runs_out = os.path.splitext(args.out)[0] + '_clock_runs.csv'
+    pd.DataFrame(clock_runs).to_csv(runs_out, index=False)
   show = ['set', 'group', 'instance', 'd', 'status', 'n', 'speedup', 'speedup_incl_gen', 'vpc_wins',
       'ref_timeouts', 'vpc_timeouts', 'p', 'p_holm', 'confirmed', 'p_holm_incl_gen', 'confirmed_incl_gen',
       'num_vpc', 'screen_num_vpc', 'gen_time', 'screen_gen_time', 'screen_speedup',
       'no-cut_no_solution', 'VPC_no_solution', 'no-cut_early_stops', 'VPC_early_stops',
-      'no-cut_late_solutions', 'VPC_late_solutions', 'notes']
+      'no-cut_late_solutions', 'VPC_late_solutions', 'clock_cpu', 'clock_samples', 'clock_min_mhz',
+      'clock_mean_mhz', 'clock_max_mhz', 'clock_ref_mhz', 'clock_vpc_mhz', 'clock_seeds_vpc_slower',
+      'clock_seeds_ref_slower', 'notes']
   show = [c for c in show if c in R]
   with pd.option_context('display.width', 250, 'display.max_columns', None):
     print(R[show].to_string(index=False, float_format=lambda x: '%.4g' % x))
@@ -366,6 +525,8 @@ def main():
   if args.setup == 'solgiven':
     print('These are secondary results (not pre-registered); "confirmed" here only means p_holm < 0.05.')
   print(f'Wrote {args.out}')
+  if clock_runs:
+    print(f'Wrote {runs_out} (clock of each B&B run)')
 
 
 if __name__ == '__main__':

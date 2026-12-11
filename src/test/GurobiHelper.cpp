@@ -12,6 +12,8 @@
 #include "VPCParameters.hpp"
 using namespace VPCParametersNamespace;
 
+#include <chrono>
+
 // COIN-OR
 #include <CoinTime.hpp>
 #include <OsiCuts.hpp>
@@ -449,6 +451,11 @@ void presolveModelWithGurobi(const VPCParameters& params, int strategy,
   remove(f_name.c_str()); // remove temporary file
 } /* presolveModelWithGurobi (Osi) */
 
+/** Wall-clock time in seconds since the epoch (for matching a B&B run to a clock log taken on another CPU) */
+static double wallClockSeconds() {
+  return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+} /* wallClockSeconds */
+
 void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
     GRBModel& model, BBInfo& info, const double best_bound, 
     std::vector<double>* const solution = NULL) {
@@ -458,6 +465,11 @@ void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
 //#endif
   try {
     setStrategyForBBTestGurobi(params, strategy, model, best_bound);
+
+    // Wall-clock start and end of the run, printed (and flushed) outside optimize(), so that a log of the CPU's
+    // clock speed taken on another CPU can be matched to each run (scripts/rerun28/clock_log.sh, issue #153)
+    printf("\tB&B run wall clock start: %.3f\n", wallClockSeconds());
+    fflush(stdout);
 
     model.optimize();
 
@@ -471,6 +483,9 @@ void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
         optimstatus = model.get(GRB_IntAttr_Status);
       }
     }
+
+    printf("\tB&B run wall clock end: %.3f\n", wallClockSeconds());
+    fflush(stdout);
 
     // With a cutoff from use_best_bound, "infeasible" (or "infeasible or unbounded") can mean only that
     // no solution is within the cutoff, which happens when the best known objective value is too strong;
