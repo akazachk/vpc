@@ -106,8 +106,8 @@ else
   done
   BUSY=$(echo $BUSY | tr ' ' '\n' | sort -un)
   # CPUs the sampler may use: online, and allowed for this script (a cpuset or cgroup can narrow them)
-  ALLOWED=$(expand_list "$(grep Cpus_allowed_list /proc/$$/status | awk '{print $2}')" | sort -un)
-  ONLINE=$(expand_list "$(cat /sys/devices/system/cpu/online)" | sort -un)
+  ALLOWED=$(expand_list "$(grep Cpus_allowed_list /proc/$$/status | awk '{print $2}')" | sort -u) # text order, as comm needs
+  ONLINE=$(expand_list "$(cat /sys/devices/system/cpu/online)" | sort -u)
   USABLE=$(comm -12 <(echo "$ALLOWED") <(echo "$ONLINE") | sort -rn)
   if [ -n "$CLOCK_CPU" ]; then
     if ! [[ $CLOCK_CPU =~ ^[0-9]+$ ]] || ! echo "$USABLE" | grep -qx "$CLOCK_CPU"; then
