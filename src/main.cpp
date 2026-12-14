@@ -1771,7 +1771,6 @@ int processArgs(int argc, char** argv) {
                       val = enable_bb_option(params.get(param), BB_Strategy_Options::use_best_bound);
                       break;
                   }
-                  val = enable_bb_option(val, BB_Strategy_Options::use_best_bound);
                   params.set(param, val);
                   break;
                 }
