@@ -37,11 +37,12 @@ solution under the cutoff (CUTOFF_NO_SOL = 1, or an objective of 1e100 in result
 rejects, leaves the run with no solution; issue #151), runs that stopped with a solution and a gap above 1e-4
 (unexpected with the cutoff), and runs whose last improving solution came after 1 s and 1% of the run and
 whose final objective value beats IP OBJ by more than Gurobi's gap tolerance (1e-4, relative): the stored
-optimum, and so the start, was not optimal. A late improvement smaller than that is within Gurobi's tolerances
-(issues #147 and #157: Gurobi accepts solutions within its feasibility and integrality tolerances, so a run can
-end a little below a correct optimum, by far more than the 1e-9 the code uses for Cutoff and BestBdStop, which
-stays as it is), and is not counted; so a run that did not use its start but still ended at the stored optimum
-is not flagged either. The check assumes minimization, as in all 28 pairs.
+optimum, and so the start, was not optimal. A late improvement smaller than that is treated as within Gurobi's
+tolerances and is not counted (issues #147 and #157: Gurobi accepts solutions within its feasibility and
+integrality tolerances, so a run can end a little below a correct optimum, by more than the 1e-9 the code uses
+for Cutoff and BestBdStop, which stays as it is; the 1e-4 is a convention borrowed from MIPGap, not a bound
+derived from those tolerances); so a run that did not use its start but still ended at the stored optimum is
+not flagged either. The check assumes minimization, as in all 28 pairs.
 
 Work units (information only; issue #154): a vpc built at or after #154 also writes Gurobi's work units of each
 B&B run (ALL REF WORK, ALL REF+V WORK, at the end of the row). Work units do not depend on the clock speed or
@@ -208,7 +209,7 @@ def run_checks(r, setup, ok, lim):
             'and bound stop at the stored optimum +/- 1e-9 relative leave a gap of about 2e-9; see log.out); ')
     if last is not None and tim is not None and len(last) >= len(fin) and len(tim) >= len(fin):
       # A late improvement counts only if the run ends below the stored optimum by more than Gurobi's gap tolerance
-      # (minimization, as in all 28 pairs); smaller ones are within Gurobi's feasibility and integrality
+      # (minimization, as in all 28 pairs); smaller ones are treated as within Gurobi's feasibility and integrality
       # tolerances (issues #147, #157). The 1e-9 tolerance for Cutoff and BestBdStop is not used here.
       if np.isfinite(ip):
         beats = np.isfinite(obj) & (obj < ip - GAP_TOL * max(abs(ip), 1e-10))
