@@ -42,7 +42,7 @@ template <typename T>
 constexpr int progressEventValue(long) {
   return -1;
 }
-constexpr int CBC_PROGRESS_EVENT = progressEventValue<CbcEventHandler>(0);
+constexpr int kCbcProgressEvent = progressEventValue<CbcEventHandler>(0);
 } // namespace
 
 /**
@@ -439,7 +439,9 @@ CbcEventHandler* VPCEventHandler::clone() const {
       endSearch,
       *! amk: Cbc master also has startUp, afterRootCuts, and (since 2026-10-16) progress.
       *! amk: progress is fired on incumbents, dual bound changes, and a 1 s heartbeat; if the handler returns stop,
-      *! amk: Cbc ends with status 1 (secondary status 5) instead of 5, so we always return noAction for it (issue #103).
+      *! amk: Cbc ends the search (sayEventHappened) with status 1 (secondary status 5) instead of 5,
+      *! amk: so we always return noAction for it (issue #103). After our own stop at treeStatus, Cbc still processes one more node,
+      *! amk: and an incumbent found there (e.g., in strong branching) fires progress.
     } ;
  */
 CbcEventHandler::CbcAction
@@ -448,7 +450,7 @@ VPCEventHandler::event(CbcEvent whichEvent) {
   // Cbc's progress event is informational for us: ignore it, and never answer it with stop.
   // A stop returned for it makes Cbc report status 1 instead of 5 (user event),
   // and then PartialBBDisjunction::prepareDisjunction discards the partial tree we saved (issue #103).
-  if (static_cast<int>(whichEvent) == CBC_PROGRESS_EVENT) {
+  if (static_cast<int>(whichEvent) == kCbcProgressEvent) {
     return CbcEventHandler::CbcAction::noAction;
   }
 
