@@ -310,6 +310,30 @@ ifeq ($(USE_COIN),1)
 		CBCinc = $(CBC)/include/coin
 	endif
 	APPLINCLS += -isystem $(CBCinc)
+	# all_cuts_on and heuristics_on in Cbc (src/test/CbcHelper.cpp) add the cut generators and heuristics of the cbc executable.
+	# Cbc trunk exports the executable's setup code from commit 6ea8f548 (2026-11-12) on (the newest piece is the parameter STOPCUTSDEPTH);
+	# with it, CBC_TRUNK_6EA8F548PLUS is defined and the trunk executable's defaults are used.
+	# With any other Cbc (2.10.x, or an older trunk), the Cbc 2.10.12 executable's defaults, written out in CbcHelper.cpp, are used.
+	# CBC_DEFAULTS=2.10.12 forces the latter with any Cbc (rebuild CbcHelper.cpp after changing it, e.g., make clean first).
+	CBC_DEFAULTS ?= auto
+	ifeq ($(filter auto 2.10.12,$(CBC_DEFAULTS)),)
+$(error CBC_DEFAULTS must be auto or 2.10.12, not $(CBC_DEFAULTS))
+	endif
+	ifeq ($(COIN_VERSION)$(CBC_DEFAULTS),trunkauto)
+		ifeq ($(shell grep -qs STOPCUTSDEPTH $(CBCinc)/CbcParam.hpp && grep -qs resolveRootCutSettings $(CBCinc)/CbcSolverCutSetup.hpp && echo yes),yes)
+			DEFS += -DCBC_TRUNK_6EA8F548PLUS
+		endif
+	endif
+	# Say which set is used, once (not when only passing on to make debug or make release, nor for a Cbc that is not installed)
+	ifneq ($(wildcard $(CBCinc)),)
+		ifeq ($(filter debug release,$(MAKECMDGOALS)),)
+			ifneq ($(filter -DCBC_TRUNK_6EA8F548PLUS,$(DEFS)),)
+$(info Cbc in $(CBCinc): bb_strategy all_cuts_on and heuristics_on use the Cbc trunk executable defaults (>= 6ea8f548))
+			else
+$(info Cbc in $(CBCinc): bb_strategy all_cuts_on and heuristics_on use the Cbc 2.10.12 executable defaults)
+			endif
+		endif
+	endif
 	APPLLIB += -L$(CBClib)
   CXXLINKFLAGS += -Wl,-rpath $(CBClib)
 	ifeq ($(USE_CBC),1)

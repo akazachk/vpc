@@ -1515,6 +1515,7 @@ int processArgs(int argc, char** argv) {
       {"bb_heuristics",         required_argument, 0, 'B'*'6'},
       {"bb_presolve",           required_argument, 0, 'B'*'7'},
       {"bb_strong_branching",   required_argument, 0, 'B'*'8'},
+      {"bb_vpcs_as_rows",       required_argument, 0, 'B'*'9'},
       {"cutlimit",              required_argument, 0, 'c'},
       {"disj_terms",            required_argument, 0, 'd'},
       {"disj_options",          required_argument, 0, 'D'},
@@ -1811,6 +1812,24 @@ int processArgs(int argc, char** argv) {
                       break;
                     case 1:
                       val = enable_bb_option(params.get(param), BB_Strategy_Options::strong_branching_on);
+                      break;
+                  }
+                  params.set(param, val);
+                  break;
+                }
+      case 'B'*'9': {
+                  int val;
+                  intParam param = intParam::BB_STRATEGY;
+                  if (!parseInt(optarg, val) || (val != 0 && val != 1)) {
+                    error_msg(errorstring, "Error reading binary parameter bb_vpcs_as_rows. Given value: %s.\n", optarg);
+                    exit(1);
+                  }
+                  switch (val) {
+                    case 0:
+                      val = disable_bb_option(params.get(param), BB_Strategy_Options::vpcs_as_rows);
+                      break;
+                    case 1:
+                      val = enable_bb_option(params.get(param), BB_Strategy_Options::vpcs_as_rows);
                       break;
                   }
                   params.set(param, val);
@@ -2193,17 +2212,18 @@ int processArgs(int argc, char** argv) {
                 helpstring += "--use_unit_vectors=0/1\n\tUse unit vectors in nonbasic space.\n";
                 helpstring += "\n# Branch-and-bound options #\n";
                 helpstring += "-b 0+ --bb_runs=0+\n\tNumber of branch-and-bound repeats.\n";
-                helpstring += "-B strategy --bb_strategy=strategy\n\tBranch-and-bound strategy (see VPCParameters.hpp; default = 536, corresponding to gurobi: 8 + user_cuts: 16 + presolve_off: 512; another common setting is 10776, which in addition enables heuristics_off: 2048, use_best_bound: 8192). Can be set individually.\n";
+                helpstring += "-B strategy --bb_strategy=strategy\n\tBranch-and-bound strategy (see VPCParameters.hpp; default = 536, corresponding to gurobi: 8 + user_cuts: 16 + presolve_off: 512; another common setting is 10776, which in addition enables heuristics_off: 2048, use_best_bound: 8192). Can be set individually. In Cbc, all_cuts_on: 64 adds the cut generators and cut-pass settings of the cbc executable's default run, after the VPCs, and heuristics_on: 4096 adds its default heuristics (those of the Cbc trunk executable with Cbc trunk 6ea8f548 or later, else those of the Cbc 2.10.12 executable); when a number also has all_cuts_off: 32 or heuristics_off: 2048, the off bit wins.\n";
                 helpstring += "--cbc=0/1\n";
                 helpstring += "--cplex=0/1\n";
                 helpstring += "--gurobi=0/1\n";
                 helpstring += "--use_best_bound=0/1\n\tGive the B&B solver the best known objective value z (--optfile): cutoff at z + t, bound stop at z - t (Gurobi; Cbc and CPLEX: absolute gap t instead), t = 1e-9 * max(1, |z|), and the --solfile solution as a MIP start (Gurobi, Cbc: *_gurobi.mst/.sol; CPLEX: *_cplex.mst/.sol). A run that ends with no solution under the cutoff is flagged in the CUTOFF_NO_SOL columns.\n";
                 helpstring += "--user_cuts=0/1\n";
-                helpstring += "--bb_all_cuts=0/1\n";
+                helpstring += "--bb_all_cuts=0/1\n\t1: sets bit all_cuts_on (64) of bb_strategy and clears all_cuts_off (32); 0: the reverse. Cbc with all_cuts_on: the cut generators and cut-pass settings of the cbc executable's default run (Cbc trunk 6ea8f548 or later: the trunk executable's; else the Cbc 2.10.12 executable's), after the VPCs. If a bb_strategy number has both bits, all_cuts_off is used.\n";
                 helpstring += "--bb_gmics=0/1\n";
                 helpstring += "--bb_heuristics=0/1\n\tTurn the B&B solver's primal heuristics off (0: heuristics_off, 2048) or on (1: heuristics_on, 4096).\n";
                 helpstring += "--bb_presolve=0/1\n\tTurn the B&B solver's presolve off (0: presolve_off, 512) or on (1: presolve_on, 1024).\n";
                 helpstring += "--bb_strong_branching=0/1\n";
+                helpstring += "--bb_vpcs_as_rows=0/1\n\tSets bit vpcs_as_rows (32768) of bb_strategy. 0 (default): Cbc gets the VPCs through a CglStored cut generator in one root pass, and Gurobi gets them as user cuts in its callback. 1: the VPCs are added to the model as rows before branch-and-bound (Cbc: applyCuts, as Cbc did before this option; Gurobi: addConstr).\n";
                 helpstring += "--bb_mode={0,1,10,11}\n\tWhich branch-and-bound experiments to run (ones = no cuts, tens = vpcs). Branching with GMICs (hundreds digit) is not supported.\n";
                 helpstring += "--bb_timelimit=num seconds\n\tNumber of seconds allotted to the solver to run branch-and-bound tests.\n";
                 helpstring += "\n# Other options #\n";
