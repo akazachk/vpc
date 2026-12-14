@@ -284,12 +284,13 @@ primary setup by the search.
   the true optimum by more than t, or the cutoff rejected the start and no solution was found; issue #151;
   their times stay in the test but are not proofs of optimality), runs that stopped with a solution and a gap
   above 1e-4 (unexpected with the cutoff), runs whose last improving solution came after 1 s and 1% of the run
-  and whose final objective value is below `IP OBJ` by more than 1e-9 * max(1, |`IP OBJ`|) (the code's
-  tolerance for `Cutoff` and `BestBdStop`; the stored optimum, and so the start, was not optimal), and
-  finished runs with a solution whose objective value differs from `IP OBJ`. A late improvement that ends
-  closer to `IP OBJ` is floating-point noise and is not counted (issue #147); so a run that did not use its
-  start but still ended at the stored optimum is not flagged either. It also checks that the cut count matches
-  the primary run.
+  and whose final objective value is below `IP OBJ` by more than Gurobi's gap tolerance (1e-4, relative; the
+  stored optimum, and so the start, was not optimal), and finished runs with a solution whose objective value
+  differs from `IP OBJ`. A late improvement that ends closer to `IP OBJ` is treated as within Gurobi's
+  feasibility and integrality tolerances and is not counted (issues #147 and #157; the 1e-4 is a convention
+  borrowed from MIPGap, and the code's 1e-9 tolerance for `Cutoff` and `BestBdStop` is unchanged); so a run
+  that did not use its start but still ended at the stored optimum is not flagged either. It also checks that
+  the cut count matches the primary run.
 - Compare: `compare_setups.py` puts the two results tables side by side: speedups, Holm p-values, timeouts,
   how much the start alone sped up each arm, and a category per pair: `both`, `primary` (significant
   without the start only), `solgiven` (with the start only) or `neither`.
