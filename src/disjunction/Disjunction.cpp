@@ -166,6 +166,11 @@ void Disjunction::getSolverForTerm(
     }
   } // loop over changed vars in common across terms
 
+  // Inequalities valid for every term, as CglVPC::initializeSolverWithRootChanges adds them (#98)
+  for (int i = 0; i < (int) this->common_ineqs.size(); i++) {
+    termSolver->applyRowCuts(1, &(this->common_ineqs[i]));
+  }
+
   for (int i = 0; i < (int) term->changed_var.size(); i++) {
     const int col = term->changed_var[i];
     const double coeff = (term->changed_bound[i] <= 0) ? 1. : -1.;
