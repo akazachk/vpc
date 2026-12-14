@@ -293,6 +293,14 @@ primary setup by the search.
 - Compare: `compare_setups.py` puts the two results tables side by side: speedups, Holm p-values, timeouts,
   how much the start alone sped up each arm, and a category per pair: `both`, `primary` (significant
   without the start only), `solgiven` (with the start only) or `neither`.
+- Exploratory (not pre-registered; issue #159): `explore_rerun.py PRIMARY_DIR --solgiven SOLGIVEN_DIR` writes,
+  per pair and setup, for B&B time, time with generation time and work units: geometric-mean and
+  Hodges-Lehmann speedups with a bootstrap 95% CI over seeds, the raw one-sided p in the pre-registered
+  direction, and a two-sided Wilcoxon p with Holm over all pairs with data, so pairs that moved against the
+  screen's direction count (`rerun28_explore.csv`). It also writes, per set, the average speedup across the
+  pairs with a two-level bootstrap CI, with and without pairs that hit the time limit
+  (`rerun28_explore_pooled.csv`). Its `confirmed` column repeats `analyze_rerun.py`'s pre-registered result,
+  which stays the headline. Takes about half a minute with the default 10000 resamples.
 - Compute: at most about the primary run's B&B time, that is up to about 160 to 190 core-hours and 31 to
   35 h of wall time on 6 jobs (neos-911970 and neos-911880 keep their 7200 s limits), with no cut
   generation. Probably much less, since Gurobi no longer has to find the solution, and no-cut runs that hit
