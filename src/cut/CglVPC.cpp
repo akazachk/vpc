@@ -487,8 +487,10 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
       std::vector<double> vals;
       indices.reserve(solver->getNumCols());
       vals.reserve(solver->getNumCols());
+      // Keep only the nonzero objective coefficients (#111). Exact zeros only: dropping a small nonzero
+      // coefficient could make the cut invalid when its variable has a wide range
       for (int i = 0; i < solver->getNumCols(); i++) {
-        if (!isVal(solver->getObjCoefficients()[i], probData.EPS)) {
+        if (solver->getObjCoefficients()[i] != 0.) {
           indices.push_back(i);
           vals.push_back(solver->getObjCoefficients()[i]);
         }
