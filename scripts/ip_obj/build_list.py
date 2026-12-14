@@ -142,11 +142,6 @@ def collect_paths(vpc):
     inst_root = os.path.join(vpc, 'data', 'instances')
     for f in sorted(glob.glob(os.path.join(inst_root, '**', '*.mps*'), recursive=True)):
         add(os.path.relpath(f, inst_root), 'data/instances')
-    pairs = os.path.join(vpc, 'scripts', 'rerun28', 'pairs.csv')
-    if os.path.exists(pairs):
-        with open(pairs, newline='') as fh:
-            for r in csv.DictReader(fh):
-                add(r['path'], 'scripts/rerun28/pairs.csv')
     for f in sorted(glob.glob(os.path.join(vpc, 'results', 'saved', 'vpc-*.csv'))):
         rows = read_saved(f)
         if rows is None:

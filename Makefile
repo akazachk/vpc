@@ -472,7 +472,7 @@ $(LIB_DIR):
 test_%: FORCE
 	@$(MAKE) test "BUILD_CONFIG=$*"
 test: FORCE
-	@$(EXECUTABLE) -f test/bm23.mps -d 2
+	@$(EXECUTABLE) -f test/bm23.mps.gz -d 2
 
 # Unit test for saving/loading cuts (needs only Osi, CoinUtils, and zlib)
 unit_test_cutio: FORCE

@@ -467,7 +467,7 @@ void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
     setStrategyForBBTestGurobi(params, strategy, model, best_bound);
 
     // Wall-clock start and end of the run, printed (and flushed) outside optimize(), so that a log of the CPU's
-    // clock speed taken on another CPU can be matched to each run (scripts/rerun28/clock_log.sh, issue #153)
+    // clock speed taken on another CPU can be matched to each run (issue #153)
     printf("\tB&B run wall clock start: %.3f\n", wallClockSeconds());
     fflush(stdout);
 

@@ -1,205 +1,129 @@
 #!/usr/bin/env bash
-# Example of calling this script:
-# ./run_experiments.sh test.instances ../results/test [test, bb, bb0, preprocess,...] "extra_arg more_extra_args"
+# Run a job list from prepare_run.sh, several jobs at a time, each job pinned to its own CPU.
 #
-# The first argument is either a list of instances (each instance is assumed to be located in ${INSTANCE_DIR}, defined below as ${VPC_DIR}/data/instances) or the full path to an instance (lp/mps file)
-# The second argument is where results will go, saved into RESULTS_DIR
-# The third argument is 'bb' or another suffix (sets script to be used as python3/run_vpc_$1.py) [optional, but if this is not used, then subsequent options cannot be given; default: bb]
-# The fourth argument is anything extra we wish to pass to the solver, passed in quotation marks so it just counted as one argument
+# Usage:
+#   run_experiments.sh [-c cpus] [-j jobs] [-r] [-n] job_list
 #
-# If a list of instances is given, it must either be with extension ".instances" or ".batch"
-# The former indicates that the instances should be run sequentially
-# A ".batch" file will have batches of instances, where the instances within each batch will be run sequentially
-# Output will be sent to ${RESULTS_DIR} if batch mode is off, and to ${RESULTS_DIR}/batchname if it is on.
-# Each line contains either a relative input path to an instance (with or without the extension) or a batch name.
-# The path is relative to ${VPC_DIR}/data/instances, e.g., the line for bm23 from miplib2 will be original/miplib2/bm23, or presolved/miplib2/bm23_presolved for the presolved version.
-# A batch name is distinguished by having the line end with a '/', e.g., '2/' or 'batch2/'.
+#   -c  comma-separated list of logical CPUs to use, one job per CPU at a time
+#       (default: 0,2,4,6,8,10,12,14, which on an i9-13900K under Linux is one hardware thread on each
+#       of the 8 P-cores; check with `lscpu -e=CPU,CORE,MAXMHZ`). Use -c none for no pinning.
+#   -j  number of jobs at a time (default: the number of CPUs in -c; with -c none, required).
+#       With -c, it may be smaller than the number of CPUs; it may not be larger.
+#   -r  resume: skip jobs that the job log marks as finished successfully, and rerun the rest
+#       (GNU parallel --resume-failed); a rerun job moves its earlier results file aside first
+#   -n  dry run: print what would run, with the slot of each job, and exit
+#
+# Jobs run with GNU parallel (on Ubuntu: sudo apt install parallel), in the order of the job list, and a job in
+# slot k always runs on the k-th CPU of -c (with taskset, through pin_run.sh), so two jobs never share a CPU.
+# The job log (for -r) is <job_list>.joblog. Without GNU parallel, the jobs run one at a time on the first CPU
+# of -c (no -r then).
+#
+# Which CPUs to use: timing comparisons need every job on the same kind of core, alone on it. On a CPU with
+# P-cores and E-cores (such as the i9-13900K: 8 P-cores with two hardware threads each, CPUs 0-15, and
+# 16 E-cores, CPUs 16-31), use one thread per P-core (-c 0,2,4,6,8,10 keeps two P-cores free for other
+# work), not the E-cores, nor both threads of one P-core, and avoid other heavy work on the machine.
 
-split_on_commas() {
-  local IFS=,
-  local WORD_LIST=($1)
-  for word in "${WORD_LIST[@]}"; do
-    echo "$word"
-  done
+usage() {
+  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
 }
 
-# Defaults
-if [ -z "$VPC_DIR" ]
-then
-  if [ ! -z "${REPOS_DIR}" ]
-  then
-    echo "Please define VPC_DIR (the root vpc dir, possibly ${REPOS_DIR}/vpc):"
-  else
-    echo "Please define VPC_DIR (the root vpc dir):"
-  fi
-  read VPC_DIR
-  if [ -z "$VPC_DIR" ]
-    then echo "Need to define VPC_DIR. Exiting."
+CORES="0,2,4,6,8,10,12,14"
+JOBS=""
+RESUME=""
+DRY=0
+while getopts "c:j:rnh" opt; do
+  case $opt in
+    c) CORES=$OPTARG ;;
+    j) JOBS=$OPTARG ;;
+    r) RESUME="--resume-failed" ;;
+    n) DRY=1 ;;
+    h) usage; exit 0 ;;
+    *) usage; exit 1 ;;
+  esac
+done
+shift $((OPTIND-1))
+JOB_LIST=$1
+if [ -z "$JOB_LIST" ] || [ ! -f "$JOB_LIST" ]; then
+  echo "*** ERROR: give the job list written by prepare_run.sh."
+  usage
+  exit 1
+fi
+if [ -n "$JOBS" ] && ! [[ $JOBS =~ ^[1-9][0-9]*$ ]]; then
+  echo "*** ERROR: -j ${JOBS} is not a positive number."
+  exit 1
+fi
+
+if [ "$CORES" == "none" ]; then
+  if [ -z "$JOBS" ]; then
+    echo "*** ERROR: with -c none, give the number of jobs with -j."
     exit 1
   fi
-fi
-export VPC_DIR=${VPC_DIR} # used in python3 script
-export INSTANCE_DIR="${VPC_DIR}/data/instances" # used in python3 script
-SCRIPT_DIR="${VPC_DIR}/scripts"
-INSTANCE_LIST="${VPC_DIR}/scripts/test.batch"
-SCRIPTNAME="run_vpc.py"
-CURRSCRIPTNAME=${0##*/}
-
-# Process instance list
-if [ -z "$1" ]
-then
-  echo "*** ERROR: Need to provide instance list as first argument."
-  exit 1
+  PIN=""
 else
-  INSTANCE_LIST="$1"
-fi
-
-# Process results directory
-if [ -z "$2" ]
-then
-  echo "*** ERROR: Need to provide results directory as second argument."
-  exit 1
-else
-  RESULTS_DIR="$2"
-  mkdir -p ${RESULTS_DIR}
-fi
-
-# Process run type
-if [ -z "$3" ]
-then
-  #echo "*** ERROR: Need to specify run type."
-  #exit 1
-  export RUN_TYPE_STUB="bb"
-else
-  export RUN_TYPE_STUB="$3"
-fi
-
-# Disabled: Define the instance directory from which relative paths are given in the instance list
-#export INSTANCE_DIR=${INSTANCE_LIST%/*}
-
-#echo "Running experiments from ${SCRIPT_DIR}/${SCRIPTNAME} with instance list ${INSTANCE_LIST}, assuming instances are in ${INSTANCE_DIR}, output sent to ${RESULTS_DIR}."
-
-# Proceed depending on whether run is in batches or not
-line=${INSTANCE_LIST}
-tmplenlp="$((${#line}-3))"
-tmplenmps="$((${#line}-4))"
-tmplenlpgz="$((${#line}-6))"
-tmplenmpsgz="$((${#line}-7))"
-tmplenlpbz="$((${#line}-7))"
-tmplenmpsbz="$((${#line}-8))"
-tmplentxt="$((${#line}-4))"
-tmpext=${INSTANCE_LIST##*.}
-if [ "${line:$tmplenlp:3}" == ".lp" ] || [ "${line:$tmplenmps:4}" == ".mps" ] || [ "${line:$tmplenlpgz:6}" == ".lp.gz" ] || [ "${line:$tmplenmpsgz:7}" == ".mps.gz" ] || [ "${line:$tmplenlpbz:7}" == ".lp.bz2" ] || [ "${line:$tmplenmpsbz:8}" == ".mps.bz2" ]; then
-  echo "`date`: Running vpc code on instance ${INSTANCE_LIST}"
-  echo "python3 -u ${SCRIPT_DIR}/${SCRIPTNAME} ${INSTANCE_LIST} ${RESULTS_DIR} ${RUN_TYPE_STUB} \"$4\" >> ${RESULTS_DIR}/log.out 2>&1"
-  python3 -u ${SCRIPT_DIR}/${SCRIPTNAME} ${INSTANCE_LIST} ${RESULTS_DIR} ${RUN_TYPE_STUB} "$4" >> ${RESULTS_DIR}/log.out 2>&1
-elif [ "${tmpext:0:9}" == "instances" ]; then
-  echo "Using sequential mode"
-  batchstub=""
-  while read line; do
-    # Skip empty lines
-    if [ -z "$line" ]
-    then
-      continue
-    fi
-
-    # If line ends with "/", then it is a batch name
-    len="$((${#line}-1))"
-    if [ "${line:len:1}" == "/" ]; then
-      batchstub="${line:0:len}"
-      mkdir -p ${RESULTS_DIR}/$batchstub
-      continue
-    fi
-
-    # If the line has a comma, the second half will be extra params the user defined for that instance
-    inst=""
-    userparams=""
-    i=0
-    split_lines=`split_on_commas "$line"`
-    while read item; do
-      if [ "$i" -eq "0" ]; then
-        inst=$item
-      fi
-      if [ $i == 1 ]; then
-        userparams=$item
-      fi
-      #if [ $i > 1 ]; then
-      #  userparams="$userparams $item"
-      #fi
-      i=$((i+1))
-    done <<< "$split_lines"
-    
-    # Add INSTANCE_DIR and .mps if no (known) extension detected
-    tmplenlp="$((${#inst}-3))"
-    tmplenmps="$((${#inst}-4))"
-    tmplenlpgz="$((${#inst}-6))"
-    tmplenmpsgz="$((${#inst}-7))"
-    tmplenlpbz="$((${#inst}-7))"
-    tmplenmpsbz="$((${#inst}-8))"
-    if [ "${inst:$tmplenlp:3}" != ".lp" ] && [ "${inst:$tmplenmps:4}" != ".mps" ] && [ "${inst:$tmplenlpgz:6}" != ".lp.gz" ] && [ "${inst:$tmplenmpsgz:7}" != ".mps.gz" ] && [ "${inst:$tmplenlpbz:7}" != ".lp.bz2" ] && [ "${inst:$tmplenmpsbz:8}" != ".mps.bz2" ]; then
-      inst="${INSTANCE_DIR}/${inst}.mps"
-    fi
-
-    #echo "Calling python3 -u ${SCRIPT_DIR}/${SCRIPTNAME} ${inst} ${RESULTS_DIR} ${RUN_TYPE_STUB} \"$userparams\" >> ${RESULTS_DIR}/log.out 2>&1 &"
-    #python3 -u ${SCRIPT_DIR}/${SCRIPTNAME} ${inst} ${RESULTS_DIR} ${RUN_TYPE_STUB} "$userparams" >> ${RESULTS_DIR}/log.out 2>&1
-    echo "Calling ${SCRIPT_DIR}/${CURRSCRIPTNAME} $inst ${RESULTS_DIR}/$batchstub ${RUN_TYPE_STUB} \"$userparams\" >> ${RESULTS_DIR}/$batchstub/log.out 2>& 1"
-    ${SCRIPT_DIR}/${CURRSCRIPTNAME} ${inst} ${RESULTS_DIR}/$batchstub ${RUN_TYPE_STUB} "$userparams" >> ${RESULTS_DIR}/$batchstub/log.out 2>&1
-  done < ${INSTANCE_LIST}
-elif [ "${tmpext:0:5}" == "batch" ]; then
-  echo "Using batch mode."
-  #FSTUB=`head -n 1 ${INSTANCE_LIST}`
-  FSTUB=${INSTANCE_LIST##*/}
-  FSTUB=${FSTUB%.*}
-  batchstub=""
-  tmpfilename=""
-  while read line; do
-    # Skip empty lines
-    if [ -z "$line" ]; then
-      continue
-    fi
-
-    #if [ ! -z $line ]
-    #then
-    #  echo "Current line: $line"
-    #  echo "Current batch: $batch"
-    #fi
-
-    # If line ends with '/', then we start a new batch
-    len="$((${#line}-1))"
-    if [ "${line:len:1}" == "/" ]
-    then
-      # If there was an old batch, then run it
-      if [ ! -z "${tmpfilename}" ]
-      then
-        echo "Starting batch ${tmpfilename}"
-        echo "Calling nohup ${SCRIPT_DIR}/${CURRSCRIPTNAME} ${tmpfilename} ${RESULTS_DIR}/$batchstub ${RUN_TYPE_STUB} \"$4\" >> ${RESULTS_DIR}/$batchstub/log.out 2>& 1 &"
-        nohup ${SCRIPT_DIR}/${CURRSCRIPTNAME} ${tmpfilename} ${RESULTS_DIR}/$batchstub ${RUN_TYPE_STUB} "$4" >> ${RESULTS_DIR}/$batchstub/log.out 2>&1 &
-        #echo "nohup python3 -u ${SCRIPT_DIR}/${SCRIPTNAME} ${tmpfilename} ${RESULTS_DIR} ${RUN_TYPE_STUB} \"$4\" >> ${RESULTS_DIR}/log.out 2>&1 &"
-        #nohup python3 -u ${SCRIPT_DIR}/${SCRIPTNAME} ${tmpfilename} ${RESULTS_DIR} ${RUN_TYPE_STUB} "$4" >> ${RESULTS_DIR}/log.out 2>&1 &
-      fi
-
-      # Now we create the new batch
-      batchstub="${line:0:len}"
-      #echo "Creating new batch $batchstub"
-      tmpfilename="/tmp/${FSTUB}.instances${batchstub}XXX"
-      tmpfilename=$(mktemp -q ${tmpfilename})
-      #echo "${FSTUB}" > "${tmpfilename}"
-      mkdir -p ${RESULTS_DIR}/$batchstub
-    else
-      # Add the current line to the current batch
-      echo "${line}" >> "${tmpfilename}"
-    fi
-  done < ${INSTANCE_LIST}
-
-  # Now process the last batch
-  if [ ! -z "${tmpfilename}" ]
-  then
-    echo "Starting batch ${tmpfilename}"
-    echo "Calling nohup ${SCRIPT_DIR}/${CURRSCRIPTNAME} ${tmpfilename} ${RESULTS_DIR}/$batchstub ${RUN_TYPE_STUB} \"$4\" >> ${RESULTS_DIR}/$batchstub/log.out 2>& 1 &"
-    nohup ${SCRIPT_DIR}/${CURRSCRIPTNAME} ${tmpfilename} ${RESULTS_DIR}/$batchstub ${RUN_TYPE_STUB} "$4" >> ${RESULTS_DIR}/$batchstub/log.out 2>&1 &
-    #echo "nohup python3 -u ${SCRIPT_DIR}/${SCRIPTNAME} ${tmpfilename} ${RESULTS_DIR} ${RUN_TYPE_STUB} \"$4\" >> ${RESULTS_DIR}/log.out 2>&1 &"
-    #nohup python3 -u ${SCRIPT_DIR}/${SCRIPTNAME} ${tmpfilename} ${RESULTS_DIR} ${RUN_TYPE_STUB} "$4" >> ${RESULTS_DIR}/log.out 2>&1 &
+  if ! command -v taskset > /dev/null; then
+    echo "*** ERROR: taskset not found (part of util-linux); use -c none to run without pinning."
+    exit 1
   fi
-else
-  echo "Could not identify type of instance file given by $line"
+  IFS=, read -r -a CORE_ARR <<< "$CORES"
+  NUM_CORES=${#CORE_ARR[@]}
+  if [ -z "$JOBS" ]; then
+    JOBS=$NUM_CORES
+  fi
+  if [ "$JOBS" -gt "$NUM_CORES" ]; then
+    echo "*** ERROR: -j ${JOBS} is larger than the ${NUM_CORES} CPUs in -c ${CORES}."
+    exit 1
+  fi
+  for c in "${CORE_ARR[@]}"; do
+    if ! [[ $c =~ ^[0-9]+$ ]] || [ ! -d /sys/devices/system/cpu/cpu${c} ]; then
+      echo "*** ERROR: CPU ${c} does not exist on this machine."
+      exit 1
+    fi
+  done
+  PIN="$CORES"
 fi
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+export PIN
+NUM_JOBS=`wc -l < ${JOB_LIST}`
+
+if ! command -v parallel > /dev/null; then
+  if [ -n "$RESUME" ]; then
+    echo "*** ERROR: -r needs GNU parallel (on Ubuntu: sudo apt install parallel)."
+    exit 1
+  fi
+  echo "*** WARNING: GNU parallel not found (on Ubuntu: sudo apt install parallel); running the jobs one at a time."
+  if [ -n "$PIN" ]; then
+    PIN=${CORE_ARR[0]}
+  fi
+  echo "Running ${NUM_JOBS} jobs from ${JOB_LIST}, 1 at a time, CPU: ${PIN:-not pinned}."
+  FAILED=0
+  while IFS= read -r job || [ -n "$job" ]; do
+    if [ -z "$job" ]; then continue; fi
+    if [ $DRY -eq 1 ]; then
+      echo "${HERE}/pin_run.sh 1 ${job}"
+      continue
+    fi
+    ${HERE}/pin_run.sh 1 "$job" < /dev/null || FAILED=$((FAILED+1))
+  done < ${JOB_LIST}
+  if [ $DRY -eq 0 ]; then
+    echo "Finished; ${FAILED} failed jobs."
+  fi
+  exit $(( FAILED > 100 ? 100 : FAILED ))
+fi
+
+echo "Running ${NUM_JOBS} jobs from ${JOB_LIST}, ${JOBS} at a time, CPUs: ${CORES}."
+echo "Job log: ${JOB_LIST}.joblog"
+
+# Each job runs as: taskset -c <CPU of its slot> bash -c '<command>' (see pin_run.sh).
+# Children (vpc, Gurobi) inherit the affinity.
+if [ $DRY -eq 1 ]; then
+  parallel --dry-run -j ${JOBS} ${HERE}/pin_run.sh {%} {} :::: ${JOB_LIST}
+  if [ -n "$PIN" ]; then
+    echo "(the first argument is the slot; slot k runs on the k-th CPU of ${CORES})"
+  fi
+  exit 0
+fi
+parallel -j ${JOBS} ${RESUME} --joblog ${JOB_LIST}.joblog ${HERE}/pin_run.sh {%} {} :::: ${JOB_LIST}
+STATUS=$?
+echo "Finished; GNU parallel exit status ${STATUS} (number of failed jobs, or >100 for other errors). See ${JOB_LIST}.joblog."
+exit $STATUS
