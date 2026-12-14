@@ -320,6 +320,11 @@ bool readCutsFromFile(const std::string& filename, CutFileInfo& info,
         + "\": " + bad_count + " out of range";
       return false;
     }
+    if (version >= 2 && vpc_round == 0 && num_cuts > 0) {
+      error_msg = "bad record for round " + std::to_string(round_ind) + " in \"" + filename
+        + "\": VPC_ROUND 0 (GMIC-only round) but NUM_CUTS " + std::to_string(num_cuts);
+      return false;
+    }
     round.num_disj_terms = static_cast<int>(disj_terms);
     // A version 1 file does not say whether a round was a VPC round; use the rule the code had then
     round.vpc_round = (version >= 2) ? (vpc_round == 1) : (disj_terms != 0 || num_cuts > 0);

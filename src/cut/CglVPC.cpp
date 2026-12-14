@@ -495,13 +495,15 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
           vals.push_back(solver->getObjCoefficients()[i]);
         }
       }
-      objCut.setRow(indices.size(), indices.data(), vals.data(), false);
-      double offset = 0.;
-      solver->getDblParam(OsiDblParam::OsiObjOffset, offset);
-      objCut.setLb(integer_obj + offset);
-      this->curr_disj_id = (this->disjunctionSet != NULL) ? this->disjunctionSet->integer_obj_disj : 0;
-      addCut(objCut, cuts, CutType::OPTIMALITY_CUT,
-          ObjectiveType::OBJ_CUT, curr_disj_id); // amk: if disj_id is -1 here, it may cause issues
+      if (!indices.empty()) { // with no objective, there is no objective cut
+        objCut.setRow(indices.size(), indices.data(), vals.data(), false);
+        double offset = 0.;
+        solver->getDblParam(OsiDblParam::OsiObjOffset, offset);
+        objCut.setLb(integer_obj + offset);
+        this->curr_disj_id = (this->disjunctionSet != NULL) ? this->disjunctionSet->integer_obj_disj : 0;
+        addCut(objCut, cuts, CutType::OPTIMALITY_CUT,
+            ObjectiveType::OBJ_CUT, curr_disj_id); // amk: if disj_id is -1 here, it may cause issues
+      }
     } // exit out early if integer-optimal solution found
     if (status != CglVPC::ExitReason::SUCCESS_EXIT) {
       finish(status);

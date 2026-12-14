@@ -199,6 +199,8 @@ void testVersion2() {
   expectReadFailure("NUM_ROOT_BOUNDS_CHANGED too large", roundV2("0", "8", "1", "1", "2147483648") + "END\n",
       "NUM_ROOT_BOUNDS_CHANGED 2147483648 out of range");
   expectReadFailure("VPC_ROUND not 0 or 1", roundV2("0", "8", "2", "1", "0") + "END\n", "VPC_ROUND 2 out of range");
+  expectReadFailure("cuts in a GMIC-only round", roundV2("1", "8", "0", "1", "0") + "CUT VPC USER 1 inf 1 0 1.0\nEND\n",
+      "VPC_ROUND 0 (GMIC-only round) but NUM_CUTS 1");
   expectReadFailure("VPC_ROUND missing in version 2", "VPC_CUT_FILE 2\nINSTANCE x\nNUM_COLS 3\nLP_OBJ 0\nNUM_ROUNDS 1\n"
       "ROUND 0 NUM_CUTS 0 DISJ_TERMS 8 NUM_DISJ 1 BEST_DISJ_OBJ 0 WORST_DISJ_OBJ 0 ROOT_OBJ 0 "
       "NUM_ROOT_BOUNDS_CHANGED 0 EXIT_REASON SUCCESS GEN_TIME 0 NUM_STATS 0\nEND\n", "expected \"VPC_ROUND\"");

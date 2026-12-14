@@ -605,6 +605,9 @@ int main(int argc, char** argv) {
     CutFileRoundInfo& savedRoundInfo = savedCutFileInfo.rounds[round_ind];
     if (LOAD_THIS_ROUND) {
       savedRoundInfo = loadedCutFileInfo.rounds[round_ind]; // so that --save_cuts with --load_cuts copies the file
+      // A copy is written in version 2, so record what this run did with the round
+      // (for a version 1 file, --disj_options can make a round without terms or cuts a VPC round)
+      savedRoundInfo.vpc_round = SHOULD_GENERATE_VPCS;
 
       // Restore the exit reason of every loaded round, as the saving run had it (#79);
       // a version 1 file did not record it for a GMIC-only round, so such a round keeps the previous one
@@ -616,6 +619,9 @@ int main(int argc, char** argv) {
             break;
           }
         }
+      } else {
+        // Record the exit reason this round keeps, so the version 2 copy repeats it
+        savedRoundInfo.exit_reason = CglVPC::ExitReasonName[static_cast<int>(exitReason)];
       }
     }
     if (LOAD_CUTS && SHOULD_GENERATE_VPCS) {
@@ -1066,9 +1072,6 @@ int main(int argc, char** argv) {
 } /* main */
 
 /**
- * Call this early to print welcome message, etc.
- */
-/**
  * @brief With --save_cuts, write a cut file with no rounds, for a run that ends before cuts are generated
  * (the LP optimum is integer, or the run only preprocesses), so that a later --load_cuts finds a file (#79)
  */
@@ -1090,6 +1093,9 @@ void saveEmptyCutFile() {
   }
 } /* saveEmptyCutFile */
 
+/**
+ * Call this early to print welcome message, etc.
+ */
 int startUp(int argc, char** argv) {
   int status = 0;
   exitReason = CglVPC::ExitReason::UNKNOWN;
