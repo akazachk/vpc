@@ -18,8 +18,9 @@
 #
 # Options:
 #   -i dir    root of the instance tree (default: ${HOME}/instances)
-#   -s dir    root of the solution tree (default: ${HOME}/solutions); the solution of instance <path> is
-#             <dir>/<path>_gurobi.mst.gz
+#   -s dir    root of the solution tree (default: ${HOME}/solutions); the solution of instance
+#             <set>/<collection>/<name> is <dir>/<collection>/<name>_gurobi.mst(.gz) (the first part of the
+#             path is dropped, as scripts/move_preprocessed.sh saves them)
 #   -l file   the job list to write (default: job_list_<mode>.txt in the current directory)
 #   -x "..."  vpc parameters for every job, after the mode's, e.g., -x "--random_seed=7919 --bb_runs=20"
 #   -B n      the B&B strategy (--bb_strategy) before "solutions given" is added (default: 536, Gurobi;
@@ -31,6 +32,8 @@
 #             new ones; dir is that run's <results_dir>/<date>/<mode> folder, and the job loads the cuts in
 #             the folder with the same instance and d
 #   -k        keep the jobs in the order of the instance list (default: shuffle them)
+#   -F        write the job list even if an instance, solution or cut file is missing (with solutions given,
+#             the default is to write no job list then, so that all instances run in the same setup)
 #   -h        print this help
 #
 # Solutions given (the default): in the modes that run B&B (bb, bb0, bb0bb, disjset, rounds, sparse),
@@ -38,13 +41,16 @@
 # instance's solution file (--solfile). The B&B solver then gets the solution as a MIP start, a cutoff at the
 # stored optimum from data/ip_obj.csv and a bound stop at it. An instance without a solution file is skipped
 # and counted as an error; use -N to run without solutions. Mode preprocess uses the strategy of -B.
+# Check the solution files and the stored optima before a run: a stored optimum better than the true one cuts
+# off every solution, and the runs end with no solution (the CUTOFF_NO_SOL columns).
+# Set -d and the strategy with the mode, -B and -N, not with -x or a line's options: the script refuses them there.
 #
 # A job that is run again (run_experiments.sh -r) first moves its earlier, possibly partial, results file
 # aside to vpc-<mode>.csv.prev.<time>. The commands do not pin cores; run_experiments.sh does that.
 # The script exits with status 2 if any instance (or cut or solution file) was missing.
 
 usage() {
-  sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 if [ -n "$VPC_DIR" ]; then
@@ -70,7 +76,8 @@ SOLGIVEN=1
 SAVE_CUTS=0
 PREV_DIR=""
 SHUFFLE=1
-while getopts "i:s:l:x:B:NCp:kh" opt; do
+FORCE=0
+while getopts "i:s:l:x:B:NCp:kFh" opt; do
   case $opt in
     i) INSTANCE_DIR=$OPTARG ;;
     s) SOL_DIR=$OPTARG ;;
@@ -81,6 +88,7 @@ while getopts "i:s:l:x:B:NCp:kh" opt; do
     C) SAVE_CUTS=1 ;;
     p) PREV_DIR=$OPTARG ;;
     k) SHUFFLE=0 ;;
+    F) FORCE=1 ;;
     h) usage; exit 0 ;;
     *) usage; exit 1 ;;
   esac
@@ -94,6 +102,20 @@ INSTANCE_LIST=""
 if [ -n "$1" ]; then INSTANCE_LIST=$1; fi
 if [ -n "$2" ]; then RESULTS_DIR=$2; fi
 if [ -n "$3" ]; then MODE=$3; fi
+if [ -n "$4" ]; then
+  echo "*** ERROR: too many arguments (${4} ...); give the options before the instance list."
+  exit 1
+fi
+# -d and the strategy are set by the mode, -B and -N; in -x they would make the job folders' names
+# (and the strategy that goes with the solution file) wrong
+OPT_RE='(^|[[:space:]])(-d|--disj_terms|--bb_strategy|--use_best_bound)([=[:space:]0-9]|$)'
+if [[ $EXTRA =~ $OPT_RE ]]; then
+  echo "*** ERROR: -x may not set ${BASH_REMATCH[2]}; use the mode (or a line's -d), -B or -N."
+  exit 1
+fi
+# The jobs may run from another folder, so use absolute paths
+INSTANCE_DIR=$(realpath -m "${INSTANCE_DIR}")
+SOL_DIR=$(realpath -m "${SOL_DIR}")
 if [ -z "$INSTANCE_LIST" ]; then
   if [ "$MODE" == preprocess ]; then
     INSTANCE_LIST="${INSTANCE_LIST_DIR}/original.test"
@@ -218,6 +240,12 @@ while IFS= read -r line || [ -n "$line" ]; do
     LINE_PARAMS=${line#*,}
   fi
   INST=$(basename ${RELPATH})
+  LINE_RE='(^|[[:space:]])(--bb_strategy|--use_best_bound)([=[:space:]]|$)'
+  if [[ $LINE_PARAMS =~ $LINE_RE ]]; then
+    echo "*** ERROR: the options of ${RELPATH} may not set ${BASH_REMATCH[2]} (use -B or -N); skipping it."
+    TOTAL_ERRORS=$((TOTAL_ERRORS+1))
+    continue
+  fi
 
   FILE=${INSTANCE_DIR}/${RELPATH}.mps
   if [ ! -f "$FILE" ] && [ ! -f "$FILE.gz" ] && [ ! -f "$FILE.bz2" ]; then
@@ -226,7 +254,15 @@ while IFS= read -r line || [ -n "$line" ]; do
     continue
   fi
 
-  SOLFILE=${SOL_DIR}/${RELPATH}_gurobi.mst.gz
+  # The solution tree drops the first part of the path (e.g., presolved_gurobi/), as in move_preprocessed.sh
+  if [[ $RELPATH == */* ]]; then
+    SOLFILE=${SOL_DIR}/${RELPATH#*/}_gurobi.mst.gz
+  else
+    SOLFILE=${SOL_DIR}/${RELPATH}_gurobi.mst.gz
+  fi
+  if [ ! -f "$SOLFILE" ] && [ -f "${SOLFILE%.gz}" ]; then
+    SOLFILE=${SOLFILE%.gz}
+  fi
   SOLPARAM=""
   if [ -f "$SOLFILE" ]; then
     SOLPARAM="--solfile=${SOLFILE}"
@@ -257,7 +293,13 @@ while IFS= read -r line || [ -n "$line" ]; do
     if [ $SAVE_CUTS -eq 1 ]; then
       CUTPARAM="--save_cuts=${OUT_DIR}/vpc-${MODE}.cuts.gz"
     elif [ -n "$PREV_DIR" ]; then
-      PREV_JOB=( $(ls -d ${PREV_DIR}/[0-9]*_${INST}_d${d} 2>/dev/null) )
+      PREV_JOB=()
+      for f in ${PREV_DIR}/[0-9]*_${INST}_d${d}; do
+        # Exactly NN_<instance>_d<d>, not another instance whose name ends in _<instance>
+        if [ -d "$f" ] && [[ $(basename "$f") =~ ^[0-9]+_${INST//./\.}_d${d}$ ]]; then
+          PREV_JOB+=("$f")
+        fi
+      done
       CUTFILE=""
       if [ ${#PREV_JOB[@]} -eq 1 ]; then
         CUTFILE=( $(ls ${PREV_JOB[0]}/vpc-*.cuts.gz 2>/dev/null) )
@@ -283,6 +325,10 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < ${INSTANCE_LIST}
 
 # Shuffle the jobs, so that their order does not affect the performance
+if [ ${TOTAL_ERRORS} -gt 0 ] && [ $SOLGIVEN -eq 1 ] && [ $FORCE -eq 0 ]; then
+  echo "*** ERROR: with solutions given, no job list is written while files are missing (above); fix them, or use -F."
+  > ${TMP_LIST}
+fi
 if [ $SHUFFLE -eq 1 ]; then
   if [ "$(uname)" == "Darwin" ]; then
     sort -R ${TMP_LIST} > ${JOB_LIST}

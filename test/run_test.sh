@@ -38,8 +38,13 @@ while [ $# -gt 0 ]; do
   case $1 in
     -r) BUILD=Release; shift ;;
     -e) E2E=1; shift ;;
-    -B) STRATEGY_ARG="-B $2"; shift 2 ;;
-    -c) CORES=$2; shift 2 ;;
+    -B|-c)
+      if [ $# -lt 2 ]; then
+        echo "*** ERROR: $1 needs a value."
+        exit 1
+      fi
+      if [ "$1" == "-B" ]; then STRATEGY_ARG="-B $2"; else CORES=$2; fi
+      shift 2 ;;
     -h) usage; exit 0 ;;
     *) break ;;
   esac
@@ -98,7 +103,7 @@ check_jobs() {
       msg="$msg ${nbb:-0} B&B runs instead of 4 (2 seeds, 2 arms);"
     fi
     local s
-    for s in $(grep -o "Running B&B with [A-Za-z]*\. Strategy: [0-9]*" $log 2>/dev/null | awk '{print $NF}' | sort -u); do
+    for s in $(grep -o "Running B&B with .*Strategy: [0-9]*" $log 2>/dev/null | awk '{print $NF}' | sort -u); do
       if [ $(( s & 8192 )) -eq 0 ]; then
         msg="$msg strategy ${s} without use_best_bound (8192);"
       fi
@@ -122,13 +127,14 @@ check_jobs() {
 }
 
 FAIL=0
+DAY=$(date +%F)  # once, so that a run past midnight still finds part 1's folder
 for PART in save load; do
   if [ $PART == save ]; then
     echo "=== Part 1: generate the cuts and save them"
     CUT_ARG="-C"
   else
     echo "=== Part 2: load the cuts saved in part 1"
-    CUT_ARG="-p ${OUT}/save/$(date +%F)/bb0bb"
+    CUT_ARG="-p ${OUT}/save/${DAY}/bb0bb"
   fi
   RES=${OUT}/${PART}
   JOB_LIST=${OUT}/job_list_${PART}.txt
@@ -141,7 +147,7 @@ for PART in save load; do
   fi
   ${VPC_DIR}/scripts/run_experiments.sh ${RUN_ARGS} ${JOB_LIST}
   echo "=== Checking the jobs of part ${PART}"
-  check_jobs ${RES}/$(date +%F)/bb0bb ${PART}
+  check_jobs ${RES}/${DAY}/bb0bb ${PART}
   if [ $CHECK_FAIL -ne 0 ]; then
     FAIL=1
     break

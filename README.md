@@ -56,7 +56,7 @@ The flag `-f` is used to specify the filename. Then `-d` takes an integer (the n
 ## Advanced Execution
 
 To run experiments on a set of instances, first write a job list with [`scripts/prepare_run.sh`](scripts/prepare_run.sh), then run it with [`scripts/run_experiments.sh`](scripts/run_experiments.sh).
-Both scripts need the shell variable `VPC_DIR`, pointing to the root directory of the repository, and print their options with `-h`.
+`prepare_run.sh` needs the shell variable `VPC_DIR`, pointing to the root directory of the repository; both scripts print their options with `-h`.
 ```
 export VPC_DIR=/path/to/vpc
 scripts/prepare_run.sh [options] instance_list results_dir mode   # writes job_list_<mode>.txt
@@ -69,7 +69,7 @@ After a comma, a line may add `vpc` options for that instance only (for example 
 The mode sets the experiment: `preprocess` (presolve the instances and solve them), `bb0` (B&B without cuts), `bb` (B&B with VPCs from 2, 4, 8, 16, 32 and 64-term disjunctions), `bb0bb` (both, on the same seeds), and `disjset`, `gmic`, `rounds`, `sparse` and `test`.
 Each job writes `vpc-<mode>.csv` and `log.out` to `results_dir/<date>/<mode>/NN_<instance>_d<d>/`.
 
-By default, the B&B runs get the solution: `prepare_run.sh` adds `use_best_bound` (8192) to the B&B strategy (536, Gurobi, becomes 8728) and passes each instance's solution file `~/solutions/<path>_gurobi.mst.gz` (`-s` changes the directory), so the solver gets it as a MIP start, with a cutoff and a bound stop at the stored optimum in [`data/ip_obj.csv`](data/ip_obj.csv). Use `-N` to run without solutions, and `-B 530` (or `532`) to use Cbc (or CPLEX) instead of Gurobi.
+By default, the B&B runs get the solution: `prepare_run.sh` adds `use_best_bound` (8192) to the B&B strategy (536, Gurobi, becomes 8728) and passes each instance's solution file `~/solutions/<collection>/<name>_gurobi.mst.gz` for the instance `<set>/<collection>/<name>` in the list, or the same name without `.gz` (`-s` changes the directory; this is where [`scripts/move_preprocessed.sh`](scripts/move_preprocessed.sh) puts them), so the solver gets it as a MIP start, with a cutoff and a bound stop at the stored optimum in [`data/ip_obj.csv`](data/ip_obj.csv). Use `-N` to run without solutions, and `-B 530` (or `532`) to use Cbc (or CPLEX) instead of Gurobi.
 Other options: `-x "..."` adds `vpc` options to every job (for example `-x "--random_seed=7919 --bb_runs=20"`), `-C` saves each job's cuts in its folder, and `-p <earlier results_dir/date/mode>` makes each job load the cuts that the earlier run saved for the same instance and `d`.
 
 `run_experiments.sh` runs the jobs with [GNU parallel](https://www.gnu.org/software/parallel/), one job per CPU given with `-c`, each pinned to its CPU with `taskset` (through [`scripts/pin_run.sh`](scripts/pin_run.sh)); `-c none -j N` turns the pinning off.

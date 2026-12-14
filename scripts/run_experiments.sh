@@ -53,8 +53,13 @@ if [ -n "$JOBS" ] && ! [[ $JOBS =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
+HAVE_PARALLEL=1
+if ! command -v parallel > /dev/null; then
+  HAVE_PARALLEL=0
+fi
+
 if [ "$CORES" == "none" ]; then
-  if [ -z "$JOBS" ]; then
+  if [ -z "$JOBS" ] && [ $HAVE_PARALLEL -eq 1 ]; then
     echo "*** ERROR: with -c none, give the number of jobs with -j."
     exit 1
   fi
@@ -65,6 +70,11 @@ else
     exit 1
   fi
   IFS=, read -r -a CORE_ARR <<< "$CORES"
+  if [ $HAVE_PARALLEL -eq 0 ]; then
+    # One job at a time, on the first CPU of -c; the other CPUs and -j are not used
+    CORE_ARR=( "${CORE_ARR[0]}" )
+    JOBS=1
+  fi
   NUM_CORES=${#CORE_ARR[@]}
   if [ -z "$JOBS" ]; then
     JOBS=$NUM_CORES
@@ -86,7 +96,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 export PIN
 NUM_JOBS=`wc -l < ${JOB_LIST}`
 
-if ! command -v parallel > /dev/null; then
+if [ $HAVE_PARALLEL -eq 0 ]; then
   if [ -n "$RESUME" ]; then
     echo "*** ERROR: -r needs GNU parallel (on Ubuntu: sudo apt install parallel)."
     exit 1
