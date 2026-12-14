@@ -200,6 +200,12 @@ int main(int argc, char** argv) {
   //====================================================================================================//
   // Set up solver and get initial solution
   initializeSolver(solver, params.get(stringParam::FILENAME), params.get(VPCParametersNamespace::intParam::VERBOSITY), params.get(VPCParametersNamespace::doubleParam::TIMELIMIT), params.logfile, &params.file_obj_sense);
+  // boundInfo.ip_obj is in the minimization sense vpc works in, like the other objective values in boundInfo,
+  // so gap statistics are right for a maximization; the IP_OBJ parameter stays in the instance file's sense,
+  // which the branch-and-bound solvers' cutoffs expect (#141)
+  if (!isInfinity(std::abs(boundInfo.ip_obj))) {
+    boundInfo.ip_obj *= params.file_obj_sense;
+  }
   timer.start_timer(OverallTimeStats::INIT_SOLVE_TIME);
   solver->initialSolve();
   if (!checkSolverOptimality(solver, false)) {
@@ -267,7 +273,7 @@ int main(int argc, char** argv) {
     std::vector<int> fracCore = solver->getFractionalIndices(intTol);
     if (static_cast<int>(fracCore.size()) == 0) {
       boundInfo.ip_obj = boundInfo.lp_obj;
-      params.set(doubleParam::IP_OBJ, boundInfo.ip_obj);
+      params.set(doubleParam::IP_OBJ, params.file_obj_sense * boundInfo.ip_obj); // in the file's sense (#141)
       warning_msg(warnstring, "solver->getFractionalIndices(%g): Initial solution with value %.6f is integer-feasible.\n", intTol, boundInfo.lp_obj);
     } else {
       // fprintf(stdout, "solver->getFractionalIndices(%g): Initial solution is not integer-feasible. %d fractional variables.\n", intTol, (int) fracCore.size());
@@ -336,7 +342,7 @@ int main(int argc, char** argv) {
     }
     doBranchAndBoundWithGurobi(params, strategy,
         params.get(stringParam::FILENAME).c_str(),
-        tmp_bb_info, boundInfo.ip_obj, &ip_solution);
+        tmp_bb_info, params.get(doubleParam::IP_OBJ), &ip_solution); // in the file's sense (#141)
 #endif
 #ifdef TRACE
     /*{/// DEBUG
@@ -353,10 +359,10 @@ int main(int argc, char** argv) {
 #endif
     if (ip_solution.size() > 0) {
       if (isInfinity(std::abs(boundInfo.ip_obj))) {
-        const double ip_obj = dotProduct(ip_solution.data(), solver->getObjCoefficients(), solver->getNumCols());
+        const double ip_obj = dotProduct(ip_solution.data(), solver->getObjCoefficients(), solver->getNumCols()); // minimization sense
         boundInfo.ip_obj = ip_obj;
-        params.set(doubleParam::IP_OBJ, boundInfo.ip_obj);
-        fprintf(stdout, "Best known IP objective value is %s.\n", stringValue(boundInfo.ip_obj, "%g").c_str());
+        params.set(doubleParam::IP_OBJ, params.file_obj_sense * ip_obj); // in the file's sense (#141)
+        fprintf(stdout, "Best known IP objective value is %s.\n", stringValue(params.get(doubleParam::IP_OBJ), "%g").c_str());
       }
     }
   } // get IP opt
@@ -368,7 +374,7 @@ int main(int argc, char** argv) {
     // Cleaning involves running presolve and branching
     printf("\n## Starting preprocessing/cleaning of instance. ##\n");
     params.set(intParam::BB_MODE, 1); // only do no cuts branching
-    performCleaning(params, solver, filename_stub, boundInfo.ip_obj, params.get(PREPROCESS));
+    performCleaning(params, solver, filename_stub, params.get(doubleParam::IP_OBJ), params.get(PREPROCESS)); // in the file's sense (#141)
 
     printf("\n## Finished preprocessing/cleaning of instance. ##\n");
     return wrapUp(0, argc, argv);
@@ -998,7 +1004,7 @@ int main(int argc, char** argv) {
     // Collect cuts from all rounds
     timer.start_timer(BB_TIME);
     runBBTests(params, &info_nocuts, &info_mycuts, &info_allcuts,
-        params.get(stringParam::FILENAME), origSolver, boundInfo.ip_obj,
+        params.get(stringParam::FILENAME), origSolver, params.get(doubleParam::IP_OBJ), // in the file's sense (#141)
         &vpcs, NULL);
     timer.end_timer(BB_TIME);
   }
