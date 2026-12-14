@@ -487,6 +487,11 @@ unit_test_cut_finite: FORCE
 	$(CC) -Wall -O3 -ffast-math -std=c++17 -I$(PROJ_DIR)/include/common $(PROJ_DIR)/test/test_cut_finite.cpp -o $(PROJ_DIR)/test/test_cut_finite
 	$(PROJ_DIR)/test/test_cut_finite; status=$$?; rm -f $(PROJ_DIR)/test/test_cut_finite; exit $$status
 
+# Unit test for Disjunction::getSolverForTerm: the term solver includes the common inequalities (issue #98)
+unit_test_disj_term: FORCE
+	$(CC) $(CXXFLAGS) $(DEFS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_disjunction_term.cpp $(SRC_DIR)/disjunction/Disjunction.cpp $(SRC_DIR)/utility/SolverHelper.cpp $(SRC_DIR)/utility/utility.cpp -o $(PROJ_DIR)/test/test_disjunction_term $(CXXLINKFLAGS) -L$(CBClib) -lCbc -lCgl -lOsiClp -lClp -lOsi -lCoinUtils -lz
+	$(PROJ_DIR)/test/test_disjunction_term; status=$$?; rm -f $(PROJ_DIR)/test/test_disjunction_term; exit $$status
+
 # Check that VPCs on instances with ranged rows (miplib2/cracpb1, test/bm23_negL) are valid (issue #104)
 # Needs the vpc executable of this BUILD_CONFIG to be built first, e.g., make release, then make unit_test_cut_validity BUILD_CONFIG=release
 unit_test_cut_validity: FORCE

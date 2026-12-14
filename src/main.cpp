@@ -177,6 +177,7 @@ int startUp(int argc, char** argv);
 int processArgs(int argc, char** argv);
 void doCustomRoundOfCuts(int round_ind, OsiCuts& vpcs, CglVPC& gen, int& num_disj);
 int wrapUp(int retCode, int argc, char** argv);
+void saveEmptyCutFile();
 
 /****************** MAIN FUNCTION **********************/
 int main(int argc, char** argv) {
@@ -200,6 +201,12 @@ int main(int argc, char** argv) {
   //====================================================================================================//
   // Set up solver and get initial solution
   initializeSolver(solver, params.get(stringParam::FILENAME), params.get(VPCParametersNamespace::intParam::VERBOSITY), params.get(VPCParametersNamespace::doubleParam::TIMELIMIT), params.logfile, &params.file_obj_sense);
+  // boundInfo.ip_obj is in the minimization sense vpc works in, like the other objective values in boundInfo,
+  // so gap statistics are right for a maximization; the IP_OBJ parameter stays in the instance file's sense,
+  // which the branch-and-bound solvers' cutoffs expect (#141)
+  if (!isInfinity(std::abs(boundInfo.ip_obj))) {
+    boundInfo.ip_obj *= params.file_obj_sense;
+  }
   timer.start_timer(OverallTimeStats::INIT_SOLVE_TIME);
   solver->initialSolve();
   if (!checkSolverOptimality(solver, false)) {
@@ -267,7 +274,7 @@ int main(int argc, char** argv) {
     std::vector<int> fracCore = solver->getFractionalIndices(intTol);
     if (static_cast<int>(fracCore.size()) == 0) {
       boundInfo.ip_obj = boundInfo.lp_obj;
-      params.set(doubleParam::IP_OBJ, boundInfo.ip_obj);
+      params.set(doubleParam::IP_OBJ, params.file_obj_sense * boundInfo.ip_obj); // in the file's sense (#141)
       warning_msg(warnstring, "solver->getFractionalIndices(%g): Initial solution with value %.6f is integer-feasible.\n", intTol, boundInfo.lp_obj);
     } else {
       // fprintf(stdout, "solver->getFractionalIndices(%g): Initial solution is not integer-feasible. %d fractional variables.\n", intTol, (int) fracCore.size());
@@ -293,6 +300,7 @@ int main(int argc, char** argv) {
     // If no integer variables are fractional, exit early
     if (static_cast<int>(fracCore.size()) == 0) {
       exitReason = CglVPC::ExitReason::OPTIMAL_SOLUTION_FOUND_EXIT;
+      saveEmptyCutFile();
       return wrapUp(0, argc, argv);
     }
   } // Check whether the initial solution is integer-feasible
@@ -336,7 +344,7 @@ int main(int argc, char** argv) {
     }
     doBranchAndBoundWithGurobi(params, strategy,
         params.get(stringParam::FILENAME).c_str(),
-        tmp_bb_info, boundInfo.ip_obj, &ip_solution);
+        tmp_bb_info, params.get(doubleParam::IP_OBJ), &ip_solution); // in the file's sense (#141)
 #endif
 #ifdef TRACE
     /*{/// DEBUG
@@ -353,10 +361,10 @@ int main(int argc, char** argv) {
 #endif
     if (ip_solution.size() > 0) {
       if (isInfinity(std::abs(boundInfo.ip_obj))) {
-        const double ip_obj = dotProduct(ip_solution.data(), solver->getObjCoefficients(), solver->getNumCols());
+        const double ip_obj = dotProduct(ip_solution.data(), solver->getObjCoefficients(), solver->getNumCols()); // minimization sense
         boundInfo.ip_obj = ip_obj;
-        params.set(doubleParam::IP_OBJ, boundInfo.ip_obj);
-        fprintf(stdout, "Best known IP objective value is %s.\n", stringValue(boundInfo.ip_obj, "%g").c_str());
+        params.set(doubleParam::IP_OBJ, params.file_obj_sense * ip_obj); // in the file's sense (#141)
+        fprintf(stdout, "Best known IP objective value is %s.\n", stringValue(params.get(doubleParam::IP_OBJ), "%g").c_str());
       }
     }
   } // get IP opt
@@ -368,9 +376,10 @@ int main(int argc, char** argv) {
     // Cleaning involves running presolve and branching
     printf("\n## Starting preprocessing/cleaning of instance. ##\n");
     params.set(intParam::BB_MODE, 1); // only do no cuts branching
-    performCleaning(params, solver, filename_stub, boundInfo.ip_obj, params.get(PREPROCESS));
+    performCleaning(params, solver, filename_stub, params.get(doubleParam::IP_OBJ), params.get(PREPROCESS)); // in the file's sense (#141)
 
     printf("\n## Finished preprocessing/cleaning of instance. ##\n");
+    saveEmptyCutFile();
     return wrapUp(0, argc, argv);
   }
 
@@ -585,15 +594,35 @@ int main(int argc, char** argv) {
     if (LOAD_THIS_ROUND) {
       params.set(intParam::DISJ_TERMS, loadedCutFileInfo.rounds[round_ind].num_disj_terms);
     }
-    // When loading, DISJ_TERMS was just set from the file, so this is decided as when the cuts were saved
-    // (a GMIC-only round, saved with DISJ_TERMS = 0, stays GMIC-only)
-    const bool SHOULD_GENERATE_VPCS = (params.get(intParam::DISJ_TERMS) != 0 || disjOptions.size() > 0)
-        || (LOAD_THIS_ROUND && loadedCuts[round_ind].sizeCuts() > 0);
+    // A loaded round is a VPC round exactly when it was one in the run that saved it (#79);
+    // a version 1 file does not record this, so its rule is the one the code had then
+    const bool SHOULD_GENERATE_VPCS = LOAD_THIS_ROUND
+        ? (loadedCutFileInfo.rounds[round_ind].vpc_round
+            || (loadedCutFileInfo.version < 2 && disjOptions.size() > 0))
+        : (params.get(intParam::DISJ_TERMS) != 0 || disjOptions.size() > 0);
     const bool USE_CUSTOM = (params.get(intParam::MODE) == static_cast<int>(VPCParametersNamespace::VPCMode::CUSTOM));
 
     CutFileRoundInfo& savedRoundInfo = savedCutFileInfo.rounds[round_ind];
     if (LOAD_THIS_ROUND) {
       savedRoundInfo = loadedCutFileInfo.rounds[round_ind]; // so that --save_cuts with --load_cuts copies the file
+      // A copy is written in version 2, so record what this run did with the round
+      // (for a version 1 file, --disj_options can make a round without terms or cuts a VPC round)
+      savedRoundInfo.vpc_round = SHOULD_GENERATE_VPCS;
+
+      // Restore the exit reason of every loaded round, as the saving run had it (#79);
+      // a version 1 file did not record it for a GMIC-only round, so such a round keeps the previous one
+      if (SHOULD_GENERATE_VPCS || loadedCutFileInfo.version >= 2) {
+        exitReason = CglVPC::ExitReason::UNKNOWN;
+        for (int i = 0; i < static_cast<int>(CglVPC::ExitReason::NUM_EXIT_REASONS); i++) {
+          if (CglVPC::ExitReasonName[i] == savedRoundInfo.exit_reason) {
+            exitReason = static_cast<CglVPC::ExitReason>(i);
+            break;
+          }
+        }
+      } else {
+        // Record the exit reason this round keeps, so the version 2 copy repeats it
+        savedRoundInfo.exit_reason = CglVPC::ExitReasonName[static_cast<int>(exitReason)];
+      }
     }
     if (LOAD_CUTS && SHOULD_GENERATE_VPCS) {
       // Use cuts from file instead of generating them; VPC_GEN_TIME is the time to copy them in
@@ -626,13 +655,7 @@ int main(int argc, char** argv) {
           boundInfoVec[round_ind].num_root_bounds_changed = loadedRoundInfo.num_root_bounds_changed;
           boundInfoVec[round_ind].root_obj = loadedRoundInfo.root_obj;
         }
-        exitReason = CglVPC::ExitReason::UNKNOWN;
-        for (int i = 0; i < static_cast<int>(CglVPC::ExitReason::NUM_EXIT_REASONS); i++) {
-          if (CglVPC::ExitReasonName[i] == loadedRoundInfo.exit_reason) {
-            exitReason = static_cast<CglVPC::ExitReason>(i);
-            break;
-          }
-        }
+        // exitReason was restored above
         updateCutInfoFromLoadedCuts(cutInfoVec[round_ind], &vpcs_by_round[round_ind],
             loadedRoundInfo.cut_type, loadedRoundInfo.obj_type, params.get(EPS) / 2.);
         restoreRoundStats(loadedRoundInfo.stats, disjInfo, cutInfoVec[round_ind]);
@@ -642,6 +665,10 @@ int main(int argc, char** argv) {
         // Round beyond those in the file: no VPCs (and no exit reason from the generator)
         exitReason = CglVPC::ExitReason::UNKNOWN;
         setCutInfo(cutInfoVec[round_ind], 0, NULL);
+        // With --save_cuts, record it as the VPC round with no cuts that it was (#79)
+        savedRoundInfo.num_disj_terms = params.get(intParam::DISJ_TERMS);
+        savedRoundInfo.vpc_round = true;
+        savedRoundInfo.exit_reason = CglVPC::ExitReasonName[static_cast<int>(exitReason)];
       }
       timer.end_timer(OverallTimeStats::VPC_GEN_TIME);
       const double vpc_end_time = timer.get_total_time(OverallTimeStats::VPC_GEN_TIME);
@@ -743,6 +770,7 @@ int main(int argc, char** argv) {
       // Record information needed to save these cuts to a file (--save_cuts)
       if (SAVE_CUTS) {
         savedRoundInfo.num_disj_terms = params.get(intParam::DISJ_TERMS);
+        savedRoundInfo.vpc_round = true;
         savedRoundInfo.num_disj = num_disj;
         savedRoundInfo.best_disj_obj = boundInfoVec[round_ind].best_disj_obj;
         savedRoundInfo.worst_disj_obj = boundInfoVec[round_ind].worst_disj_obj;
@@ -764,6 +792,12 @@ int main(int argc, char** argv) {
     } // check if SHOULD_GENERATE_VPCS (num disj terms requested != 0)
     else { // else update cutInfo with blanks
       setCutInfo(cutInfoVec[round_ind], 0, NULL);
+      if (!LOAD_THIS_ROUND) {
+        // GMIC-only round: record it as one, with the exit reason it keeps, so loading repeats it (#79)
+        savedRoundInfo.num_disj_terms = params.get(intParam::DISJ_TERMS);
+        savedRoundInfo.vpc_round = false;
+        savedRoundInfo.exit_reason = CglVPC::ExitReasonName[static_cast<int>(exitReason)];
+      }
     }
 
     //====================================================================================================//
@@ -998,7 +1032,7 @@ int main(int argc, char** argv) {
     // Collect cuts from all rounds
     timer.start_timer(BB_TIME);
     runBBTests(params, &info_nocuts, &info_mycuts, &info_allcuts,
-        params.get(stringParam::FILENAME), origSolver, boundInfo.ip_obj,
+        params.get(stringParam::FILENAME), origSolver, params.get(doubleParam::IP_OBJ), // in the file's sense (#141)
         &vpcs, NULL);
     timer.end_timer(BB_TIME);
   }
@@ -1036,6 +1070,28 @@ int main(int argc, char** argv) {
   // Finish up
   return wrapUp(0, argc, argv);
 } /* main */
+
+/**
+ * @brief With --save_cuts, write a cut file with no rounds, for a run that ends before cuts are generated
+ * (the LP optimum is integer, or the run only preprocesses), so that a later --load_cuts finds a file (#79)
+ */
+void saveEmptyCutFile() {
+  if (params.save_cuts_file.empty()) {
+    return;
+  }
+  CutFileInfo info;
+  info.instance = instname;
+  info.num_cols = solver->getNumCols();
+  info.lp_obj = solver->getObjValue();
+  std::string cut_io_error;
+  if (writeCutsToFile(params.save_cuts_file, info, std::vector<OsiCuts>(), cut_io_error)) {
+    printf("\n## Saved an empty cut file (no rounds of cuts) to %s. ##\n", params.save_cuts_file.c_str());
+  } else {
+    error_msg(errorstring, "Unable to save cuts to %s: %s.\n", params.save_cuts_file.c_str(), cut_io_error.c_str());
+    writeErrorToLog(errorstring, params.logfile);
+    exit(1);
+  }
+} /* saveEmptyCutFile */
 
 /**
  * Call this early to print welcome message, etc.

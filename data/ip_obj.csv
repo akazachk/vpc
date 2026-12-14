@@ -293,7 +293,7 @@ ghoulomb4-9-10i,44,miplib2017
 glass-sc,23,miplib2017
 glass4,1200012600,miplib2017
 gmu-35-40,-2406733.3688000003,miplib2017
-gmu-35-50,-2607958.33,miplib2017
+gmu-35-50,-2607958.329999999,miplib2017
 gmut-75-50,-14180699.05,miplib2017
 gmut-76-40,-14169441.78*,miplib2017
 gmut-76-50,-14171893.7789212*,miplib2017
@@ -1760,7 +1760,7 @@ ghoulomb4-9-10i_presolved,44,miplib2017
 glass-sc_presolved,23,miplib2017
 glass4_presolved,1200012600,miplib2017
 gmu-35-40_presolved,-2406733.3688000003,miplib2017
-gmu-35-50_presolved,-2607958.33,miplib2017
+gmu-35-50_presolved,-2607958.329999999,miplib2017
 gmut-75-50_presolved,-14180699.05,miplib2017
 gmut-76-40_presolved,-14169441.78*,miplib2017
 gmut-76-50_presolved,-14171893.7789212*,miplib2017

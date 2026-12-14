@@ -487,19 +487,23 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
       std::vector<double> vals;
       indices.reserve(solver->getNumCols());
       vals.reserve(solver->getNumCols());
+      // Keep only the nonzero objective coefficients (#111). Exact zeros only: dropping a small nonzero
+      // coefficient could make the cut invalid when its variable has a wide range
       for (int i = 0; i < solver->getNumCols(); i++) {
-        if (!isVal(solver->getObjCoefficients()[i], probData.EPS)) {
+        if (solver->getObjCoefficients()[i] != 0.) {
           indices.push_back(i);
           vals.push_back(solver->getObjCoefficients()[i]);
         }
       }
-      objCut.setRow(indices.size(), indices.data(), vals.data(), false);
-      double offset = 0.;
-      solver->getDblParam(OsiDblParam::OsiObjOffset, offset);
-      objCut.setLb(integer_obj + offset);
-      this->curr_disj_id = (this->disjunctionSet != NULL) ? this->disjunctionSet->integer_obj_disj : 0;
-      addCut(objCut, cuts, CutType::OPTIMALITY_CUT,
-          ObjectiveType::OBJ_CUT, curr_disj_id); // amk: if disj_id is -1 here, it may cause issues
+      if (!indices.empty()) { // with no objective, there is no objective cut
+        objCut.setRow(indices.size(), indices.data(), vals.data(), false);
+        double offset = 0.;
+        solver->getDblParam(OsiDblParam::OsiObjOffset, offset);
+        objCut.setLb(integer_obj + offset);
+        this->curr_disj_id = (this->disjunctionSet != NULL) ? this->disjunctionSet->integer_obj_disj : 0;
+        addCut(objCut, cuts, CutType::OPTIMALITY_CUT,
+            ObjectiveType::OBJ_CUT, curr_disj_id); // amk: if disj_id is -1 here, it may cause issues
+      }
     } // exit out early if integer-optimal solution found
     if (status != CglVPC::ExitReason::SUCCESS_EXIT) {
       finish(status);
