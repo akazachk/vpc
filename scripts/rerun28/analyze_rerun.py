@@ -36,10 +36,12 @@ solution under the cutoff (CUTOFF_NO_SOL = 1, or an objective of 1e100 in result
 #136 a stored optimum better than the true optimum by more than 1e-9 * max(1, |IP OBJ|), or a start the cutoff
 rejects, leaves the run with no solution; issue #151), runs that stopped with a solution and a gap above 1e-4
 (unexpected with the cutoff), and runs whose last improving solution came after 1 s and 1% of the run and
-whose final objective value beats IP OBJ by more than 1e-9 * max(1, |IP OBJ|) (the tolerance the code uses for
-Cutoff and BestBdStop): the stored optimum, and so the start, was not optimal. A late improvement smaller than
-that is floating-point noise (issue #147), and is not counted; so a run that did not use its start but still
-ended at the stored optimum is not flagged either. The check assumes minimization, as in all 28 pairs.
+whose final objective value beats IP OBJ by more than Gurobi's gap tolerance (1e-4, relative): the stored
+optimum, and so the start, was not optimal. A late improvement smaller than that is within Gurobi's tolerances
+(issues #147 and #157: Gurobi accepts solutions within its feasibility and integrality tolerances, so a run can
+end a little below a correct optimum, by far more than the 1e-9 the code uses for Cutoff and BestBdStop, which
+stays as it is), and is not counted; so a run that did not use its start but still ended at the stored optimum
+is not flagged either. The check assumes minimization, as in all 28 pairs.
 
 Work units (information only; issue #154): a vpc built at or after #154 also writes Gurobi's work units of each
 B&B run (ALL REF WORK, ALL REF+V WORK, at the end of the row). Work units do not depend on the clock speed or
@@ -81,7 +83,6 @@ BB_STRATEGY = {'primary': 536, 'solgiven': 8728}  # 8728 = 536 + use_best_bound 
 GUROBI_MAJOR = '14'  # the rerun uses Gurobi 14 (the screen used 10.0.3); see README, "Gurobi version"
 TIMEOUT_TOL = 1e-3  # relative: a time >= (1 - tol) * limit counts as reaching the limit
 GAP_TOL = 1e-4  # Gurobi's default MIPGap (relative), which the code does not change
-BEST_BOUND_TOL = 1e-9  # relative, floor 1: bestBoundTolerance in include/test/BBHelper.hpp (Cutoff and BestBdStop)
 NO_SOL_OBJ = 1e99  # the code writes GRB_INFINITY (1e100) as the objective of a run with no solution
 CLOCK_DIFF = 0.02  # relative: a difference in mean clock between the arms that the notes mention (issue #153)
 RUN_START = 'B&B run wall clock start:'  # printed by vpc (GurobiHelper.cpp) around each Gurobi B&B run
@@ -206,10 +207,11 @@ def run_checks(r, setup, ok, lim):
         notes += (f'{name}: {int(early.sum())} runs stopped with a solution and gap above 1e-4 (unexpected: the cutoff '
             'and bound stop at the stored optimum +/- 1e-9 relative leave a gap of about 2e-9; see log.out); ')
     if last is not None and tim is not None and len(last) >= len(fin) and len(tim) >= len(fin):
-      # A late improvement counts only if the run ends below the stored optimum by more than the code's tolerance
-      # (minimization, as in all 28 pairs); smaller ones are floating-point noise (issue #147)
+      # A late improvement counts only if the run ends below the stored optimum by more than Gurobi's gap tolerance
+      # (minimization, as in all 28 pairs); smaller ones are within Gurobi's feasibility and integrality
+      # tolerances (issues #147, #157). The 1e-9 tolerance for Cutoff and BestBdStop is not used here.
       if np.isfinite(ip):
-        beats = np.isfinite(obj) & (obj < ip - BEST_BOUND_TOL * max(1., abs(ip)))
+        beats = np.isfinite(obj) & (obj < ip - GAP_TOL * max(abs(ip), 1e-10))
       else:
         beats = np.ones(len(fin), dtype=bool)  # no stored optimum to compare with: count every late improvement
       late = (last[:len(fin)] > np.maximum(1., 0.01 * tim[:len(fin)])) & beats
