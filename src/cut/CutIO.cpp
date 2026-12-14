@@ -4,6 +4,7 @@
  */
 #include "CutIO.hpp"
 
+#include <algorithm> // adjacent_find, sort
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -162,6 +163,7 @@ bool writeCutsToFile(const std::string& filename, const CutFileInfo& info,
     line = "ROUND"; appendInt(line, static_cast<long>(round_ind));
     line += " NUM_CUTS"; appendInt(line, num_cuts);
     line += " DISJ_TERMS"; appendInt(line, round.num_disj_terms);
+    line += " VPC_ROUND"; appendInt(line, round.vpc_round ? 1 : 0);
     line += " NUM_DISJ"; appendInt(line, round.num_disj);
     line += " BEST_DISJ_OBJ"; appendDouble(line, round.best_disj_obj);
     line += " WORST_DISJ_OBJ"; appendDouble(line, round.worst_disj_obj);
@@ -238,9 +240,9 @@ bool readCutsFromFile(const std::string& filename, CutFileInfo& info,
     error_msg = "\"" + filename + "\" is not a VPC cut file: " + err;
     return false;
   }
-  if (version != CutFileInfo::VERSION) {
+  if (version < 1 || version > CutFileInfo::VERSION) {
     error_msg = "unsupported cut file version " + std::to_string(version)
-      + " (expected " + std::to_string(CutFileInfo::VERSION) + ")";
+      + " (expected 1 to " + std::to_string(CutFileInfo::VERSION) + ")";
     return false;
   }
   if (!tk.expect("INSTANCE", err) || !tk.readString(info.instance, "INSTANCE", err)
@@ -259,19 +261,22 @@ bool readCutsFromFile(const std::string& filename, CutFileInfo& info,
     return false;
   }
   info.num_cols = static_cast<int>(num_cols);
+  info.version = static_cast<int>(version);
   // Counts read from the file are not trusted for allocation (a corrupt count could exhaust memory):
   // containers grow as records are read, and a short file fails with a parse error
 
   std::vector<int> ind;
   std::vector<double> val;
+  std::vector<int> sorted_ind; // to reject a column index repeated within a cut
   for (long round_ind = 0; round_ind < num_rounds; round_ind++) {
     info.rounds.emplace_back();
     cuts_by_round.emplace_back();
     CutFileRoundInfo& round = info.rounds.back();
-    long file_round_ind = -1, num_cuts = 0, disj_terms = 0, num_disj = 0, num_changed = 0;
+    long file_round_ind = -1, num_cuts = 0, disj_terms = 0, vpc_round = -1, num_disj = 0, num_changed = 0;
     if (!tk.readKeyInt("ROUND", file_round_ind, err)
         || !tk.readKeyInt("NUM_CUTS", num_cuts, err)
         || !tk.readKeyInt("DISJ_TERMS", disj_terms, err)
+        || (version >= 2 && !tk.readKeyInt("VPC_ROUND", vpc_round, err))
         || !tk.readKeyInt("NUM_DISJ", num_disj, err)
         || !tk.readKeyDouble("BEST_DISJ_OBJ", round.best_disj_obj, err)
         || !tk.readKeyDouble("WORST_DISJ_OBJ", round.worst_disj_obj, err)
@@ -302,7 +307,22 @@ bool readCutsFromFile(const std::string& filename, CutFileInfo& info,
         + "\": round index " + std::to_string(file_round_ind) + ", number of cuts " + std::to_string(num_cuts);
       return false;
     }
+    // Check counts before they are cast to int (#79)
+    const long int_max = std::numeric_limits<int>::max();
+    const long int_min = std::numeric_limits<int>::min();
+    std::string bad_count;
+    if (disj_terms < int_min || disj_terms > int_max) bad_count = "DISJ_TERMS " + std::to_string(disj_terms);
+    else if (num_disj < 0 || num_disj > int_max) bad_count = "NUM_DISJ " + std::to_string(num_disj);
+    else if (num_changed < 0 || num_changed > int_max) bad_count = "NUM_ROOT_BOUNDS_CHANGED " + std::to_string(num_changed);
+    else if (version >= 2 && vpc_round != 0 && vpc_round != 1) bad_count = "VPC_ROUND " + std::to_string(vpc_round);
+    if (!bad_count.empty()) {
+      error_msg = "bad record for round " + std::to_string(round_ind) + " in \"" + filename
+        + "\": " + bad_count + " out of range";
+      return false;
+    }
     round.num_disj_terms = static_cast<int>(disj_terms);
+    // A version 1 file does not say whether a round was a VPC round; use the rule the code had then
+    round.vpc_round = (version >= 2) ? (vpc_round == 1) : (disj_terms != 0 || num_cuts > 0);
     round.num_disj = static_cast<int>(num_disj);
     round.num_root_bounds_changed = static_cast<int>(num_changed);
 
@@ -341,6 +361,14 @@ bool readCutsFromFile(const std::string& filename, CutFileInfo& info,
         }
         ind.push_back(static_cast<int>(col));
         val.push_back(coeff);
+      }
+      sorted_ind = ind;
+      std::sort(sorted_ind.begin(), sorted_ind.end());
+      const auto repeated = std::adjacent_find(sorted_ind.begin(), sorted_ind.end());
+      if (repeated != sorted_ind.end()) {
+        error_msg = "bad " + where + " in \"" + filename + "\": column index " + std::to_string(*repeated)
+          + " appears more than once";
+        return false;
       }
       OsiRowCut cut;
       cut.setRow(static_cast<int>(nnz), ind.data(), val.data(), false);

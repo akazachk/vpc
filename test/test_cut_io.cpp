@@ -93,6 +93,7 @@ void makeCuts(CutFileInfo& info, std::vector<OsiCuts>& cuts) {
     info.rounds[0].obj_type.push_back(c % 2 ? "TIGHT_POINTS" : "UNIT_VECTORS");
   }
   info.rounds[0].num_disj_terms = 8;
+  info.rounds[0].vpc_round = true;
   info.rounds[0].num_disj = 1;
   info.rounds[0].best_disj_obj = 12.345678901234567;
   info.rounds[0].worst_disj_obj = 99.5;
@@ -103,6 +104,8 @@ void makeCuts(CutFileInfo& info, std::vector<OsiCuts>& cuts) {
   info.rounds[0].stats = {{"NUM_OBJ_TRIED", 7.}, {"DISJ_AVG_NUM_TERMS", 7.5}, {"with space", 1. / 7.}};
 
   info.rounds[1].exit_reason = "NO_CUTS_LIKELY"; // empty round
+  info.rounds[1].vpc_round = false; // a GMIC-only round
+  info.rounds[2].vpc_round = true;
 
   const double vals[] = {1. / 3., -0., 4.9406564584124654e-324, 1e-300, -1.7976931348623157e308, 0.1};
   const int idx[] = {0, 7, 13, 21, 42, n - 1};
@@ -139,6 +142,8 @@ void testRoundTrip(const std::string& filename, bool expect_gzip) {
   }
   const CutFileRoundInfo& a = info.rounds[0];
   const CutFileRoundInfo& b = info2.rounds[0];
+  check(info2.version == CutFileInfo::VERSION, "version read back");
+  check(info2.rounds[0].vpc_round && !info2.rounds[1].vpc_round && info2.rounds[2].vpc_round, "VPC round flags");
   check(a.num_disj_terms == b.num_disj_terms && a.num_disj == b.num_disj
       && sameBits(a.best_disj_obj, b.best_disj_obj) && sameBits(a.worst_disj_obj, b.worst_disj_obj)
       && sameBits(a.root_obj, b.root_obj) && a.num_root_bounds_changed == b.num_root_bounds_changed
@@ -165,12 +170,75 @@ void expectReadFailure(const std::string& name, const std::string& text, const s
   std::remove(filename.c_str());
 }
 
+/// A version 2 file with one round of \p num_cuts cuts, whose round record has the given fields
+std::string roundV2(const std::string& num_cuts, const std::string& disj_terms, const std::string& vpc_round,
+    const std::string& num_disj, const std::string& num_changed) {
+  return "VPC_CUT_FILE 2\nINSTANCE x\nNUM_COLS 3\nLP_OBJ 0\nNUM_ROUNDS 1\n"
+    "ROUND 0 NUM_CUTS " + num_cuts + " DISJ_TERMS " + disj_terms + " VPC_ROUND " + vpc_round + " NUM_DISJ " + num_disj
+    + " BEST_DISJ_OBJ 0 WORST_DISJ_OBJ 0 ROOT_OBJ 0 NUM_ROOT_BOUNDS_CHANGED " + num_changed
+    + " EXIT_REASON SUCCESS GEN_TIME 0 NUM_STATS 0\n";
+}
+
+/// Read \p text and return the first round's VPC round flag (or fail the check)
+bool readVpcRound(const std::string& name, const std::string& text) {
+  const std::string filename = "test_cut_io_flag.txt";
+  writeText(filename, text);
+  CutFileInfo info;
+  std::vector<OsiCuts> cuts;
+  std::string err;
+  const bool ok = readCutsFromFile(filename, info, cuts, err);
+  std::remove(filename.c_str());
+  check(ok && info.rounds.size() == 1, name + ": should read: " + err);
+  return ok && !info.rounds.empty() && info.rounds[0].vpc_round;
+}
+
+/// Version 2 checks (#79): the VPC round flag, counts out of range, repeated column indices, empty files
+void testVersion2() {
+  expectReadFailure("DISJ_TERMS wraps", roundV2("0", "4294967304", "1", "1", "0") + "END\n", "DISJ_TERMS 4294967304 out of range");
+  expectReadFailure("negative NUM_DISJ", roundV2("0", "8", "1", "-3", "0") + "END\n", "NUM_DISJ -3 out of range");
+  expectReadFailure("NUM_ROOT_BOUNDS_CHANGED too large", roundV2("0", "8", "1", "1", "2147483648") + "END\n",
+      "NUM_ROOT_BOUNDS_CHANGED 2147483648 out of range");
+  expectReadFailure("VPC_ROUND not 0 or 1", roundV2("0", "8", "2", "1", "0") + "END\n", "VPC_ROUND 2 out of range");
+  expectReadFailure("VPC_ROUND missing in version 2", "VPC_CUT_FILE 2\nINSTANCE x\nNUM_COLS 3\nLP_OBJ 0\nNUM_ROUNDS 1\n"
+      "ROUND 0 NUM_CUTS 0 DISJ_TERMS 8 NUM_DISJ 1 BEST_DISJ_OBJ 0 WORST_DISJ_OBJ 0 ROOT_OBJ 0 "
+      "NUM_ROOT_BOUNDS_CHANGED 0 EXIT_REASON SUCCESS GEN_TIME 0 NUM_STATS 0\nEND\n", "expected \"VPC_ROUND\"");
+  expectReadFailure("repeated column", roundV2("1", "8", "1", "1", "0") + "CUT VPC USER 1 inf 3 2 1.0 0 1.0 2 3.0\nEND\n",
+      "column index 2 appears more than once");
+
+  // The flag is read as written; a negative DISJ_TERMS is allowed (the parameter allows it)
+  check(readVpcRound("v2 VPC round", roundV2("0", "0", "1", "0", "0") + "END\n"), "v2: VPC round with 0 terms and 0 cuts");
+  check(!readVpcRound("v2 GMIC round", roundV2("0", "8", "0", "0", "0") + "END\n"), "v2: GMIC-only round");
+  check(readVpcRound("v2 negative terms", roundV2("0", "-2", "1", "0", "0") + "END\n"), "v2: negative DISJ_TERMS");
+
+  // Version 1: a round is a VPC round if DISJ_TERMS is not 0 or it has cuts
+  const std::string header1 = "VPC_CUT_FILE 1\nINSTANCE x\nNUM_COLS 3\nLP_OBJ 0\nNUM_ROUNDS 1\n";
+  const std::string rest1 = " BEST_DISJ_OBJ 0 WORST_DISJ_OBJ 0 ROOT_OBJ 0 NUM_ROOT_BOUNDS_CHANGED 0 EXIT_REASON SUCCESS GEN_TIME 0 NUM_STATS 0\n";
+  check(readVpcRound("v1 terms", header1 + "ROUND 0 NUM_CUTS 0 DISJ_TERMS 8 NUM_DISJ 0" + rest1 + "END\n"), "v1: DISJ_TERMS 8 is a VPC round");
+  check(readVpcRound("v1 cuts", header1 + "ROUND 0 NUM_CUTS 1 DISJ_TERMS 0 NUM_DISJ 0" + rest1 + "CUT VPC USER 1 inf 1 0 1\nEND\n"),
+      "v1: a round with cuts is a VPC round");
+  check(!readVpcRound("v1 GMIC", header1 + "ROUND 0 NUM_CUTS 0 DISJ_TERMS 0 NUM_DISJ 0" + rest1 + "END\n"), "v1: GMIC-only round");
+
+  // A file with no rounds (written when a run ends before cuts are generated) reads back
+  const std::string filename = "test_cut_io_empty.txt";
+  CutFileInfo info;
+  info.instance = "empty";
+  info.num_cols = 5;
+  std::string err;
+  check(writeCutsToFile(filename, info, std::vector<OsiCuts>(), err), "write empty file: " + err);
+  CutFileInfo info2;
+  std::vector<OsiCuts> cuts2;
+  check(readCutsFromFile(filename, info2, cuts2, err) && info2.rounds.empty() && cuts2.empty() && info2.num_cols == 5,
+      "read empty file: " + err);
+  std::remove(filename.c_str());
+}
+
 void testErrors() {
   const std::string header = "VPC_CUT_FILE 1\nINSTANCE x\nNUM_COLS 3\nLP_OBJ 0\nNUM_ROUNDS 1\n";
   const std::string round = "ROUND 0 NUM_CUTS 1 DISJ_TERMS 2 NUM_DISJ 1 BEST_DISJ_OBJ 0 WORST_DISJ_OBJ 0 ROOT_OBJ 0 "
     "NUM_ROOT_BOUNDS_CHANGED 0 EXIT_REASON SUCCESS GEN_TIME 0 NUM_STATS 1 NUM_OBJ_TRIED 3\n";
   expectReadFailure("not a cut file", "hello\n", "not a VPC cut file");
-  expectReadFailure("wrong version", "VPC_CUT_FILE 2\n", "unsupported cut file version 2");
+  expectReadFailure("wrong version", "VPC_CUT_FILE 3\n", "unsupported cut file version 3");
+  expectReadFailure("version 0", "VPC_CUT_FILE 0\n", "unsupported cut file version 0");
   expectReadFailure("index out of range", header + round + "CUT VPC USER 1 inf 1 3 1.0\nEND\n", "column index 3 outside [0, 3)");
   expectReadFailure("bad number", header + round + "CUT VPC USER 1 inf 1 0 abc\nEND\n", "could not parse number");
   expectReadFailure("truncated", header + round + "CUT VPC USER 1 inf 2 0 1.0\n", "unexpected end of file");
@@ -205,6 +273,7 @@ int main() {
   testRoundTrip("test_cut_io_plain.txt", false);
   testRoundTrip("test_cut_io_comp.txt.gz", true);
   testErrors();
+  testVersion2();
   if (num_failures == 0) {
     std::printf("test_cut_io: all tests passed\n");
     return 0;
