@@ -7,10 +7,12 @@
 
 // Project files
 #include "BBHelper.hpp"
-#include "CutHelper.hpp" // applyCuts
+#include "CutHelper.hpp" // applyCuts, isCutFinite
 #include "SolverHelper.hpp"
 #include "VPCParameters.hpp"
 using namespace VPCParametersNamespace;
+
+#include <chrono>
 
 // COIN-OR
 #include <CoinTime.hpp>
@@ -88,12 +90,15 @@ void setStrategyForBBTestGurobi(const VPCParameters& params, const int strategy,
     // Feed the solver the best bound provided
     if (use_bb_option(strategy, BB_Strategy_Options::use_best_bound)) {
       if (!isInfinity(std::abs(best_bound))) {
-        // BestObjStop: stop when primal bound <= z
-        // BestBdStop: stop when dual bound >= z
-        // Cutoff: prune subtrees with objective value > z
-        //model.set(GRB_DoubleParam_BestObjStop, best_bound + 1e-3); // give the solver the best IP objective value (it is a minimization problem) with a tolerance
-        model.set(GRB_DoubleParam_BestBdStop, best_bound - 1e-7); // give the solver the best IP objective value (it is a minimization problem) with a tolerance
-        //model.set(GRB_DoubleParam_Cutoff, best_bound + 1e-3); // give the solver the best IP objective value (it is a minimization problem) with a tolerance
+        // With z = best_bound (in the sense of this model) and t = 1e-9 * max(1, |z|), for a minimization problem:
+        // Cutoff: prune subtrees whose objective value is > z + t (no solution worse than the cutoff is reported)
+        // BestBdStop: stop when the dual bound is >= z - t
+        // Both parameters follow ModelSense, so for a maximization problem the signs flip (Cutoff z - t, BestBdStop z + t)
+        // Not set: BestObjStop (stop when the primal bound is <= z)
+        const double sense = model.get(GRB_IntAttr_ModelSense); // 1: min, -1: max
+        const double tol = bestBoundTolerance(best_bound);
+        model.set(GRB_DoubleParam_Cutoff, best_bound + sense * tol);
+        model.set(GRB_DoubleParam_BestBdStop, best_bound - sense * tol);
       }
       // Check if user provides mip start or solution file
       std::string solfile = params.get(stringParam::SOLFILE);
@@ -130,8 +135,13 @@ class GurobiUserCutCallback : public GRBCallback {
     const OsiCuts* cuts;
     bool addAsLazy;
     bool setFirstCutPass;
+    bool cutsAdded; // whether the cuts were added at the root
+    long num_opt_root_passes; // number of root MIPNODE callbacks in which the node relaxation was solved to optimality
     double first_lp_opt;
-    BBInfo info;
+    BBInfo info; // info.num_cuts_not_added counts the cuts that could not be added as user cuts in the callback
+    std::string first_cut_error; // description of the first cut that could not be added as a user cut (empty if none)
+    long num_lazy_not_added; // cuts added as user cuts whose lazy copy (addAsLazy) could not be added; not in BBInfo
+    std::string first_lazy_error; // description of the first lazy copy that could not be added (empty if none)
 
     GurobiUserCutCallback(const VPCParameters& params, int num_vars, double obj_offset,
         GRBVar* vars, const OsiCuts* cutsToAdd, const bool lazyFlag = false)
@@ -140,12 +150,16 @@ class GurobiUserCutCallback : public GRBCallback {
       this->info.obj = params.get(doubleParam::INF);
       this->first_lp_opt = -1 * params.get(doubleParam::INF);
       this->setFirstCutPass = false;
+      this->cutsAdded = false;
+      this->num_opt_root_passes = 0;
       this->info.root_passes = 0;
       this->info.first_cut_pass = -1 * params.get(doubleParam::INF);
       this->info.last_cut_pass = -1 * params.get(doubleParam::INF);
       this->info.root_iters = 0;
       this->info.root_time = 0.;
       this->info.last_sol_time = 0.;
+      this->info.num_cuts_not_added = 0;
+      this->num_lazy_not_added = 0;
 //      this->numTimesApplied = 0;
     } /* constructor */
 
@@ -171,6 +185,26 @@ class GurobiUserCutCallback : public GRBCallback {
       return obj_val;
     } /* getObjValue */
 
+    /**
+     * Count one failure in \p count and keep the description of the first one in \p first_error
+     */
+    static void recordFailure(const int cut_ind, const std::string& description,
+        long& count, std::string& first_error) {
+      count++;
+      if (first_error.empty()) {
+        first_error = description + " (cut " + std::to_string(cut_ind) + ")";
+      }
+    } /* recordFailure */
+
+    /// Code and message of a GRBException, naming the call unless the message already is its name
+    static std::string describeException(const GRBException& e, const std::string& call) {
+      std::string desc = "code " + std::to_string(e.getErrorCode()) + ", " + e.getMessage();
+      if (e.getMessage() != call) {
+        desc += " (" + call + ")";
+      }
+      return desc;
+    } /* describeException */
+
     void callback() {
       try {
         if (where == GRB_CB_MIPSOL) {
@@ -186,7 +220,9 @@ class GurobiUserCutCallback : public GRBCallback {
             return;
           }
           this->info.root_iters = GRBCallback::getDoubleInfo(GRB_CB_MIP_ITRCNT);
-          if (this->info.root_passes == 0) {
+          // Count only root passes in which the relaxation was optimal (see MIPNODE below),
+          // since cuts are added at the first such pass
+          if (this->num_opt_root_passes == 0) {
             // In case we never enter the root node, keep the first lp opt here
             // This should be updated at the end of presolve?
             // Example in which this is needed: neos-796608_presolved
@@ -195,7 +231,7 @@ class GurobiUserCutCallback : public GRBCallback {
             this->info.first_cut_pass = objValue;
             this->info.last_cut_pass = objValue;
           }
-          else if (this->info.root_passes == 1 && !this->setFirstCutPass) {
+          else if (this->num_opt_root_passes == 1 && !this->setFirstCutPass) {
             // If we have exactly one round of cuts, the very next MIP cb after the MIPNODE cb
             // should contain the value after that first round of cuts was added
             // However, the MIP cb may be reached several times after the MIPNODE cb
@@ -228,16 +264,20 @@ class GurobiUserCutCallback : public GRBCallback {
           //printf("### DEBUG: MIPNODE: Obj value = %f.\n", getObjValue());
           this->info.root_time = GRBCallback::getDoubleInfo(GRB_CB_RUNTIME);
 
+          // We cannot query the node relaxation (or add cuts based on it) unless it is optimal.
+          // A root MIPNODE callback with a non-optimal status (e.g., the first one) must not
+          // count as the pass in which cuts are added; otherwise the cuts would never be added.
           if (GRBCallback::getIntInfo(GRB_CB_MIPNODE_STATUS) != GRB_OPTIMAL) {
             return;
           }
+          this->num_opt_root_passes++;
 
           const double objValue = getObjValue();
           this->info.last_cut_pass = objValue;
 
 #ifdef SAVE_CUT_ROUNDS
           {
-            printf("*** INFO: Root pass %03ld: Obj value = %.6f\n", this->info.root_passes, objValue);
+            printf("*** INFO: Root pass %03ld: Obj value = %.6f\n", this->num_opt_root_passes, objValue);
             const std::string logname = params.get(stringParam::LOGFILE);
             std::string fileWithCuts = "cutrounds.csv";
             std::string dir, instname, in_file_ext;
@@ -246,7 +286,7 @@ class GurobiUserCutCallback : public GRBCallback {
               fileWithCuts = dir + "/" + instname + "_" + fileWithCuts;
             }
             FILE* cutrounds = fopen(fileWithCuts.c_str(), "a");
-            if (this->info.root_passes == 1) {
+            if (this->num_opt_root_passes == 1) {
               parseFilename(dir, instname, in_file_ext, params.get(stringParam::FILENAME), params.logfile);
               fprintf(cutrounds, "\n%s,", instname.c_str());
             }
@@ -255,9 +295,9 @@ class GurobiUserCutCallback : public GRBCallback {
           }
 #endif
 
-          // Make sure this is our first entry into the root
-          if (this->info.root_passes > 1) {
-            if (this->info.root_passes == 2) {
+          // Make sure this is our first entry into the root with an optimal relaxation
+          if (this->num_opt_root_passes > 1) {
+            if (this->num_opt_root_passes == 2) {
               this->info.first_cut_pass = objValue;
               this->setFirstCutPass = true;
             }
@@ -265,31 +305,56 @@ class GurobiUserCutCallback : public GRBCallback {
           }
 
           this->first_lp_opt = objValue; // root LP relaxation
-          this->info.first_cut_pass = objValue; // stores LP relaxation value because we only get here when root_passes == 1
+          this->info.first_cut_pass = objValue; // stores LP relaxation value because we only get here when num_opt_root_passes == 1
 
           // Add cuts to the model, one at a time
+          // A cut that Gurobi rejects as a user cut (GRBException from addCut), or that has a non-finite
+          // coefficient or right-hand side (not passed to Gurobi), is counted in info.num_cuts_not_added
+          // and skipped; the remaining cuts are still added. A cut added as a user cut whose lazy copy
+          // fails (GRBException from addLazy) is counted separately, in num_lazy_not_added.
+          // Both counts are reported after optimize().
           if (cuts) {
             for (int cut_ind = 0; cut_ind < cuts->sizeCuts(); cut_ind++) {
               const OsiRowCut* curr_cut = cuts->rowCutPtr(cut_ind);
               const int num_el = curr_cut->row().getNumElements();
               const int* ind = curr_cut->row().getIndices();
               const double* vals = curr_cut->row().getElements();
+              const double rhs = curr_cut->rhs();
+
+              std::string reason;
+              if (!isCutFinite(num_el, ind, vals, rhs, &reason)) {
+                recordFailure(cut_ind, "not passed to Gurobi, " + reason,
+                    this->info.num_cuts_not_added, this->first_cut_error);
+                continue;
+              }
 
               // Cannot add it all at once due to the C++ interface being worse than the C one
-              //GRBaddconstr(model, num_el, ind, vals, GRB_GREATER_EQUAL, curr_cut->rhs(), NULL);
+              //GRBaddconstr(model, num_el, ind, vals, GRB_GREATER_EQUAL, rhs, NULL);
               GRBLinExpr lhs = 0;
               for (int i = 0; i < num_el; i++) {
                 const int curr_var = ind[i];
                 const double curr_value = vals[i];
                 lhs += curr_value * grb_vars[curr_var];
               }
-              // model.addConstr(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
-              addCut(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
+              // model.addConstr(lhs, GRB_GREATER_EQUAL, rhs);
+              try {
+                addCut(lhs, GRB_GREATER_EQUAL, rhs);
+              } catch (GRBException& e) {
+                recordFailure(cut_ind, describeException(e, "addCut"),
+                    this->info.num_cuts_not_added, this->first_cut_error);
+                continue; // no lazy copy of a cut that was not added as a user cut
+              }
               if (addAsLazy) {
                 // Also add as a lazy constraint (requires LazyConstraints = 1, set in doBranchAndBoundWithUserCutsGurobi)
-                addLazy(lhs, GRB_GREATER_EQUAL, curr_cut->rhs());
+                try {
+                  addLazy(lhs, GRB_GREATER_EQUAL, rhs);
+                } catch (GRBException& e) {
+                  recordFailure(cut_ind, describeException(e, "addLazy"),
+                      this->num_lazy_not_added, this->first_lazy_error);
+                }
               }
             } /* add cuts to the model */
+            this->cutsAdded = true;
           } /* check that cuts is not null */
         } /* where == MIPNODE (make sure we are in the right "where") */
 //        else if (where == GRB_CB_MIP) {
@@ -386,6 +451,11 @@ void presolveModelWithGurobi(const VPCParameters& params, int strategy,
   remove(f_name.c_str()); // remove temporary file
 } /* presolveModelWithGurobi (Osi) */
 
+/** Wall-clock time in seconds since the epoch (for matching a B&B run to a clock log taken on another CPU) */
+static double wallClockSeconds() {
+  return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+} /* wallClockSeconds */
+
 void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
     GRBModel& model, BBInfo& info, const double best_bound, 
     std::vector<double>* const solution = NULL) {
@@ -395,6 +465,11 @@ void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
 //#endif
   try {
     setStrategyForBBTestGurobi(params, strategy, model, best_bound);
+
+    // Wall-clock start and end of the run, printed (and flushed) outside optimize(), so that a log of the CPU's
+    // clock speed taken on another CPU can be matched to each run (scripts/rerun28/clock_log.sh, issue #153)
+    printf("\tB&B run wall clock start: %.3f\n", wallClockSeconds());
+    fflush(stdout);
 
     model.optimize();
 
@@ -409,23 +484,58 @@ void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
       }
     }
 
-    if (optimstatus == GRB_INFEASIBLE || optimstatus == GRB_UNBOUNDED || optimstatus == GRB_INF_OR_UNBD) {
+    printf("\tB&B run wall clock end: %.3f\n", wallClockSeconds());
+    fflush(stdout);
+
+    // With a cutoff from use_best_bound, "infeasible" (or "infeasible or unbounded") can mean only that
+    // no solution is within the cutoff, which happens when the best known objective value is too strong;
+    // log it and record the run (see below) instead of exiting
+    const double cutoff = model.get(GRB_DoubleParam_Cutoff);
+    const bool has_cutoff = !isInfinity(std::abs(cutoff), GRB_INFINITY);
+    const bool cutoff_infeasible = has_cutoff
+        && (optimstatus == GRB_INFEASIBLE || optimstatus == GRB_INF_OR_UNBD);
+    if (!cutoff_infeasible
+        && (optimstatus == GRB_INFEASIBLE || optimstatus == GRB_UNBOUNDED || optimstatus == GRB_INF_OR_UNBD)) {
       error_msg(errorstring, "Gurobi: Failed to optimize MIP.\n");
       writeErrorToLog(errorstring, params.logfile);
       exit(1);
     }
 
+    // ObjVal is only available when Gurobi has a feasible solution;
+    // reading it otherwise (e.g., time limit reached before any incumbent) throws.
+    // In that case, record the objective as infinity (no IP-feasible solution found).
+    const bool has_sol = model.get(GRB_IntAttr_SolCount) > 0;
+    info.cutoff_no_sol = 0;
     switch (optimstatus) {
+      case GRB_INFEASIBLE:
+      case GRB_INF_OR_UNBD: {
+        // Only reached when cutoff_infeasible: no solution within the cutoff;
+        // the dual bound is the cutoff (in the sense of the model)
+        info.obj = GRB_INFINITY; // as when a solve stops with no solution (below)
+        info.bound = cutoff;
+        break;
+      }
       case GRB_CUTOFF:
       case GRB_ITERATION_LIMIT:
       case GRB_NODE_LIMIT:
       case GRB_TIME_LIMIT: {
-        info.obj = model.get(GRB_DoubleAttr_ObjVal);
-        info.bound = model.get(GRB_DoubleAttr_ObjBound);
+        info.obj = has_sol ? model.get(GRB_DoubleAttr_ObjVal) : GRB_INFINITY;
+        if (optimstatus == GRB_CUTOFF) {
+          // Status CUTOFF means no solution better than the cutoff was found (ObjBound may not be available):
+          // the dual bound is the cutoff
+          info.bound = cutoff;
+        } else {
+          info.bound = model.get(GRB_DoubleAttr_ObjBound);
+        }
+        if (!has_sol) {
+          warning_msg(warnstring,
+              "Gurobi: No feasible solution found before stopping (status %d); recording objective as infinity.\n",
+              optimstatus);
+        }
         break;
       }
       case GRB_USER_OBJ_LIMIT: {
-        info.obj = model.get(GRB_DoubleAttr_ObjVal);
+        info.obj = has_sol ? model.get(GRB_DoubleAttr_ObjVal) : GRB_INFINITY;
         info.bound = model.get(GRB_DoubleAttr_ObjBound);
         break;
       }
@@ -440,9 +550,16 @@ void doBranchAndBoundWithGurobi(const VPCParameters& params, int strategy,
         exit(1);
       }
     } // switch optimistatus
+    if (has_cutoff && !has_sol) {
+      info.cutoff_no_sol = 1;
+      warnCutoffNoSolution("Gurobi", optimstatus, cutoff);
+    }
     info.iters = (long) model.get(GRB_DoubleAttr_IterCount);
     info.nodes = (long) model.get(GRB_DoubleAttr_NodeCount);
     info.time = model.get(GRB_DoubleAttr_Runtime);
+#if GRB_VERSION_MAJOR > 9 || (GRB_VERSION_MAJOR == 9 && GRB_VERSION_MINOR >= 5)
+    info.work = model.get(GRB_DoubleAttr_Work); // like Runtime, for the most recent optimize() call
+#endif
 
 #ifdef TRACE
     printf("Gurobi: Solution value: %s.\n", stringValue(info.obj, "%1.6f", GRB_INFINITY).c_str());
@@ -532,7 +649,30 @@ void doBranchAndBoundWithUserCutsGurobi(const VPCParameters& params,
     // Finally, run B&B
     doBranchAndBoundWithGurobi(params, strategy, model, info, best_bound, solution);
 
+    // Warn if there were cuts to add but the callback never reached a root node with an optimal relaxation
+    // (e.g., the instance was solved in presolve or by heuristics before the root LP).
+    // In that case this run did not use the cuts.
+    if (cuts && cuts->sizeCuts() > 0 && !cb.cutsAdded) {
+      warning_msg(warnstring,
+          "Gurobi: %d user cuts were not added, because no root node relaxation was solved to optimality in the callback (root passes: %ld).\n",
+          cuts->sizeCuts(), cb.info.root_passes);
+    }
+
+    // Warn if some cuts could not be added in the callback (they were skipped; the run went on without them).
+    // The cuts can be VPCs, or GMICs and VPCs, depending on the caller.
+    if (cb.info.num_cuts_not_added > 0) {
+      warning_msg(warnstring,
+          "Gurobi: %ld of %d cuts could not be added (first error: %s).\n",
+          cb.info.num_cuts_not_added, cuts ? cuts->sizeCuts() : 0, cb.first_cut_error.c_str());
+    }
+    if (cb.num_lazy_not_added > 0) {
+      warning_msg(warnstring,
+          "Gurobi: %ld of %d cuts were added as user cuts, but their lazy copies could not be added (first error: %s).\n",
+          cb.num_lazy_not_added, cuts ? cuts->sizeCuts() : 0, cb.first_lazy_error.c_str());
+    }
+
     // Save information
+    info.num_cuts_not_added = cb.info.num_cuts_not_added;
     info.root_passes = cb.info.root_passes;
     if (info.root_passes > 0) {
       info.first_cut_pass = cb.info.first_cut_pass; // second because first is lp opt val

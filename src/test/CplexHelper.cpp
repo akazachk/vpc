@@ -123,8 +123,19 @@ void setStrategyForBBTestCplexCallable(const VPCParameters& params, const int st
     // Feed the solver the best bound provided
     if (use_bb_option(strategy, BB_Strategy_Options::use_best_bound)) {
       if (!isInfinity(std::abs(best_bound))) {
-        //status += CPXXsetdblparam(env, CPXPARAM_MIP_Tolerances_UpperCutoff, best_bound + 1e-3); // give the solver the best IP objective value (it is a minimization problem) with a tolerance
-        status += CPXXsetdblparam(env, CPXPARAM_MIP_Tolerances_UpperCutoff, best_bound + 1e-7); // give the solver the best IP objective value (it is a minimization problem) with a tolerance
+        // With z = best_bound and t = 1e-9 * max(1, |z|):
+        // minimization: UpperCutoff z + t; maximization: LowerCutoff z - t.
+        // CPLEX has no parameter to stop when the dual bound reaches z -/+ t (its objective stops, UpperObjStop and LowerObjStop, are on the primal value);
+        // instead the absolute gap at which it stops is raised to t, if it is smaller than t (default AbsMIPGap: 1e-6)
+        const double tol = bestBoundTolerance(best_bound);
+        if (CPXXgetobjsen(env, lp) == CPX_MAX) {
+          status += CPXXsetdblparam(env, CPXPARAM_MIP_Tolerances_LowerCutoff, best_bound - tol);
+        } else {
+          status += CPXXsetdblparam(env, CPXPARAM_MIP_Tolerances_UpperCutoff, best_bound + tol);
+        }
+        double abs_gap = 0.;
+        status += CPXXgetdblparam(env, CPXPARAM_MIP_Tolerances_AbsMIPGap, &abs_gap);
+        status += CPXXsetdblparam(env, CPXPARAM_MIP_Tolerances_AbsMIPGap, std::max(abs_gap, tol));
       }
       // Check if user provides mip start or solution file
       std::string solfile = params.get(stringParam::SOLFILE);
@@ -660,14 +671,36 @@ void doBranchAndBoundWithCplexCallable(const VPCParameters& params, int strategy
     }
   }
 
-  if (optimstatus == CPXMIP_INForUNBD || optimstatus == CPXMIP_INFEASIBLE || optimstatus == CPXMIP_UNBOUNDED) {
+  // Cutoff from use_best_bound (see setStrategyForBBTestCplexCallable)
+  const bool has_cutoff = strategy > 0
+      && use_bb_option(strategy, BB_Strategy_Options::use_best_bound)
+      && !isInfinity(std::abs(best_bound));
+  const double cutoff = !has_cutoff ? 0.
+      : (CPXXgetobjsen(env, lp) == CPX_MAX ? best_bound - bestBoundTolerance(best_bound) : best_bound + bestBoundTolerance(best_bound));
+
+  // With a cutoff from use_best_bound, "infeasible" (or "infeasible or unbounded") can mean only that
+  // no solution is within the cutoff, which happens when the best known objective value is too strong;
+  // log it and record the run (below) instead of exiting
+  const bool cutoff_infeasible = has_cutoff
+      && (optimstatus == CPXMIP_INForUNBD || optimstatus == CPXMIP_INFEASIBLE);
+  if (!cutoff_infeasible
+      && (optimstatus == CPXMIP_INForUNBD || optimstatus == CPXMIP_INFEASIBLE || optimstatus == CPXMIP_UNBOUNDED)) {
     error_msg(errorstring, "CPLEX (C): Failed to optimize MIP.\n");
     writeErrorToLog(errorstring, params.logfile);
     exit(1);
   }
 
   // Get best objective value
+  info.cutoff_no_sol = 0;
   switch (optimstatus) {
+    case CPXMIP_INForUNBD: {
+    }
+    case CPXMIP_INFEASIBLE: {
+      // Only reached when cutoff_infeasible: no solution within the cutoff; the dual bound is the cutoff
+      info.obj = CPXXgetobjsen(env, lp) == CPX_MAX ? -CPX_INFBOUND : CPX_INFBOUND;
+      info.bound = cutoff;
+      break;
+    }
     case CPXMIP_DETTIME_LIM_FEAS: {
     }
     case CPXMIP_NODE_LIM_FEAS: {
@@ -682,6 +715,7 @@ void doBranchAndBoundWithCplexCallable(const VPCParameters& params, int strategy
     case CPXMIP_NODE_LIM_INFEAS: {
     }
     case CPXMIP_TIME_LIM_INFEAS: {
+      info.obj = CPXXgetobjsen(env, lp) == CPX_MAX ? -CPX_INFBOUND : CPX_INFBOUND; // no solution found
       status += CPXXgetbestobjval (env, lp, &info.bound);
       break;
     }
@@ -707,6 +741,12 @@ void doBranchAndBoundWithCplexCallable(const VPCParameters& params, int strategy
     exit(1);
   }
 
+  if (has_cutoff && (cutoff_infeasible
+        || optimstatus == CPXMIP_DETTIME_LIM_INFEAS || optimstatus == CPXMIP_NODE_LIM_INFEAS || optimstatus == CPXMIP_TIME_LIM_INFEAS)) {
+    info.cutoff_no_sol = 1;
+    warnCutoffNoSolution("CPLEX (C)", optimstatus, cutoff);
+  }
+
   info.iters = CPXXgetmipitcnt(env, lp);
   info.nodes = CPXXgetnodecnt(env, lp);
   info.time = end_time - start_time;
@@ -720,7 +760,7 @@ void doBranchAndBoundWithCplexCallable(const VPCParameters& params, int strategy
 #endif
 
   // Save the solution if needed
-  if (solution) {
+  if (solution && !info.cutoff_no_sol) {
     // Get variables
     const int num_vars = CPXXgetnumcols(env, lp);
     (*solution).resize(num_vars);
@@ -732,7 +772,7 @@ void doBranchAndBoundWithCplexCallable(const VPCParameters& params, int strategy
     }
   }
 
-  if (use_temp_option(params.get(intParam::TEMP), TempOptions::SAVE_IP_OPT)) {
+  if (use_temp_option(params.get(intParam::TEMP), TempOptions::SAVE_IP_OPT) && !info.cutoff_no_sol) {
     std::string dir, instname, in_file_ext;
     parseFilename(dir, instname, in_file_ext, params.get(stringParam::FILENAME),
         params.logfile);
@@ -1015,8 +1055,17 @@ void setStrategyForBBTestCplexConcert(const VPCParameters& params, const int str
 
     // Feed the solver the best bound provided
     if (strategy & BB_Strategy_Options::use_best_bound) {
-      if (!isInfinity(best_bound)) {
-        cplex.setParam(IloCplex::Param::MIP::Tolerances::UpperCutoff, best_bound + 1e-3); // give the solver the best IP objective value (it is a minimization problem) with a tolerance
+      if (!isInfinity(std::abs(best_bound))) {
+        // Same as setStrategyForBBTestCplexCallable: cutoff at z + t (min) or z - t (max), t = 1e-9 * max(1, |z|),
+        // and the absolute gap raised to t; no MIP start or bound stop here
+        const double tol = bestBoundTolerance(best_bound);
+        if (cplex.getObjective().getSense() == IloObjective::Maximize) {
+          cplex.setParam(IloCplex::Param::MIP::Tolerances::LowerCutoff, best_bound - tol);
+        } else {
+          cplex.setParam(IloCplex::Param::MIP::Tolerances::UpperCutoff, best_bound + tol);
+        }
+        cplex.setParam(IloCplex::Param::MIP::Tolerances::AbsMIPGap,
+            std::max(cplex.getParam(IloCplex::Param::MIP::Tolerances::AbsMIPGap), tol));
       }
     }
   }

@@ -84,6 +84,7 @@ void PartialBBDisjunction::setupAsNew() {
   this->data.min_node_depth = std::numeric_limits<int>::max();
   this->data.max_node_depth = 0;
   this->data.num_fixed_vars = 0;
+  this->data.unsolved_child_lp = false;
   //    this->data.stats.resize(0);
   //    this->data.pruned_stats.resize(0);
   //    this->data.node_id.resize(0);
@@ -104,6 +105,25 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
 //  }
   if (this->params.get(intParam::DISJ_TERMS) < 2) {
     return DisjExitReason::NO_DISJUNCTION_EXIT;
+  }
+
+  // The tree has its own time limit (PARTIAL_BB_TIMELIMIT, checked between nodes from the start of this tree);
+  // cap it by what is left of the cut-generation time limit (TIMELIMIT, measured from the start of generateCuts by the shared timer),
+  // so that the tree counts toward TIMELIMIT. This is done for each tree as it is built, so that each tree in a set
+  // only gets the time left after the previous trees, and no tree is built once the time is up.
+  // (TIMELIMIT itself, used for LPs inside the tree, is not capped: an LP there that stops without proof,
+  // e.g., on a time limit, makes the tree unusable, so no cuts are generated from it.)
+  const double partial_bb_timelimit = params.get(doubleParam::PARTIAL_BB_TIMELIMIT);
+  if (timer) {
+    const double elapsed = timer->get_total_time(CglVPC::VPCTimeStatsName[static_cast<int>(CglVPC::VPCTimeStats::TOTAL_TIME)]);
+    const double remaining = params.get(doubleParam::TIMELIMIT) - elapsed;
+    if (remaining <= 0.) {
+      printf("PartialBBDisjunction::prepareDisjunction: Time limit reached; not generating partial branch-and-bound tree with up to %d terms.\n", params.get(intParam::DISJ_TERMS));
+      return DisjExitReason::NO_DISJUNCTION_EXIT;
+    }
+    if (partial_bb_timelimit < 0. || partial_bb_timelimit > remaining) {
+      params.set(doubleParam::PARTIAL_BB_TIMELIMIT, remaining);
+    }
   }
 
   // Set up solver
@@ -183,6 +203,7 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
   const bool keep_pruned_nodes = params.get(intParam::PARTIAL_BB_KEEP_PRUNED_NODES);
   generatePartialBBTree(this, cbc_model, si, params.get(intParam::DISJ_TERMS),
       num_strong, num_before_trusted, keep_pruned_nodes);
+  params.set(doubleParam::PARTIAL_BB_TIMELIMIT, partial_bb_timelimit); // restore the uncapped limit
   printf("PartialBBDisjunction::prepareDisjunction: Finished generating partial branch-and-bound tree with %d terms", this->num_terms);
   if (timer) {
     timer->end_timer(CglVPC::VPCTimeStatsName[static_cast<int>(CglVPC::VPCTimeStats::DISJ_GEN_TIME)]);
@@ -199,6 +220,30 @@ DisjExitReason PartialBBDisjunction::prepareDisjunction(const OsiSolverInterface
     error_msg(errstr, "Could not get event handler.\n");
     writeErrorToLog(errstr, params.logfile);
     exit(1);
+  }
+
+  // If the LP of a child ended neither optimal nor proven infeasible (e.g., numerical trouble),
+  // or the re-solve of a parent node's LP stopped on a time or iteration limit,
+  // the terms saved so far are incomplete, and cuts from them might not be valid for the missing terms.
+  // Discard them so that no cuts are generated from this disjunction.
+  if (eventHandler->hasUnsolvedChildLP()) {
+    warning_msg(warnstr,
+        "Giving up on getting cuts from the partial branch-and-bound tree (an LP of the tree could not be solved while saving the terms).\n");
+    // Keep the root information (common_changed_*, root_obj), which does not depend on the terms
+    for (auto& term : this->terms) {
+      term.clear();
+    }
+    this->terms.resize(0);
+    this->num_terms = 0;
+    this->integer_sol.resize(0);
+    this->integer_obj = std::numeric_limits<double>::max();
+    // No disjunctive bound is known; the LP value is a valid (trivial) one
+    this->best_obj = si->getObjValue();
+    this->worst_obj = std::numeric_limits<double>::lowest();
+    this->data.unsolved_child_lp = true;
+    if (BBSolver && !cbc_model->modelOwnsSolver()) { delete BBSolver; }
+    if (cbc_model) { delete cbc_model; }
+    return DisjExitReason::NUMERICAL_ISSUES_EXIT;
   }
 
 #ifdef TRACE

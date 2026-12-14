@@ -126,8 +126,8 @@ fi
 JOB_LIST="job_list_${MODE}.txt"
 
 # Set parameters
-# --bb_mode={0,1,10,11,100,...,111}
-#        Which branch-and-bound experiments to run (ones = no cuts, tens = vpcs, hundreds = gmics).
+# --bb_mode={0,1,10,11}
+#        Which branch-and-bound experiments to run (ones = no cuts, tens = vpcs; branching with gmics is not supported).
 PARAMS=" --optfile=${OPTFILE}"
 if [ $MODE == bb ]; then
   depthList=(2 4 8 16 32 64)
@@ -203,7 +203,7 @@ elif [ $MODE == rounds ]; then
   #depthList=(2 4 8 16 32 64)
   depthList=(0)
   PARAMS="$PARAMS --mode=4"
-  PARAMS="$PARAMS --disj_options=\"2;4;8;16;32;64\""
+  PARAMS="$PARAMS --disj_options=\"2:4:8:16:32:64\""
   PARAMS="$PARAMS --rounds=2"
   PARAMS="$PARAMS --cutlimit=-2"
   PARAMS="$PARAMS --timelimit=3600"
@@ -227,7 +227,7 @@ elif [ $MODE == sparse ]; then
   # temp=16: Print bound by round
   #PARAMS="$PARAMS --temp=16"
   PARAMS="$PARAMS --mode=4"
-  PARAMS="$PARAMS --disj_options=\"2;4;8;16;32;64\""
+  PARAMS="$PARAMS --disj_options=\"2:4:8:16:32:64\""
   PARAMS="$PARAMS --cutlimit=-2"
   PARAMS="$PARAMS --timelimit=3600"
   PARAMS="$PARAMS --max_support_rel=0.25"

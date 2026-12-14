@@ -1,0 +1,4 @@
+# Python packages for analyze_rerun.py and compare_baseline.py
+numpy
+pandas
+scipy

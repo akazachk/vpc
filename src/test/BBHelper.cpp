@@ -33,6 +33,26 @@ using namespace VPCParametersNamespace;
 #include "CplexHelper.hpp"
 #endif // USE_CPLEX
 
+namespace {
+/**
+ * @brief Copy cuts, mapping each column index j to new_index[j]
+ * @details Used when the problem is solved with its columns permuted, so that cuts refer to the same variables
+ */
+void permuteCutColumns(const OsiCuts& cuts, const std::vector<int>& new_index, OsiCuts& permuted_cuts) {
+  permuted_cuts = OsiCuts();
+  for (int cut_ind = 0; cut_ind < cuts.sizeRowCuts(); cut_ind++) {
+    OsiRowCut cut = cuts.rowCut(cut_ind);
+    const int num_el = cut.row().getNumElements();
+    std::vector<int> ind(cut.row().getIndices(), cut.row().getIndices() + num_el);
+    for (int& col : ind) {
+      col = new_index[col];
+    }
+    cut.setRow(num_el, ind.data(), cut.row().getElements(), false);
+    permuted_cuts.insert(cut);
+  }
+} /* permuteCutColumns */
+} // namespace
+
 /**
  * @details Solver is unchanged unless we are doing row/col permutations
  */
@@ -107,7 +127,7 @@ void runBBTests(
   std::vector<int> row_permutation, col_permutation;
   if (should_permute_rows_and_cols) {
     row_permutation.resize(solver->getNumRows());
-    col_permutation.resize(solver->getNumRows());
+    col_permutation.resize(solver->getNumCols());
     for (int row = 0; row < solver->getNumRows(); row++) {
       row_permutation[row] = row;
     }
@@ -124,6 +144,7 @@ void runBBTests(
   }
 
   OsiSolverInterface* runSolver = NULL;
+  OsiCuts permutedVPCs, permutedGMICsAndVPCs; // cuts with column indices of the permuted problem (Cbc only)
   const int given_seed = params.get(intParam::RANDOM_SEED);
   const auto initial_random_seed = given_seed > 0 ? given_seed : std::chrono::system_clock::now().time_since_epoch().count();
   int random_seed;
@@ -134,7 +155,9 @@ void runBBTests(
     params.set(intParam::RANDOM_SEED, random_seed);
 
     // For Cbc, for every run after the first, we will randomize the rows and columns of the input
-    if (should_permute_rows_and_cols) {
+    // (the first run uses the original order, so it matches a single run with the same seed)
+    const bool permute_this_run = should_permute_rows_and_cols && run_ind > 0;
+    if (permute_this_run) {
       //std::srand(run_ind + 2);  // sets the seed for pseudo-randomness in C++
       std::seed_seq curr_seed{ random_seed };
       rng.seed(curr_seed);
@@ -158,9 +181,11 @@ void runBBTests(
         row_mat.appendRow(mat->getVector(curr_row));
         rowLB[row] = solver->getRowLower()[curr_row];
         rowUB[row] = solver->getRowUpper()[curr_row];
-        printf("New row: %d. Orig row: %d. Row upper: %s. Row lower: %s.\n",
-            row, curr_row, stringValue(rowLB[row]).c_str(),
-            stringValue(rowUB[row]).c_str());
+        if (params.get(intParam::VERBOSITY) >= 1) {
+          printf("New row: %d. Orig row: %d. Row lower: %s. Row upper: %s.\n",
+              row, curr_row, stringValue(rowLB[row]).c_str(),
+              stringValue(rowUB[row]).c_str());
+        }
       }
       row_mat.reverseOrdering(); // make it col-ordered for use in the next part
 
@@ -189,8 +214,34 @@ void runBBTests(
       for (int col = 0; col < solver->getNumCols(); col++) {
         const int curr_col = this_col_permutation[col];
         if (solver->isInteger(curr_col)) {
-          runSolver->setInteger(curr_col);
+          runSolver->setInteger(col); // col is the index in the permuted problem
         }
+      }
+
+#ifdef USE_CLP_SOLVER
+      // Keep the column names, so a MIP start given by name (use_best_bound with a solution file) can be matched
+      {
+        const OsiClpSolverInterface* const orig_clp = dynamic_cast<const OsiClpSolverInterface*>(solver);
+        OsiClpSolverInterface* const run_clp = dynamic_cast<OsiClpSolverInterface*>(runSolver);
+        if (orig_clp && run_clp && orig_clp->getModelPtr()->lengthNames() > 0) {
+          for (int col = 0; col < solver->getNumCols(); col++) {
+            std::string name = orig_clp->getModelPtr()->getColumnName(this_col_permutation[col]);
+            run_clp->getModelPtr()->setColumnName(col, name);
+          }
+        }
+      }
+#endif // USE_CLP_SOLVER
+
+      // The cuts use original column indices; original column this_col_permutation[col] is column col of the permuted problem
+      std::vector<int> new_index(solver->getNumCols());
+      for (int col = 0; col < solver->getNumCols(); col++) {
+        new_index[this_col_permutation[col]] = col;
+      }
+      if (branch_with_vpcs) {
+        permuteCutColumns(*vpcs, new_index, permutedVPCs);
+      }
+      if (branch_with_gmics) {
+        permuteCutColumns(GMICsAndVPCs, new_index, permutedGMICsAndVPCs);
       }
     } // test whether num_bb_runs >= 2 and permute row/col order
 
@@ -284,7 +335,7 @@ void runBBTests(
 #endif // USE_CPLEX
     } else if (use_bb_option(params.get(BB_STRATEGY), BB_Strategy_Options::cbc)) {
 #ifdef USE_CBC
-      if (runSolver == NULL) {
+      if (!permute_this_run) {
         runSolver = const_cast<OsiSolverInterface*>(solver);
       }
       if (branch_with_no_cuts) {
@@ -295,12 +346,12 @@ void runBBTests(
       }
       if (branch_with_vpcs) {
         doBranchAndBoundWithUserCutsCbc(params, params.get(BB_STRATEGY),
-            runSolver, vpcs, info_mycuts->vec_bb_info[run_ind],
+            runSolver, permute_this_run ? &permutedVPCs : vpcs, info_mycuts->vec_bb_info[run_ind],
             best_bound);
       }
       if (branch_with_gmics) {
         doBranchAndBoundWithUserCutsCbc(params, params.get(BB_STRATEGY),
-            runSolver, &GMICsAndVPCs,
+            runSolver, permute_this_run ? &permutedGMICsAndVPCs : &GMICsAndVPCs,
             info_allcuts->vec_bb_info[run_ind], best_bound);
       }
       /*if (branch_with_no_cuts) {
@@ -322,8 +373,9 @@ void runBBTests(
     if (branch_with_gmics) updateBestBBInfo(info_allcuts->best_bb_info, info_allcuts->vec_bb_info[run_ind], (run_ind == 0));
 
     // Free memory if necessary
-    if (should_permute_rows_and_cols && runSolver && (runSolver != solver)) {
+    if (permute_this_run && runSolver && (runSolver != solver)) {
       delete runSolver;
+      runSolver = NULL;
     }
   } /* end iterating over runs */
 
@@ -341,6 +393,12 @@ void runBBTests(
   }
 } /* runBBTests */
 
+void warnCutoffNoSolution(const char* const solver_name, const int status, const double cutoff) {
+  warning_msg(warnstring,
+      "%s: No feasible solution found with the cutoff %.17g from use_best_bound (status %d); the best known objective value may be too strong, so rerun this instance without the cutoff (CUTOFF_NO_SOL = 1 in the results row).\n",
+      solver_name, cutoff, status);
+} /* warnCutoffNoSolution */
+
 /** Methods related to BBInfo */
 void updateBestBBInfo(BBInfo& best_info, const BBInfo& curr_info, const bool first) {
   best_info.obj = first ? curr_info.obj : CoinMin(best_info.obj, curr_info.obj);
@@ -354,6 +412,8 @@ void updateBestBBInfo(BBInfo& best_info, const BBInfo& curr_info, const bool fir
   best_info.root_time = first ? curr_info.root_time : CoinMin(best_info.root_time, curr_info.root_time);
   best_info.last_sol_time = first ? curr_info.last_sol_time : CoinMin(best_info.last_sol_time, curr_info.last_sol_time);
   best_info.time = first ? curr_info.time : CoinMin(best_info.time, curr_info.time);
+  best_info.num_cuts_not_added = first ? curr_info.num_cuts_not_added : CoinMin(best_info.num_cuts_not_added, curr_info.num_cuts_not_added);
+  best_info.cutoff_no_sol = first ? curr_info.cutoff_no_sol : CoinMax(best_info.cutoff_no_sol, curr_info.cutoff_no_sol); // 1 if any run ended with no solution under the cutoff
 } /* updateMinBBInfo */
 
 void averageBBInfo(BBInfo& avg_info, const std::vector<BBInfo>& info) {
@@ -369,6 +429,8 @@ void averageBBInfo(BBInfo& avg_info, const std::vector<BBInfo>& info) {
     avg_info.root_time += curr_info.root_time;
     avg_info.last_sol_time += curr_info.last_sol_time;
     avg_info.time += curr_info.time;
+    avg_info.num_cuts_not_added += curr_info.num_cuts_not_added;
+    avg_info.cutoff_no_sol += curr_info.cutoff_no_sol;
   }
   const int num_bb_runs = info.size();
   avg_info.obj /= num_bb_runs;
@@ -382,6 +444,8 @@ void averageBBInfo(BBInfo& avg_info, const std::vector<BBInfo>& info) {
   avg_info.root_time /= num_bb_runs;
   avg_info.last_sol_time /= num_bb_runs;
   avg_info.time /= num_bb_runs;
+  avg_info.num_cuts_not_added /= num_bb_runs;
+  // avg_info.cutoff_no_sol stays the sum: the number of runs that ended with no solution under the cutoff
 } /* averageBBInfo */
 
 void createStringFromBBInfoVec(const std::vector<BBInfo>& vec_info,
@@ -399,6 +463,8 @@ void createStringFromBBInfoVec(const std::vector<BBInfo>& vec_info,
     vec_str[ROOT_TIME_BB_INFO_IND] += (!vec_str[ROOT_TIME_BB_INFO_IND].empty() ? ";" : "") + std::to_string(info.root_time);
     vec_str[LAST_SOL_TIME_BB_INFO_IND] += (!vec_str[LAST_SOL_TIME_BB_INFO_IND].empty() ? ";" : "") + std::to_string(info.last_sol_time);
     vec_str[TIME_BB_INFO_IND] += (!vec_str[TIME_BB_INFO_IND].empty() ? ";" : "") + std::to_string(info.time);
+    vec_str[NUM_CUTS_NOT_ADDED_BB_INFO_IND] += (!vec_str[NUM_CUTS_NOT_ADDED_BB_INFO_IND].empty() ? ";" : "") + std::to_string(info.num_cuts_not_added);
+    vec_str[CUTOFF_NO_SOL_BB_INFO_IND] += (!vec_str[CUTOFF_NO_SOL_BB_INFO_IND].empty() ? ";" : "") + std::to_string(info.cutoff_no_sol);
   }
 } /* createStringFromBBInfoVec */
 
