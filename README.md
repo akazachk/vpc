@@ -85,6 +85,19 @@ scripts/merge.sh /path/to/results type
 to merge (and sort) the results to `/path/to/results/vpc-{type}.csv`.
 The [`merge.sh`](scripts/merge.sh) script also takes a third optional argument for where to save the output.
 
+### Presolving and solving every instance with Gurobi
+
+[`scripts/gurobi_presolve_solve.sh`](scripts/gurobi_presolve_solve.sh) presolves every instance under `~/instances/original/<set>/` once with Gurobi (written to `~/instances/presolved_gurobi/<set>/<name>_presolved.mps.gz`), then solves the original and the presolved model with 7 seeds each (`MIPGap=0`, `IntegralityFocus=1`, `Threads=1`, 1 h time limit), one row per seed in `results/2026-12-15/gurobi.csv`, and copies each model's best solution to `~/solutions/<set>/<name>_gurobi.mst.gz` or `<name>_presolved_gurobi.mst.gz` (older files go to `~/solutions/backup_<date>/`).
+Seed index `k` gets Gurobi seed `628 * k`, as vpc does for its B&B runs (`-b` changes 628).
+Jobs run with GNU parallel, one per CPU of `-c` (default `0,2,4,6,8,10,12,14`, one thread per P-core of an i9-13900K), pinned with `taskset`; [`scripts/clock_log.sh`](scripts/clock_log.sh) logs each job's CPU clock every second, and [`scripts/machine_clock_log.sh`](scripts/machine_clock_log.sh) logs the clock, core and package temperatures, and thermal throttle counters of all job CPUs; `gurobi.csv` gets each solve's mean and time-weighted clock, the fraction of its time below 5 GHz, its maximum temperatures, and the growth of the throttle counters.
+Keep the hyperthread siblings of the job CPUs (1, 3, ..., 15) idle during a run.
+```
+scripts/gurobi_presolve_solve.sh -d                                         # dry run
+mkdir -p results/2026-12-15 && nohup scripts/gurobi_presolve_solve.sh > results/2026-12-15/run.out 2>&1 &
+scripts/gurobi_presolve_solve.sh -t 14400                                    # later: rerun only the time-limit hits
+```
+Running the same command again skips finished jobs; `-h` lists the options.
+
 ### Saving and reusing cuts
 
 To generate cuts once and reuse them across experiments (for example, to compare different ways of passing the same cuts to the branch-and-bound solver), use
