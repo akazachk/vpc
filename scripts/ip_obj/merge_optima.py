@@ -9,7 +9,8 @@ Usage (from the repository root):
       [--out FILE] [--solu FILE | --no-solu]
 
 _presolved rows are never written: the presolved models will be presolved again with Gurobi 14
-for the rerun, so their values are redone then; the report lists them as "not re-solved". Any other
+for the rerun, so their values are redone then (until then they hold their original row's value,
+issue #171); the report lists them as "not re-solved". Any other
 row of data/ip_obj.csv is updated from a proven solve of that same instance (status OPTIMAL,
 |objective - best_bound| <= 1e-9 * max(1, |objective|), and not read from a gurobi_cl log, which
 prints only about 13 digits; an instance proven only by such a log is flagged, solve again, if the
