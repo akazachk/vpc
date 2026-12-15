@@ -477,7 +477,7 @@ nb10tb,13796452423.08137*,miplib2017
 neos-1053234,?,coral
 neos-1053591,?,coral
 neos-1056905,?,coral
-neos-1058477,0.5467405739521591,coral
+neos-1058477,0.546759659509,coral
 neos-1061020,-142745.3,miplib2017
 neos-1062641,?,coral
 neos-1067731,1025102,miplib2017
@@ -1944,7 +1944,7 @@ nb10tb_presolved,13796452423.08137*,miplib2017
 neos-1053234_presolved,?,coral
 neos-1053591_presolved,?,coral
 neos-1056905_presolved,?,coral
-neos-1058477_presolved,0.5467405739521591,coral
+neos-1058477_presolved,0.546759659509,coral
 neos-1061020_presolved,-142745.3,miplib2017
 neos-1062641_presolved,?,coral
 neos-1067731_presolved,1025102,miplib2017
