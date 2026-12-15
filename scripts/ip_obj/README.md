@@ -6,7 +6,9 @@ optimum is 2666.69924677...), and a value rounded down cuts off the true optimum
 list those rows, solve them to gap 0 with Gurobi, and write the proven values back.
 
 Only the **original** models are solved. The `_presolved` rows are left as they are: the presolved
-models will be presolved again with Gurobi 14 for the rerun, and their values redone then. The
+models will be presolved again with Gurobi 14 for the rerun, and their values redone then. Until
+then each `_presolved` row holds the value of its original row (issue #171, PR #174), which is wrong
+where presolve loses the objective constant (see `build_list.py`). The
 MIPLIB 2017 solution file (`data/miplib2017-v38.solu`) is only a cross-check: no line is left out
 because of it and none of its values is written; see
 [MIPLIB 2017 .solu values](#miplib-2017-solu-values).
