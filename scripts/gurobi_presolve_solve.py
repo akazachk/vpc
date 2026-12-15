@@ -52,6 +52,7 @@ PRESOLVE_COLUMNS = [
     'instance', 'set', 'status', 'error', 'timelimit', 'presolve_time', 'work',
     'orig_rows', 'orig_cols', 'orig_nonzeros', 'orig_int_vars', 'orig_sense',
     'pres_rows', 'pres_cols', 'pres_nonzeros', 'pres_int_vars', 'pres_bin_vars', 'pres_sense', 'pres_objcon',
+    'log_removed',
     'orig_file', 'orig_md5', 'pres_file', 'pres_md5',
     'params', 'seed',
     'gurobi_version', 'gurobipy_version', 'python_version', 'host', 'cpu_model', 'cpu', 'core_id',
@@ -398,6 +399,22 @@ class PresolveTimeLimit(Exception):
     pass
 
 
+def presolve_removed(logfile, start):
+    """From the part of a Gurobi log written after byte start: 'all' if it says presolve removed all rows and
+    columns, (rows, cols) from its last "Presolve removed R rows and C columns" line, or None if neither."""
+    import re
+    try:
+        with open(logfile, 'rb') as f:
+            f.seek(start)
+            text = f.read().decode('utf-8', 'replace')
+    except OSError:
+        return None
+    if 'Presolve: All rows and columns removed' in text:
+        return 'all'
+    found = re.findall(r'Presolve removed (\d+) rows and (\d+) columns', text)
+    return (int(found[-1][0]), int(found[-1][1])) if found else None
+
+
 def cmd_presolve(args):
     import gurobipy as gp
     row = {'instance': args.name, 'set': args.set, 'orig_file': args.instance, 'seed': args.seed,
@@ -418,6 +435,10 @@ def cmd_presolve(args):
         row['params'] = set_params(m, args, args.seed, args.logfile)
         row.update(orig_rows=m.NumConstrs, orig_cols=m.NumVars, orig_nonzeros=m.NumNZs,
                    orig_int_vars=int_vars(m), orig_sense=sense_name(m))
+        try:
+            log_start = os.path.getsize(args.logfile)
+        except OSError:
+            log_start = 0
         t0 = time.perf_counter()
         p = m.presolve()
         row['presolve_time'] = time.perf_counter() - t0
@@ -429,6 +450,14 @@ def cmd_presolve(args):
             row['work'] = m.Work
         except (gp.GurobiError, AttributeError):
             pass
+        if p.NumVars == 0:
+            # Gurobi 14 also returns an empty model when presolve stops early, so an empty model counts only
+            # if this presolve's log says that every row and column was removed
+            removed = presolve_removed(args.logfile, log_start)
+            row['log_removed'] = '' if removed is None else ('all' if removed == 'all' else f'{removed[0]} rows {removed[1]} cols')
+            if removed is not None and removed != 'all' and removed != (m.NumConstrs, m.NumVars):
+                raise PresolveTimeLimit(f'empty presolved model, but the log says presolve removed only '
+                                        f'{removed[0]} of {m.NumConstrs} rows and {removed[1]} of {m.NumVars} columns')
         p.ModelName = args.name + '_presolved'
         row.update(pres_rows=p.NumConstrs, pres_cols=p.NumVars, pres_nonzeros=p.NumNZs,
                    pres_int_vars=int_vars(p), pres_bin_vars=p.NumBinVars, pres_sense=sense_name(p),
@@ -577,9 +606,14 @@ def cmd_solve(args):
                 row['final_gap'] = m.MIPGap
             except (gp.GurobiError, AttributeError):  # e.g., a presolved model with no integer variables left
                 row['final_gap'] = 0.0 if m.Status == gp.GRB.OPTIMAL else ''
-            row['best_sol_time'] = tr.best[1] if tr.best else ''
             if tr.first:
                 row['first_sol'], row['first_sol_time'] = tr.first
+                row['best_sol_time'] = tr.best[1]
+            else:
+                # Found before any callback (e.g., presolve solved the model): the only solution, at time 0
+                row['first_sol'], row['first_sol_time'] = m.ObjVal, 0.0
+                row['best_sol_time'] = 0.0
+                row['num_incumbents'] = 1
         # End of root: from the callbacks if B&B went past the root; otherwise the solve ended at the root
         if tr.root_done:
             row['root_end'] = 'callback'
@@ -596,7 +630,8 @@ def cmd_solve(args):
             if m.SolCount > 0:
                 row['root_end_incumbent'] = m.ObjVal
                 row['root_end_incumbent_time'] = row['best_sol_time']
-        if m.SolCount > 0:
+        # Gurobi's .mst lists only integer variables: with none (empty or pure LP model) it would be a bare header
+        if m.SolCount > 0 and m.NumIntVars > 0:
             os.makedirs(os.path.dirname(args.mst), exist_ok=True)
             tmp = os.path.join(os.path.dirname(args.mst), '.tmp_' + os.path.basename(args.mst))
             m.write(tmp)
@@ -767,6 +802,12 @@ def write_table(path, columns, rows):
     os.replace(tmp, path)
 
 
+def mst_has_values(path):
+    """True if the .mst(.gz) file has at least one variable line (not only comments)."""
+    with gzip.open(path, 'rt') if path.endswith('.gz') else open(path) as f:
+        return any(line.split('#', 1)[0].strip() for line in f)
+
+
 def unique_path(path):
     """path, or path with .1, .2, ... added before .mst.gz if that name is taken (never overwrite a backup)."""
     if not os.path.exists(path):
@@ -816,7 +857,7 @@ def cmd_finalize(args):
     stamp = datetime.date.today().isoformat()
     groups = {}
     for r in rows:
-        if r.get('mst_file') and r.get('best_sol') not in (None, ''):
+        if r.get('best_sol') not in (None, ''):
             groups.setdefault((r['set'], r['instance'], r['version']), []).append(r)
     sol_rows = []
     for (s, name, version), rs in sorted(groups.items()):
@@ -827,8 +868,16 @@ def cmd_finalize(args):
         info = {'set': s, 'instance': name, 'version': version, 'seed_index': best['seed_index'],
                 'objective': best['best_sol'], 'any_optimal': any(r['status'] == 'OPTIMAL' for r in rs),
                 'dest': dest, 'action': '', 'old_objective': '', 'backup': ''}
+        if not best.get('mst_file'):  # no integer variables (e.g., empty presolved model): no .mst written
+            info['action'] = 'no_values'
+            sol_rows.append(info)
+            continue
         if not os.path.isfile(best['mst_file']):
             info['action'] = 'missing_mst'
+            sol_rows.append(info)
+            continue
+        if not mst_has_values(best['mst_file']):  # e.g., from an empty presolved model: nothing to keep
+            info['action'] = 'no_values'
             sol_rows.append(info)
             continue
         if os.path.exists(dest):
