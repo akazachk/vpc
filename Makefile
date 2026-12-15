@@ -325,15 +325,15 @@ $(error CBC_DEFAULTS must be auto or 2.10.12, not $(CBC_DEFAULTS))
 		endif
 	endif
 	# Say which set is used, once (not when only passing on to make debug or make release, nor for a Cbc that is not installed)
-	ifneq ($(wildcard $(CBCinc)),)
-		ifeq ($(filter debug release,$(MAKECMDGOALS)),)
-			ifneq ($(filter -DCBC_TRUNK_6EA8F548PLUS,$(DEFS)),)
-$(info Cbc in $(CBCinc): bb_strategy all_cuts_on and heuristics_on use the Cbc trunk executable defaults (>= 6ea8f548))
-			else
-$(info Cbc in $(CBCinc): bb_strategy all_cuts_on and heuristics_on use the Cbc 2.10.12 executable defaults)
-			endif
-		endif
-	endif
+	#ifneq ($(wildcard $(CBCinc)),)
+	#	ifeq ($(filter debug release,$(MAKECMDGOALS)),)
+	#		ifneq ($(filter -DCBC_TRUNK_6EA8F548PLUS,$(DEFS)),)
+#$(info Cbc in $(CBCinc): bb_strategy all_cuts_on and heuristics_on use the Cbc trunk executable defaults (>= 6ea8f548))
+#			else
+#$(info Cbc in $(CBCinc): bb_strategy all_cuts_on and heuristics_on use the Cbc 2.10.12 executable defaults)
+#			endif
+#		endif
+#	endif
 	APPLLIB += -L$(CBClib)
   CXXLINKFLAGS += -Wl,-rpath $(CBClib)
 	ifeq ($(USE_CBC),1)
