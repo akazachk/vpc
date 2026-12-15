@@ -85,6 +85,21 @@ scripts/merge.sh /path/to/results type
 to merge (and sort) the results to `/path/to/results/vpc-{type}.csv`.
 The [`merge.sh`](scripts/merge.sh) script also takes a third optional argument for where to save the output.
 
+### Presolving and solving every instance with Gurobi
+
+[`scripts/gurobi_presolve_solve.sh`](scripts/gurobi_presolve_solve.sh) presolves every instance under `~/instances/original/<set>/` once with Gurobi (written to `~/instances/presolved_gurobi/<set>/<name>_presolved.mps.gz`), then solves the original and the presolved model with 7 seeds each (`MIPGap=0`, `IntegralityFocus=1`, `Threads=1`, 1 h time limit), one row per seed in `results/<date>/gurobi.csv` (`<date>` is the day the run starts, YYYY-MM-DD; `-o` picks another folder), and copies each model's best solution to `~/solutions/<set>/<name>_gurobi.mst.gz` or `<name>_presolved_gurobi.mst.gz` (older files go to `~/solutions/backup_<date>/`).
+Seed index `k` gets Gurobi seed `628 * k`, as vpc does for its B&B runs (`-b` changes 628).
+Jobs run with GNU parallel, one per CPU of `-c` (default `0,2,4,6,8,10,12`, one thread per P-core of rupert5's i9-13900K, leaving out core 7, which runs slower), pinned with `taskset`; [`scripts/clock_log.sh`](scripts/clock_log.sh) logs each job's CPU clock every second, and [`scripts/machine_clock_log.sh`](scripts/machine_clock_log.sh) logs the clock, core and package temperatures, and thermal throttle counters of all job CPUs; `gurobi.csv` gets each solve's mean and time-weighted clock, the fraction of its time below 5 GHz, its maximum temperatures, the growth of the throttle counters, the mean package power (when RAPL's `energy_uj` is readable, often root only), and the CPU's frequency driver, governor and energy-performance preference.
+The frequency driver and governor settings and the RAPL power limits at the start of the solve phase go to `results/<date>/clock/machine_<host>_<time>_settings.txt`. The scripts only read these settings; set the governor yourself before a run if you want a different one.
+Keep the hyperthread siblings of the job CPUs (1, 3, ..., 13 with the default `-c`) idle during a run. Only one run can use a results folder at a time; to refresh `~/solutions` during a run, call `scripts/gurobi_presolve_solve.py finalize --out_dir results/<date> --sol_dir ~/solutions` directly. To stop a run, signal its whole process group (`kill -- -<PGID>`, see `ps -o pgid= -p <driver pid>`); running the same command again resumes it (on a later day, add `-o results/<date>` with the run's date).
+```
+scripts/gurobi_presolve_solve.sh -d                                         # dry run
+OUT=results/$(date +%Y-%m-%d); mkdir -p $OUT && nohup scripts/gurobi_presolve_solve.sh -o $OUT > $OUT/run.out 2>&1 &
+scripts/gurobi_presolve_solve.sh -o results/<date> -t 14400                 # later: rerun only the time-limit hits
+scripts/gurobi_presolve_solve.sh -L data/experiments/strengthening.test       # only the strengthening paper's 435 instances
+```
+Running the same command again skips finished jobs; `-h` lists the options.
+
 ### Saving and reusing cuts
 
 To generate cuts once and reuse them across experiments (for example, to compare different ways of passing the same cuts to the branch-and-bound solver), use

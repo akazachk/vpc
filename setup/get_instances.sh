@@ -33,8 +33,9 @@ if [ -z "$VPC_DIR" ] || [ ! -d "$VPC_DIR" ]; then
   exit 1
 fi
 
+VPC_DATA_DIR="${VPC_DIR}/data/instances/original"
 if [ -z "$1" ]; then
-  DATA_DIR="${VPC_DIR}/data/instances/original"
+  DATA_DIR=${VPC_DATA_DIR}
 else
   DATA_DIR="${1}"
 fi
@@ -255,6 +256,9 @@ if [ "$SETS" == "all" ] || [ "$SETS" == "miplib3" ]; then
       FAILED="${FAILED} ${INSTANCES}"
     fi
   fi
+
+  # Add nocard instances from ${VPC_DATA_DIR}/${INSTANCES}/
+  cp ${VPC_DATA_DIR}/${INSTANCES}/stein*_nocard* ${DATA_DIR}/${INSTANCES}/
 fi
 
 if [ "$SETS" == "all" ] || [ "$SETS" == "miplib2" ]; then
@@ -283,6 +287,9 @@ if [ "$SETS" == "all" ] || [ "$SETS" == "miplib2" ]; then
       FAILED="${FAILED} ${INSTANCES}"
     fi
   fi
+
+  # Add nocard instances from ${VPC_DATA_DIR}/${INSTANCES}/
+  cp ${VPC_DATA_DIR}/${INSTANCES}/stein*_nocard* ${DATA_DIR}/${INSTANCES}/
 fi
 
 if [ "$SETS" == "all" ] || [ "$SETS" == "coral" ]; then
