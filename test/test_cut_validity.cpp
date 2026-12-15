@@ -16,8 +16,10 @@
  *
  * Needs Cbc (only for the MIP check), Clp, Osi, CoinUtils, and zlib.
  * Build and run with `make unit_test_cut_validity`, which runs test/run_cut_validity_test.sh (see there), or build directly, e.g.:
- *   g++ -std=c++17 -Iinclude -isystem /path/to/coin-or test/test_cut_validity.cpp src/cut/CutIO.cpp \
+ *   g++ -std=c++17 -DSAVE_NODE_INFO -Iinclude -isystem /path/to/coin-or test/test_cut_validity.cpp src/cut/CutIO.cpp \
  *     -lCbc -lCgl -lOsiClp -lClp -lOsi -lCoinUtils -lz -o test_cut_validity
+ * Keep -DSAVE_NODE_INFO when Cbc was built with it (as setup/install_coin.sh does); without it the test sees a
+ * smaller CbcModel than libCbc does, and the MIP check can crash (issue #172).
  *
  * Exit code: 0 if no cut is found to be invalid, 1 if some cut is invalid, 2 on bad input.
  */

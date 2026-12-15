@@ -476,7 +476,7 @@ test: FORCE
 
 # Unit test for saving/loading cuts (needs only Osi, CoinUtils, and zlib)
 unit_test_cutio: FORCE
-	$(CC) $(CXXFLAGS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_cut_io.cpp $(SRC_DIR)/cut/CutIO.cpp -o $(PROJ_DIR)/test/test_cut_io $(CXXLINKFLAGS) -L$(CBClib) -lOsi -lCoinUtils -lz
+	$(CC) $(CXXFLAGS) $(DEFS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_cut_io.cpp $(SRC_DIR)/cut/CutIO.cpp -o $(PROJ_DIR)/test/test_cut_io $(CXXLINKFLAGS) -L$(CBClib) -lOsi -lCoinUtils -lz
 	$(PROJ_DIR)/test/test_cut_io
 	@rm -f $(PROJ_DIR)/test/test_cut_io
 
@@ -495,7 +495,7 @@ unit_test_disj_term: FORCE
 # Check that VPCs on instances with ranged rows (miplib2/cracpb1, test/bm23_negL) are valid (issue #104)
 # Needs the vpc executable of this BUILD_CONFIG to be built first, e.g., make release, then make unit_test_cut_validity BUILD_CONFIG=release
 unit_test_cut_validity: FORCE
-	$(CC) $(CXXFLAGS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_cut_validity.cpp $(SRC_DIR)/cut/CutIO.cpp -o $(PROJ_DIR)/test/test_cut_validity $(CXXLINKFLAGS) -L$(CBClib) -lCbc -lCgl -lOsiClp -lClp -lOsi -lCoinUtils -lz
+	$(CC) $(CXXFLAGS) $(DEFS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_cut_validity.cpp $(SRC_DIR)/cut/CutIO.cpp -o $(PROJ_DIR)/test/test_cut_validity $(CXXLINKFLAGS) -L$(CBClib) -lCbc -lCgl -lOsiClp -lClp -lOsi -lCoinUtils -lz
 	cd $(PROJ_DIR) && test/run_cut_validity_test.sh $(EXECUTABLE) $(PROJ_DIR)/test/test_cut_validity; status=$$?; rm -f $(PROJ_DIR)/test/test_cut_validity; exit $$status
 
 print: FORCE
