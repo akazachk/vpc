@@ -93,9 +93,10 @@ enum intParam {
   /// \li  heuristics_off = 2048,
   /// \li  heuristics_on = 4096,
   /// \li  use_best_bound = 8192,
-  /// \li  strong_branching_on = 16384
+  /// \li  strong_branching_on = 16384,
+  /// \li  vpcs_as_rows = 32768 (add the cuts to the model as rows instead of as cuts; see #BB_Strategy_Options::vpcs_as_rows)
   BB_STRATEGY, 
-  BB_MODE, ///< 111: each bit represents whether to branch with gmics, vpcs, and no cuts (from largest to smallest bit)
+  BB_MODE, ///< 11: each digit says whether to branch with vpcs and with no cuts (tens and ones); branching with gmics (hundreds digit) is not supported
   NUM_INT_PARAMS ///< number of integer params
 }; /* intParam */
 /// Double-valued parameters
@@ -219,15 +220,30 @@ enum class BB_Strategy_Options {
   gurobi              = ENUM_OPTION_3,  ///< use Gurobi as the branch-and-bound solver
   user_cuts           = ENUM_OPTION_4,  ///< tell solver that user cuts may be used
   all_cuts_off        = ENUM_OPTION_5,  ///< in b&b, do not use any cuts
-  all_cuts_on         = ENUM_OPTION_6,  ///< in b&b, use all possible (default) cuts
+  /// @brief In b&b, use the solver's default cuts. Cbc: the cut generators, with their settings,
+  /// and the cut-pass settings of the default run of the cbc executable (`cbc file.mps -solve`),
+  /// added after the generator with the VPCs: those of the Cbc trunk executable with Cbc trunk 6ea8f548 or later,
+  /// and those of the Cbc 2.10.12 executable with any other Cbc (see CBC_DEFAULTS in the Makefile).
+  /// If all_cuts_off is also set, all_cuts_off is used (main.cpp never sets both; a bb_strategy given as a number can).
+  all_cuts_on         = ENUM_OPTION_6,
   gmics_off           = ENUM_OPTION_7,  ///< in b&b, turn off gomory cuts
   gmics_on            = ENUM_OPTION_8,  ///< in b&b, turn on gomory cuts
   presolve_off        = ENUM_OPTION_9,  ///< in b&b, turn off presolve
   presolve_on         = ENUM_OPTION_10, ///< in b&b, turn on presolve
   heuristics_off      = ENUM_OPTION_11, ///< in b&b, turn off heuristics for finding primal-feasible solutions
-  heuristics_on       = ENUM_OPTION_12, ///< in b&b, turn on heuristics for finding primal-feasible solutions
+  /// @brief In b&b, turn on heuristics for finding primal-feasible solutions. Cbc: the heuristics, with their settings,
+  /// of the default run of the cbc executable: the Cbc trunk executable's with Cbc trunk 6ea8f548 or later,
+  /// and the Cbc 2.10.12 executable's with any other Cbc.
+  /// If heuristics_off is also set, heuristics_on is ignored.
+  heuristics_on       = ENUM_OPTION_12,
   use_best_bound      = ENUM_OPTION_13, ///< tell b&b solver to use best known obj value bound to prune subtrees
   strong_branching_on = ENUM_OPTION_14, ///< tell b&b solver to use strong branching
+  /// @brief Add the given cuts (e.g., VPCs) to the b&b model as rows before b&b starts, instead of as cuts.
+  /// Off (default): Cbc gets the cuts through a CglStored generator at the root (one pass only),
+  /// and Gurobi gets them as user cuts in its callback, at the first root node with an optimal LP.
+  /// On: Cbc adds the cuts as rows (applyCuts), which is what Cbc did before this option existed,
+  /// and Gurobi adds them as rows (addConstr) before optimize().
+  vpcs_as_rows        = ENUM_OPTION_15,
 }; /* BB_Strategy_Options */
 
 /// @brief Shortcut for checking if a bit is enabled
@@ -494,14 +510,17 @@ protected:
 /// Class for parameters and carrying the logfile FILE pointer
 struct VPCParameters {
   FILE* logfile = NULL; ///< NB: right now this is a shallow copy if this struct gets copied
+  /// Objective sense of the instance file (1: minimize, -1: maximize), set when the file is read;
+  /// vpc makes every problem a minimization, but the best known value (IP_OBJ, --optfile) stays in the file's sense
+  double file_obj_sense = 1.;
 
   /// @brief int parameter values
   /// unordered_map gets printed in reverse order; advantage over map is constant access time on average
   std::unordered_map<intParam, IntParameter, EnumClassHash> intParamValues {
-    /// BB_MODE: 010 = branch with vpcs only
+    /// BB_MODE: 010 = branch with vpcs only (hundreds digit, branching with gmics, is not supported)
     {intParam::BB_MODE,
         IntParameter(intParam::BB_MODE, "BB_MODE",
-            10, 0, 111)},
+            10, {0, 1, 10, 11})},
     /// BB_STRATEGY: see BBHelper.hpp; 536 = 000001000011000 => gurobi: 8, user_cuts: 16, presolve_off: 512
     ///previously default was 10776 = 010101000011000 => gurobi: 8, user_cuts: 16, presolve_off: 512, heuristics_off: 2048, use_best_bound: 8192
     {intParam::BB_STRATEGY,
@@ -661,6 +680,17 @@ struct VPCParameters {
   }; /* doubleConstValues */
 
   ///@{
+  /// @name Cut files (--save_cuts / --load_cuts; see CutIO.hpp)
+  /// Kept outside #stringParamValues so that, like #logfile, they are not printed with the parameters
+  /// (adding them there would add columns to every log file)
+
+  /// @brief File to which generated VPCs are written (empty = do not save)
+  std::string save_cuts_file = "";
+  /// @brief File from which VPCs are read instead of generated (empty = generate)
+  std::string load_cuts_file = "";
+  ///@}
+
+  ///@{
   /// @name Constructors
 
   /// @brief Default constructor
@@ -669,11 +699,14 @@ struct VPCParameters {
   /// @brief Copy constructor
   VPCParameters(const VPCParameters& source) {
     this->logfile = source.logfile;
+    this->file_obj_sense = source.file_obj_sense;
     this->intParamValues = source.intParamValues;
     this->doubleParamValues = source.doubleParamValues;
     this->stringParamValues = source.stringParamValues;
     this->intConstValues = source.intConstValues;
     this->doubleConstValues = source.doubleConstValues;
+    this->save_cuts_file = source.save_cuts_file;
+    this->load_cuts_file = source.load_cuts_file;
   } /* copy constructor */
   ///@}
 
@@ -714,21 +747,25 @@ struct VPCParameters {
   void        set(stringParam param, std::string value) { stringParamValues.find(param)->second.set(value); }
 
   /// Set parameters by name
+  /// @return True if a parameter with name \p tmpname (case-insensitive, underscores ignored) exists and \p tmp was parsed for it; false otherwise
+  /// @note A value that parses but is outside the parameter's allowed range does not return false:
+  /// Parameter::set calls check(), which prints an error and exits (e.g., set("ROUNDS", "-1"), or "nan" for TIMELIMIT).
   bool        set(std::string tmpname, const std::string tmp) {
-    std::string name = upperCaseStringNoUnderscore(tmpname);
-//    for (unsigned i = 0; i < intParam::NUM_INT_PARAMS; i++) {
+    const std::string name = upperCaseStringNoUnderscore(tmpname);
     for (unsigned i = 0; i < intParam::NUM_INT_PARAMS; i++) {
       intParam param = static_cast<intParam>(i);
-      std::string name = intParamValues.find(param)->second.name();
-      std::string str1 = upperCaseStringNoUnderscore(name);
-      if (str1.compare(name) == 0) {
+      const std::string param_name = upperCaseStringNoUnderscore(intParamValues.find(param)->second.name());
+      if (param_name.compare(name) == 0) {
         int value;
         if (tmp.compare("+inf") == 0) {
           value = std::numeric_limits<int>::max();
         } else if (tmp.compare("-inf") == 0) {
           value = std::numeric_limits<int>::min();
-        } else {
-          value = parseInt(tmp.c_str(), value);
+        } else if (!parseInt(tmp.c_str(), value)) {
+          warning_msg(warnstring,
+              "Unable to parse value \"%s\" as an int for parameter %s. Value not set.\n",
+              tmp.c_str(), tmpname.c_str());
+          return false;
         }
         set(param, value);
         return true;
@@ -736,27 +773,28 @@ struct VPCParameters {
     }
     for (unsigned i = 0; i < doubleParam::NUM_DOUBLE_PARAMS; i++) {
       doubleParam param = static_cast<doubleParam>(i);
-      std::string name = doubleParamValues.find(param)->second.name();
-      std::string str1 = upperCaseStringNoUnderscore(name);
-      if (str1.compare(name) == 0) {
+      const std::string param_name = upperCaseStringNoUnderscore(doubleParamValues.find(param)->second.name());
+      if (param_name.compare(name) == 0) {
         double value;
         if (tmp.compare("+inf") == 0) {
           value = std::numeric_limits<double>::max();
         } else if (tmp.compare("-inf") == 0) {
           value = std::numeric_limits<double>::lowest();
-        } else {
-          value = parseDouble(tmp.c_str(), value);
+        } else if (!parseDouble(tmp.c_str(), value)) {
+          warning_msg(warnstring,
+              "Unable to parse value \"%s\" as a double for parameter %s. Value not set.\n",
+              tmp.c_str(), tmpname.c_str());
+          return false;
         }
-        set(static_cast<doubleParam>(i), value);
+        set(param, value);
         return true;
       }
     }
     for (unsigned i = 0; i < stringParam::NUM_STRING_PARAMS; i++) {
       stringParam param = static_cast<stringParam>(i);
-      std::string name = stringParamValues.find(param)->second.name();
-      std::string str1 = upperCaseStringNoUnderscore(name);
-      if (str1.compare(name) == 0) {
-        set(static_cast<stringParam>(i), tmp);
+      const std::string param_name = upperCaseStringNoUnderscore(stringParamValues.find(param)->second.name());
+      if (param_name.compare(name) == 0) {
+        set(param, tmp);
         return true;
       }
     }
@@ -818,12 +856,13 @@ inline void readParams(VPCParameters& params, std::string infilename) {
       try {
         std::string token;
         if (!(std::getline(iss, token, ','))) {
-          throw;
+          warning_msg(warnstring, "Could not read value for parameter %s. String is %s.\n", param_name.c_str(), line.c_str());
+          continue;
         }
         if (!params.set(param_name, token)) {
           warning_msg(warnstring,
-              "Unable to find parameter %s. Value not set.\n",
-              param_name.c_str());
+              "Unable to set parameter %s to %s. Value not set.\n",
+              param_name.c_str(), token.c_str());
           continue;
         }
       } catch (std::exception& e) {

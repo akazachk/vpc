@@ -18,6 +18,8 @@
 #include <memory> // for smart pointers
 
 // For option handling
+#include <exception> // std::exception
+#include <fstream> // std::ifstream, to check an existing log's header
 #include <getopt.h> // getopt, getopt_long, no_argument = 0, required_argument = 1, optional_argument = 2
 
 // COIN-OR
@@ -27,6 +29,7 @@
 // Project files
 #include "analysis.hpp" // analyzeStrength, analalyzeBB
 #include "BBHelper.hpp" // runBBTests
+#include "CutIO.hpp" // readCutsFromFile, writeCutsToFile
 #include "CglVPC.hpp"
 #include "CutHelper.hpp"
 #include "Disjunction.hpp" // needed to access disjunction properties
@@ -97,6 +100,8 @@ OsiSolverInterface* VPCSolver = NULL;     ///< if GMICs count, this is only VPCs
 OsiSolverInterface* allCutsSolver = NULL; ///< all generated cuts (same as solver if no GMICs, in which case not generated)
 
 OsiCuts gmics, vpcs;
+CutFileInfo loadedCutFileInfo;    ///< header and per-round information read with --load_cuts (see CutIO.hpp)
+std::vector<OsiCuts> loadedCuts;   ///< cuts read with --load_cuts, one entry per round
 
 std::string dir = "", filename_stub = "", instname = "", in_file_ext = "";
 
@@ -110,6 +115,7 @@ char hostname[HOST_NAME_MAX];
 // For CPU model and number
 std::string cpu_model = "";
 int cpu_id = -1;
+bool log_has_work_columns = true; // false if appending to a log whose header predates the WORK columns (#154)
 #ifdef __linux__
 #include <sched.h> // for cpu_id
 #endif
@@ -171,6 +177,7 @@ int startUp(int argc, char** argv);
 int processArgs(int argc, char** argv);
 void doCustomRoundOfCuts(int round_ind, OsiCuts& vpcs, CglVPC& gen, int& num_disj);
 int wrapUp(int retCode, int argc, char** argv);
+void saveEmptyCutFile();
 
 /****************** MAIN FUNCTION **********************/
 int main(int argc, char** argv) {
@@ -193,7 +200,13 @@ int main(int argc, char** argv) {
 
   //====================================================================================================//
   // Set up solver and get initial solution
-  initializeSolver(solver, params.get(stringParam::FILENAME), params.get(VPCParametersNamespace::intParam::VERBOSITY), params.get(VPCParametersNamespace::doubleParam::TIMELIMIT), params.logfile);
+  initializeSolver(solver, params.get(stringParam::FILENAME), params.get(VPCParametersNamespace::intParam::VERBOSITY), params.get(VPCParametersNamespace::doubleParam::TIMELIMIT), params.logfile, &params.file_obj_sense);
+  // boundInfo.ip_obj is in the minimization sense vpc works in, like the other objective values in boundInfo,
+  // so gap statistics are right for a maximization; the IP_OBJ parameter stays in the instance file's sense,
+  // which the branch-and-bound solvers' cutoffs expect (#141)
+  if (!isInfinity(std::abs(boundInfo.ip_obj))) {
+    boundInfo.ip_obj *= params.file_obj_sense;
+  }
   timer.start_timer(OverallTimeStats::INIT_SOLVE_TIME);
   solver->initialSolve();
   if (!checkSolverOptimality(solver, false)) {
@@ -261,7 +274,7 @@ int main(int argc, char** argv) {
     std::vector<int> fracCore = solver->getFractionalIndices(intTol);
     if (static_cast<int>(fracCore.size()) == 0) {
       boundInfo.ip_obj = boundInfo.lp_obj;
-      params.set(doubleParam::IP_OBJ, boundInfo.ip_obj);
+      params.set(doubleParam::IP_OBJ, params.file_obj_sense * boundInfo.ip_obj); // in the file's sense (#141)
       warning_msg(warnstring, "solver->getFractionalIndices(%g): Initial solution with value %.6f is integer-feasible.\n", intTol, boundInfo.lp_obj);
     } else {
       // fprintf(stdout, "solver->getFractionalIndices(%g): Initial solution is not integer-feasible. %d fractional variables.\n", intTol, (int) fracCore.size());
@@ -287,6 +300,7 @@ int main(int argc, char** argv) {
     // If no integer variables are fractional, exit early
     if (static_cast<int>(fracCore.size()) == 0) {
       exitReason = CglVPC::ExitReason::OPTIMAL_SOLUTION_FOUND_EXIT;
+      saveEmptyCutFile();
       return wrapUp(0, argc, argv);
     }
   } // Check whether the initial solution is integer-feasible
@@ -330,7 +344,7 @@ int main(int argc, char** argv) {
     }
     doBranchAndBoundWithGurobi(params, strategy,
         params.get(stringParam::FILENAME).c_str(),
-        tmp_bb_info, boundInfo.ip_obj, &ip_solution);
+        tmp_bb_info, params.get(doubleParam::IP_OBJ), &ip_solution); // in the file's sense (#141)
 #endif
 #ifdef TRACE
     /*{/// DEBUG
@@ -347,10 +361,10 @@ int main(int argc, char** argv) {
 #endif
     if (ip_solution.size() > 0) {
       if (isInfinity(std::abs(boundInfo.ip_obj))) {
-        const double ip_obj = dotProduct(ip_solution.data(), solver->getObjCoefficients(), solver->getNumCols());
+        const double ip_obj = dotProduct(ip_solution.data(), solver->getObjCoefficients(), solver->getNumCols()); // minimization sense
         boundInfo.ip_obj = ip_obj;
-        params.set(doubleParam::IP_OBJ, boundInfo.ip_obj);
-        fprintf(stdout, "Best known IP objective value is %s.\n", stringValue(boundInfo.ip_obj, "%g").c_str());
+        params.set(doubleParam::IP_OBJ, params.file_obj_sense * ip_obj); // in the file's sense (#141)
+        fprintf(stdout, "Best known IP objective value is %s.\n", stringValue(params.get(doubleParam::IP_OBJ), "%g").c_str());
       }
     }
   } // get IP opt
@@ -362,11 +376,43 @@ int main(int argc, char** argv) {
     // Cleaning involves running presolve and branching
     printf("\n## Starting preprocessing/cleaning of instance. ##\n");
     params.set(intParam::BB_MODE, 1); // only do no cuts branching
-    performCleaning(params, solver, filename_stub, boundInfo.ip_obj, params.get(PREPROCESS));
+    performCleaning(params, solver, filename_stub, params.get(doubleParam::IP_OBJ), params.get(PREPROCESS)); // in the file's sense (#141)
 
     printf("\n## Finished preprocessing/cleaning of instance. ##\n");
+    saveEmptyCutFile();
     return wrapUp(0, argc, argv);
   }
+
+  //====================================================================================================//
+  // Cuts can be read from a file instead of generated (--load_cuts), and generated cuts can be saved (--save_cuts)
+  const bool LOAD_CUTS = !params.load_cuts_file.empty();
+  const bool SAVE_CUTS = !params.save_cuts_file.empty();
+  CutFileInfo savedCutFileInfo;
+  savedCutFileInfo.instance = instname;
+  savedCutFileInfo.num_cols = solver->getNumCols();
+  savedCutFileInfo.lp_obj = solver->getObjValue();
+  savedCutFileInfo.rounds.resize(num_rounds);
+  if (LOAD_CUTS) {
+    // The file was read in startUp (so that DISJ_TERMS from the file is printed with the parameters); check it matches this problem
+    const std::string cutfile = params.load_cuts_file;
+    if (loadedCutFileInfo.num_cols != solver->getNumCols()) {
+      error_msg(errorstring, "Cut file %s was written for a problem with %d columns, but this problem has %d columns.\n",
+          cutfile.c_str(), loadedCutFileInfo.num_cols, solver->getNumCols());
+      writeErrorToLog(errorstring, params.logfile);
+      exit(1);
+    }
+    const double lp_obj = solver->getObjValue();
+    if (std::abs(loadedCutFileInfo.lp_obj - lp_obj) > 1e-6 * (1. + std::abs(lp_obj))) {
+      warning_msg(warnstring, "Cut file %s was written for a problem with LP value %.10g (instance %s), but this problem has LP value %.10g.\n",
+          cutfile.c_str(), loadedCutFileInfo.lp_obj, loadedCutFileInfo.instance.c_str(), lp_obj);
+    }
+    if ((int) loadedCutFileInfo.rounds.size() < num_rounds) {
+      warning_msg(warnstring, "Cut file %s has %d round(s) of cuts but %d were requested; later rounds will have no VPCs.\n",
+          cutfile.c_str(), (int) loadedCutFileInfo.rounds.size(), num_rounds);
+    }
+    printf("\n## Loaded %d round(s) of cuts from %s; VPCs will not be generated. ##\n",
+        (int) loadedCutFileInfo.rounds.size(), cutfile.c_str());
+  } // load cuts from file
 
   //====================================================================================================//
   // Process disjunction options, if different by round
@@ -457,6 +503,7 @@ int main(int argc, char** argv) {
     assert(count == NUM_CUTROUND_INFO);
   } // print header to cutrounds_logfile file
 
+
   //====================================================================================================//
   // Now do rounds of cuts, until a limit is reached (e.g., time, number failures, number cuts, or all rounds are exhausted)
   boundInfo.num_vpc = 0, boundInfo.num_gmic = 0;
@@ -543,10 +590,91 @@ int main(int argc, char** argv) {
         && ((int) disjOptions.size() > round_ind)) {
       params.set(intParam::DISJ_TERMS, disjOptions[round_ind]);
     }
-    const bool SHOULD_GENERATE_VPCS = (params.get(intParam::DISJ_TERMS) != 0 || disjOptions.size() > 0);
+    const bool LOAD_THIS_ROUND = LOAD_CUTS && round_ind < (int) loadedCutFileInfo.rounds.size();
+    if (LOAD_THIS_ROUND) {
+      params.set(intParam::DISJ_TERMS, loadedCutFileInfo.rounds[round_ind].num_disj_terms);
+    }
+    // A loaded round is a VPC round exactly when it was one in the run that saved it (#79);
+    // a version 1 file does not record this, so its rule is the one the code had then
+    const bool SHOULD_GENERATE_VPCS = LOAD_THIS_ROUND
+        ? (loadedCutFileInfo.rounds[round_ind].vpc_round
+            || (loadedCutFileInfo.version < 2 && disjOptions.size() > 0))
+        : (params.get(intParam::DISJ_TERMS) != 0 || disjOptions.size() > 0);
     const bool USE_CUSTOM = (params.get(intParam::MODE) == static_cast<int>(VPCParametersNamespace::VPCMode::CUSTOM));
 
-    if (SHOULD_GENERATE_VPCS) {
+    CutFileRoundInfo& savedRoundInfo = savedCutFileInfo.rounds[round_ind];
+    if (LOAD_THIS_ROUND) {
+      savedRoundInfo = loadedCutFileInfo.rounds[round_ind]; // so that --save_cuts with --load_cuts copies the file
+      // A copy is written in version 2, so record what this run did with the round
+      // (for a version 1 file, --disj_options can make a round without terms or cuts a VPC round)
+      savedRoundInfo.vpc_round = SHOULD_GENERATE_VPCS;
+
+      // Restore the exit reason of every loaded round, as the saving run had it (#79);
+      // a version 1 file did not record it for a GMIC-only round, so such a round keeps the previous one
+      if (SHOULD_GENERATE_VPCS || loadedCutFileInfo.version >= 2) {
+        exitReason = CglVPC::ExitReason::UNKNOWN;
+        for (int i = 0; i < static_cast<int>(CglVPC::ExitReason::NUM_EXIT_REASONS); i++) {
+          if (CglVPC::ExitReasonName[i] == savedRoundInfo.exit_reason) {
+            exitReason = static_cast<CglVPC::ExitReason>(i);
+            break;
+          }
+        }
+      } else {
+        // Record the exit reason this round keeps, so the version 2 copy repeats it
+        savedRoundInfo.exit_reason = CglVPC::ExitReasonName[static_cast<int>(exitReason)];
+      }
+    }
+    if (LOAD_CUTS && SHOULD_GENERATE_VPCS) {
+      // Use cuts from file instead of generating them; VPC_GEN_TIME is the time to copy them in
+      const double vpc_start_time = timer.get_total_time(OverallTimeStats::VPC_GEN_TIME);
+      timer.start_timer(OverallTimeStats::VPC_GEN_TIME);
+      if (LOAD_THIS_ROUND) {
+        const CutFileRoundInfo& loadedRoundInfo = loadedCutFileInfo.rounds[round_ind];
+        vpcs_by_round[round_ind] = loadedCuts[round_ind];
+        const int num_loaded = vpcs_by_round[round_ind].sizeCuts();
+        boundInfo.num_vpc += num_loaded;
+        boundInfoVec[round_ind].num_vpc += num_loaded;
+        num_disj = loadedRoundInfo.num_disj;
+        if (num_disj > 0) {
+          if (boundInfo.best_disj_obj < loadedRoundInfo.best_disj_obj) {
+            boundInfo.best_disj_obj = loadedRoundInfo.best_disj_obj;
+          }
+          if (boundInfoVec[round_ind].best_disj_obj < loadedRoundInfo.best_disj_obj) {
+            boundInfoVec[round_ind].best_disj_obj = loadedRoundInfo.best_disj_obj;
+          }
+          if (boundInfo.worst_disj_obj < loadedRoundInfo.worst_disj_obj) {
+            boundInfo.worst_disj_obj = loadedRoundInfo.worst_disj_obj;
+          }
+          if (boundInfoVec[round_ind].worst_disj_obj < loadedRoundInfo.worst_disj_obj) {
+            boundInfoVec[round_ind].worst_disj_obj = loadedRoundInfo.worst_disj_obj;
+          }
+          if (round_ind == 0) {
+            boundInfo.num_root_bounds_changed = loadedRoundInfo.num_root_bounds_changed;
+            boundInfo.root_obj = loadedRoundInfo.root_obj;
+          }
+          boundInfoVec[round_ind].num_root_bounds_changed = loadedRoundInfo.num_root_bounds_changed;
+          boundInfoVec[round_ind].root_obj = loadedRoundInfo.root_obj;
+        }
+        // exitReason was restored above
+        updateCutInfoFromLoadedCuts(cutInfoVec[round_ind], &vpcs_by_round[round_ind],
+            loadedRoundInfo.cut_type, loadedRoundInfo.obj_type, params.get(EPS) / 2.);
+        restoreRoundStats(loadedRoundInfo.stats, disjInfo, cutInfoVec[round_ind]);
+        printf("\n## Round %d: loaded %d VPCs (originally generated in %.2f s; VPC_GEN_TIME reports only the time to load). ##\n",
+            round_ind + 1, num_loaded, loadedRoundInfo.gen_time);
+      } else {
+        // Round beyond those in the file: no VPCs (and no exit reason from the generator)
+        exitReason = CglVPC::ExitReason::UNKNOWN;
+        setCutInfo(cutInfoVec[round_ind], 0, NULL);
+        // With --save_cuts, record it as the VPC round with no cuts that it was (#79)
+        savedRoundInfo.num_disj_terms = params.get(intParam::DISJ_TERMS);
+        savedRoundInfo.vpc_round = true;
+        savedRoundInfo.exit_reason = CglVPC::ExitReasonName[static_cast<int>(exitReason)];
+      }
+      timer.end_timer(OverallTimeStats::VPC_GEN_TIME);
+      const double vpc_end_time = timer.get_total_time(OverallTimeStats::VPC_GEN_TIME);
+      vpc_gen_time_by_round[round_ind] = vpc_end_time - vpc_start_time;
+    } // check if LOAD_CUTS
+    else if (SHOULD_GENERATE_VPCS) {
       const double vpc_start_time = timer.get_total_time(OverallTimeStats::VPC_GEN_TIME);
       timer.start_timer(OverallTimeStats::VPC_GEN_TIME);
 
@@ -638,9 +766,38 @@ int main(int argc, char** argv) {
       timer.end_timer(OverallTimeStats::VPC_GEN_TIME);
       const double vpc_end_time = timer.get_total_time(OverallTimeStats::VPC_GEN_TIME);
       vpc_gen_time_by_round[round_ind] = vpc_end_time - vpc_start_time;
+
+      // Record information needed to save these cuts to a file (--save_cuts)
+      if (SAVE_CUTS) {
+        savedRoundInfo.num_disj_terms = params.get(intParam::DISJ_TERMS);
+        savedRoundInfo.vpc_round = true;
+        savedRoundInfo.num_disj = num_disj;
+        savedRoundInfo.best_disj_obj = boundInfoVec[round_ind].best_disj_obj;
+        savedRoundInfo.worst_disj_obj = boundInfoVec[round_ind].worst_disj_obj;
+        savedRoundInfo.root_obj = boundInfoVec[round_ind].root_obj;
+        savedRoundInfo.num_root_bounds_changed = boundInfoVec[round_ind].num_root_bounds_changed;
+        savedRoundInfo.exit_reason = CglVPC::ExitReasonName[static_cast<int>(exitReason)];
+        savedRoundInfo.gen_time = vpc_gen_time_by_round[round_ind];
+        savedRoundInfo.stats = collectRoundStats(disjInfo, gen);
+        savedRoundInfo.cut_type.clear();
+        savedRoundInfo.obj_type.clear();
+        // gen is constructed for this round only, so its cutType/objType have one entry per cut in vpcs_by_round[round_ind]
+        for (const CglVPC::CutType type : gen.cutType) {
+          savedRoundInfo.cut_type.push_back(CglVPC::CutTypeName[static_cast<int>(type)]);
+        }
+        for (const CglVPC::ObjectiveType type : gen.objType) {
+          savedRoundInfo.obj_type.push_back(CglVPC::ObjectiveTypeName[static_cast<int>(type)]);
+        }
+      }
     } // check if SHOULD_GENERATE_VPCS (num disj terms requested != 0)
     else { // else update cutInfo with blanks
       setCutInfo(cutInfoVec[round_ind], 0, NULL);
+      if (!LOAD_THIS_ROUND) {
+        // GMIC-only round: record it as one, with the exit reason it keeps, so loading repeats it (#79)
+        savedRoundInfo.num_disj_terms = params.get(intParam::DISJ_TERMS);
+        savedRoundInfo.vpc_round = false;
+        savedRoundInfo.exit_reason = CglVPC::ExitReasonName[static_cast<int>(exitReason)];
+      }
     }
 
     //====================================================================================================//
@@ -853,12 +1010,29 @@ int main(int argc, char** argv) {
   fflush(stdout);
 
   //====================================================================================================//
+  // Save cuts (if requested), before branch-and-bound so they are kept even if B&B does not finish
+  if (SAVE_CUTS) {
+    const std::string cutfile = params.save_cuts_file;
+    CutFileInfo toSave = savedCutFileInfo;
+    toSave.rounds.resize(num_rounds);
+    std::vector<OsiCuts> cutsToSave(vpcs_by_round.begin(), vpcs_by_round.begin() + num_rounds);
+    std::string cut_io_error;
+    if (writeCutsToFile(cutfile, toSave, cutsToSave, cut_io_error)) {
+      printf("\n## Saved %d VPCs from %d round(s) to %s. ##\n", boundInfo.num_vpc, num_rounds, cutfile.c_str());
+    } else {
+      error_msg(errorstring, "Unable to save cuts to %s: %s.\n", cutfile.c_str(), cut_io_error.c_str());
+      writeErrorToLog(errorstring, params.logfile);
+      exit(1);
+    }
+  } // save cuts to file
+
+  //====================================================================================================//
   // Do branch-and-bound experiments (if requested)
   if (params.get(BB_RUNS) != 0) {
     // Collect cuts from all rounds
     timer.start_timer(BB_TIME);
     runBBTests(params, &info_nocuts, &info_mycuts, &info_allcuts,
-        params.get(stringParam::FILENAME), origSolver, boundInfo.ip_obj,
+        params.get(stringParam::FILENAME), origSolver, params.get(doubleParam::IP_OBJ), // in the file's sense (#141)
         &vpcs, NULL);
     timer.end_timer(BB_TIME);
   }
@@ -896,6 +1070,28 @@ int main(int argc, char** argv) {
   // Finish up
   return wrapUp(0, argc, argv);
 } /* main */
+
+/**
+ * @brief With --save_cuts, write a cut file with no rounds, for a run that ends before cuts are generated
+ * (the LP optimum is integer, or the run only preprocesses), so that a later --load_cuts finds a file (#79)
+ */
+void saveEmptyCutFile() {
+  if (params.save_cuts_file.empty()) {
+    return;
+  }
+  CutFileInfo info;
+  info.instance = instname;
+  info.num_cols = solver->getNumCols();
+  info.lp_obj = solver->getObjValue();
+  std::string cut_io_error;
+  if (writeCutsToFile(params.save_cuts_file, info, std::vector<OsiCuts>(), cut_io_error)) {
+    printf("\n## Saved an empty cut file (no rounds of cuts) to %s. ##\n", params.save_cuts_file.c_str());
+  } else {
+    error_msg(errorstring, "Unable to save cuts to %s: %s.\n", params.save_cuts_file.c_str(), cut_io_error.c_str());
+    writeErrorToLog(errorstring, params.logfile);
+    exit(1);
+  }
+} /* saveEmptyCutFile */
 
 /**
  * Call this early to print welcome message, etc.
@@ -1012,6 +1208,21 @@ int startUp(int argc, char** argv) {
   bool logexists = false; 
   if (!logname.empty()) {
     logexists = fexists(logname.c_str());
+    if (logexists) {
+      // A log whose header an older binary wrote has no WORK columns; do not add them to its rows,
+      // so the rows keep the header's number of fields (issue #154)
+      std::ifstream logstream(logname);
+      std::string line;
+      log_has_work_columns = false;
+      for (int i = 0; i < 2 && std::getline(logstream, line); i++) {
+        if (line.find("AVG REF WORK") != std::string::npos) {
+          log_has_work_columns = true;
+        }
+      }
+      if (!log_has_work_columns) {
+        warning_msg(warnstring, "The header of %s has no WORK columns (written by an older vpc); the work units of the B&B runs are not written to it.\n", logname.c_str());
+      }
+    }
     params.logfile = fopen(logname.c_str(), "a");
   }
 
@@ -1034,6 +1245,27 @@ int startUp(int argc, char** argv) {
       }
     }
   }
+  // Read cuts now (if --load_cuts), so that the number of disjunctive terms from the file
+  // is used for output file names and is what gets printed with the parameters (overriding -d)
+  // A failure is reported below, after the log header and the instance/parameter values
+  std::string cut_load_error = ""; // nonempty if loading failed
+  if (!params.load_cuts_file.empty()) {
+    const std::string cutfile = params.load_cuts_file;
+    std::string cut_io_error;
+    bool loaded = false;
+    try {
+      loaded = readCutsFromFile(cutfile, loadedCutFileInfo, loadedCuts, cut_io_error);
+    } catch (const std::exception& e) { // e.g., out of memory
+      cut_io_error = e.what();
+    }
+    if (!loaded) {
+      error_msg(errorstring, "Unable to load cuts from %s: %s.\n", cutfile.c_str(), cut_io_error.c_str());
+      cut_load_error = errorstring;
+    } else if (!loadedCutFileInfo.rounds.empty()) {
+      params.set(intParam::DISJ_TERMS, loadedCutFileInfo.rounds[0].num_disj_terms);
+    }
+  }
+
   if (params.logfile != NULL) {
     if (!logexists) {
       if (params.get(PREPROCESS) == 0) {
@@ -1047,6 +1279,11 @@ int startUp(int argc, char** argv) {
       printParams(params, params.logfile, 8); // only values
     }
     fflush(params.logfile);
+  }
+
+  if (!cut_load_error.empty()) {
+    writeErrorToLog(cut_load_error, params.logfile);
+    return EXIT_FAILURE;
   }
 
   return status;
@@ -1125,6 +1362,10 @@ int wrapUp(int retCode, int argc, char** argv) {
     fprintf(logfile, "%s,", end_time_string);
     fprintf(logfile, "%.f,", difftime(end_time_t, start_time_t));
     fprintf(logfile, "%s,", instname.c_str());
+    // Gurobi work units of each B&B run, after the columns above so they keep their places (issue #154)
+    if (params.get(PREPROCESS) == 0 && log_has_work_columns) {
+      printWorkInfo({info_nocuts, info_mycuts}, logfile);
+    }
     fprintf(logfile, "DONE\n");
     fclose(logfile); // closes params.logfile
   }
@@ -1330,6 +1571,7 @@ int processArgs(int argc, char** argv) {
       {"bb_heuristics",         required_argument, 0, 'B'*'6'},
       {"bb_presolve",           required_argument, 0, 'B'*'7'},
       {"bb_strong_branching",   required_argument, 0, 'B'*'8'},
+      {"bb_vpcs_as_rows",       required_argument, 0, 'B'*'9'},
       {"cutlimit",              required_argument, 0, 'c'},
       {"disj_terms",            required_argument, 0, 'd'},
       {"disj_options",          required_argument, 0, 'D'},
@@ -1337,6 +1579,7 @@ int processArgs(int argc, char** argv) {
       {"gomory",                required_argument, 0, 'g'},
       {"help",                  no_argument,       0, 'h'},
       {"ip_obj",                required_argument, 0, 'i'},
+      {"load_cuts",             required_argument, 0, 'k'*'2'},
       {"logfile",               required_argument, 0, 'l'},
       {"max_support_rel",       required_argument, 0, 'm'*'1'},
       {"max_num_hot_start_viol",required_argument, 0, 'm'*'2'},
@@ -1350,6 +1593,7 @@ int processArgs(int argc, char** argv) {
       {"random_seed",           required_argument, 0, 'r'*'1'},
       {"rounds",                required_argument, 0, 'r'},
       {"prlp_timelimit",        required_argument, 0, 'R'},
+      {"save_cuts",             required_argument, 0, 'k'*'1'},
       {"solfile",               required_argument, 0, 's'*'1'},
       {"temp",                  required_argument, 0, 't'*'1'},
       {"tikz",                  required_argument, 0, 't'*'2'},
@@ -1393,6 +1637,10 @@ int processArgs(int argc, char** argv) {
                   intParam param = intParam::BB_MODE;
                   if (!parseInt(optarg, val)) {
                     error_msg(errorstring, "Error reading %s. Given value: %s.\n", params.name(param).c_str(), optarg);
+                    exit(1);
+                  }
+                  if (val >= 100) {
+                    error_msg(errorstring, "Branch-and-bound with GMICs (hundreds digit of --bb_mode) is not supported. Given value: %s. Use 0, 1, 10, or 11.\n", optarg);
                     exit(1);
                   }
                   params.set(param, val);
@@ -1523,7 +1771,6 @@ int processArgs(int argc, char** argv) {
                       val = enable_bb_option(params.get(param), BB_Strategy_Options::use_best_bound);
                       break;
                   }
-                  val = enable_bb_option(val, BB_Strategy_Options::use_best_bound);
                   params.set(param, val);
                   break;
                 }
@@ -1576,12 +1823,12 @@ int processArgs(int argc, char** argv) {
                   }
                   switch (val) {
                     case 0:
-                      val = enable_bb_option(params.get(param), BB_Strategy_Options::presolve_off);
-                      val = disable_bb_option(val, BB_Strategy_Options::presolve_on);
+                      val = enable_bb_option(params.get(param), BB_Strategy_Options::heuristics_off);
+                      val = disable_bb_option(val, BB_Strategy_Options::heuristics_on);
                       break;
                     case 1:
-                      val = enable_bb_option(params.get(param), BB_Strategy_Options::presolve_on);
-                      val = disable_bb_option(val, BB_Strategy_Options::presolve_off);
+                      val = enable_bb_option(params.get(param), BB_Strategy_Options::heuristics_on);
+                      val = disable_bb_option(val, BB_Strategy_Options::heuristics_off);
                       break;
                   }
                   params.set(param, val);
@@ -1596,12 +1843,12 @@ int processArgs(int argc, char** argv) {
                   }
                   switch (val) {
                     case 0:
-                      val = enable_bb_option(params.get(param), BB_Strategy_Options::heuristics_off);
-                      val = disable_bb_option(val, BB_Strategy_Options::heuristics_on);
+                      val = enable_bb_option(params.get(param), BB_Strategy_Options::presolve_off);
+                      val = disable_bb_option(val, BB_Strategy_Options::presolve_on);
                       break;
                     case 1:
-                      val = enable_bb_option(params.get(param), BB_Strategy_Options::heuristics_on);
-                      val = disable_bb_option(val, BB_Strategy_Options::heuristics_off);
+                      val = enable_bb_option(params.get(param), BB_Strategy_Options::presolve_on);
+                      val = disable_bb_option(val, BB_Strategy_Options::presolve_off);
                       break;
                   }
                   params.set(param, val);
@@ -1620,6 +1867,24 @@ int processArgs(int argc, char** argv) {
                       break;
                     case 1:
                       val = enable_bb_option(params.get(param), BB_Strategy_Options::strong_branching_on);
+                      break;
+                  }
+                  params.set(param, val);
+                  break;
+                }
+      case 'B'*'9': {
+                  int val;
+                  intParam param = intParam::BB_STRATEGY;
+                  if (!parseInt(optarg, val) || (val != 0 && val != 1)) {
+                    error_msg(errorstring, "Error reading binary parameter bb_vpcs_as_rows. Given value: %s.\n", optarg);
+                    exit(1);
+                  }
+                  switch (val) {
+                    case 0:
+                      val = disable_bb_option(params.get(param), BB_Strategy_Options::vpcs_as_rows);
+                      break;
+                    case 1:
+                      val = enable_bb_option(params.get(param), BB_Strategy_Options::vpcs_as_rows);
                       break;
                   }
                   params.set(param, val);
@@ -1713,6 +1978,14 @@ int processArgs(int argc, char** argv) {
                 }
       case 's'*'1': {
                       params.set(stringParam::SOLFILE, optarg);
+                      break;
+                    }
+      case 'k'*'1': {
+                      params.save_cuts_file = optarg;
+                      break;
+                    }
+      case 'k'*'2': {
+                      params.load_cuts_file = optarg;
                       break;
                     }
       case 's': {
@@ -1968,6 +2241,8 @@ int processArgs(int argc, char** argv) {
                 helpstring += "-l logfile, --logfile=logfile\n\tWhere to print log messages.\n";
                 helpstring += "-o optfile, --optfile=optfile\n\tWhere to find integer optimum value information (a csv file formatted as \"instance_name,value\" on each row, or a .sol/.mst file to be read by CPLEX/Gurobi).\n";
                 helpstring += "--solfile=solfile\n\tWhere to find integer optimum solution information (e.g., a mst/sol file produced by Gurobi/CPLEX/etc).\n";
+                helpstring += "--save_cuts=file\n\tAfter all rounds of cut generation (and before any branch-and-bound runs), write the VPCs to this file (gzip-compressed if the name ends in .gz).\n";
+                helpstring += "--load_cuts=file\n\tRead VPCs from this file (written with --save_cuts) instead of generating them; DISJ_TERMS is taken from the file, and VPC_GEN_TIME is then only the time to load.\n";
                 helpstring += "-v level, --verbosity=level\n\tVerbosity level (0: print little, 1: let solver output be visible).\n";
                 helpstring += "\n# General VPC options #\n";
                 helpstring += "-c num cuts, --cutlimit=num cuts\n\tMaximum number of cuts to generate (0+ = as given, -k = k * # fractional variables at root).\n";
@@ -1992,18 +2267,19 @@ int processArgs(int argc, char** argv) {
                 helpstring += "--use_unit_vectors=0/1\n\tUse unit vectors in nonbasic space.\n";
                 helpstring += "\n# Branch-and-bound options #\n";
                 helpstring += "-b 0+ --bb_runs=0+\n\tNumber of branch-and-bound repeats.\n";
-                helpstring += "-B strategy --bb_strategy=strategy\n\tBranch-and-bound strategy (see VPCParameters.hpp; default = 536, corresponding to gurobi: 8 + user_cuts: 16 + presolve_off: 512; another common setting is 10776, which in addition enables heuristics_off: 2048, use_best_bound: 8192). Can be set individually.\n";
+                helpstring += "-B strategy --bb_strategy=strategy\n\tBranch-and-bound strategy (see VPCParameters.hpp; default = 536, corresponding to gurobi: 8 + user_cuts: 16 + presolve_off: 512; another common setting is 10776, which in addition enables heuristics_off: 2048, use_best_bound: 8192). Can be set individually. In Cbc, all_cuts_on: 64 adds the cut generators and cut-pass settings of the cbc executable's default run, after the VPCs, and heuristics_on: 4096 adds its default heuristics (those of the Cbc trunk executable with Cbc trunk 6ea8f548 or later, else those of the Cbc 2.10.12 executable); when a number also has all_cuts_off: 32 or heuristics_off: 2048, the off bit wins.\n";
                 helpstring += "--cbc=0/1\n";
                 helpstring += "--cplex=0/1\n";
                 helpstring += "--gurobi=0/1\n";
-                helpstring += "--use_best_bound=0/1\n";
+                helpstring += "--use_best_bound=0/1\n\tGive the B&B solver the best known objective value z (--optfile): cutoff at z + t, bound stop at z - t (Gurobi; Cbc and CPLEX: absolute gap t instead), t = 1e-9 * max(1, |z|), and the --solfile solution as a MIP start (Gurobi, Cbc: *_gurobi.mst/.sol; CPLEX: *_cplex.mst/.sol). A run that ends with no solution under the cutoff is flagged in the CUTOFF_NO_SOL columns.\n";
                 helpstring += "--user_cuts=0/1\n";
-                helpstring += "--bb_all_cuts=0/1\n";
+                helpstring += "--bb_all_cuts=0/1\n\t1: sets bit all_cuts_on (64) of bb_strategy and clears all_cuts_off (32); 0: the reverse. Cbc with all_cuts_on: the cut generators and cut-pass settings of the cbc executable's default run (Cbc trunk 6ea8f548 or later: the trunk executable's; else the Cbc 2.10.12 executable's), after the VPCs. If a bb_strategy number has both bits, all_cuts_off is used.\n";
                 helpstring += "--bb_gmics=0/1\n";
-                helpstring += "--bb_heuristics=0/1\n";
-                helpstring += "--bb_presolve=0/1\n";
+                helpstring += "--bb_heuristics=0/1\n\tTurn the B&B solver's primal heuristics off (0: heuristics_off, 2048) or on (1: heuristics_on, 4096).\n";
+                helpstring += "--bb_presolve=0/1\n\tTurn the B&B solver's presolve off (0: presolve_off, 512) or on (1: presolve_on, 1024).\n";
                 helpstring += "--bb_strong_branching=0/1\n";
-                helpstring += "--bb_mode={0,1,10,11,100,...,111}\n\tWhich branch-and-bound experiments to run (ones = no cuts, tens = vpcs, hundreds = gmics).\n";
+                helpstring += "--bb_vpcs_as_rows=0/1\n\tSets bit vpcs_as_rows (32768) of bb_strategy. 0 (default): Cbc gets the VPCs through a CglStored cut generator in one root pass, and Gurobi gets them as user cuts in its callback. 1: the VPCs are added to the model as rows before branch-and-bound (Cbc: applyCuts, as Cbc did before this option; Gurobi: addConstr).\n";
+                helpstring += "--bb_mode={0,1,10,11}\n\tWhich branch-and-bound experiments to run (ones = no cuts, tens = vpcs). Branching with GMICs (hundreds digit) is not supported.\n";
                 helpstring += "--bb_timelimit=num seconds\n\tNumber of seconds allotted to the solver to run branch-and-bound tests.\n";
                 helpstring += "\n# Other options #\n";
                 helpstring += "--max_num_hot_start_viol=num viols\n\tMaximum number of violations to allow before hot start is disabled and use solver resolve instead.\n";

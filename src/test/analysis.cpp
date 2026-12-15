@@ -38,6 +38,7 @@ const int countParamInfoEntries = intParam::NUM_INT_PARAMS + doubleParam::NUM_DO
 int countTimeInfoEntries = 0; // set in printHeader
 const int countVersionInfoEntries = 8; // vpc, cbc, clp, gurobi, cplex, hostname, cpu_model, cpu_info
 const int countExtraInfoEntries = 4; // ExitReason, end_time_string, time elapsed, instname
+const int countWorkInfoEntries = 4; // AVG REF WORK, AVG REF+V WORK, ALL REF WORK, ALL REF+V WORK (after instname, so the earlier columns keep their places)
 
 void printHeader(const VPCParameters& params,
     const std::vector<std::string>& time_name,
@@ -92,6 +93,9 @@ void printHeader(const VPCParameters& params,
   fprintf(logfile, "%s", tmpstring.c_str());
   fprintf(logfile, "%s", "WRAP UP INFO");
   tmpstring.assign(countExtraInfoEntries, SEP);
+  fprintf(logfile, "%s", tmpstring.c_str());
+  fprintf(logfile, "%s", "WORK INFO");
+  tmpstring.assign(countWorkInfoEntries, SEP);
   fprintf(logfile, "%s", tmpstring.c_str());
   fprintf(logfile, "%s", "END");
   fprintf(logfile, "\n");
@@ -275,6 +279,14 @@ void printHeader(const VPCParameters& params,
     fprintf(logfile, "%s%c", "instname", SEP); count++;
     assert(count == countExtraInfoEntries);
   } // WRAP UP INFO
+  { // WORK INFO
+    int count = 0;
+    fprintf(logfile, "%s%c", "AVG REF WORK", SEP); count++;
+    fprintf(logfile, "%s%c", "AVG REF+V WORK", SEP); count++;
+    fprintf(logfile, "%s%c", "ALL REF WORK", SEP); count++;
+    fprintf(logfile, "%s%c", "ALL REF+V WORK", SEP); count++;
+    assert(count == countWorkInfoEntries);
+  } // WORK INFO
   fprintf(logfile, "end\n");
   fflush(logfile);
 } /* printHeader */
@@ -559,6 +571,30 @@ void printFullBBInfo(const std::vector<SummaryBBInfo>& info_vec, FILE* logfile,
       fprintf(logfile, "%2.3f%c", info.avg_bb_info.time, SEP);
       count++;
     }
+    for (auto info : info_vec) {
+      fprintf(logfile, "%ld%c", info.first_bb_info.num_cuts_not_added, SEP);
+      count++;
+    }
+    for (auto info : info_vec) {
+      fprintf(logfile, "%ld%c", info.best_bb_info.num_cuts_not_added, SEP);
+      count++;
+    }
+    for (auto info : info_vec) {
+      fprintf(logfile, "%ld%c", info.avg_bb_info.num_cuts_not_added, SEP);
+      count++;
+    }
+    for (auto info : info_vec) {
+      fprintf(logfile, "%ld%c", info.first_bb_info.cutoff_no_sol, SEP);
+      count++;
+    }
+    for (auto info : info_vec) {
+      fprintf(logfile, "%ld%c", info.best_bb_info.cutoff_no_sol, SEP);
+      count++;
+    }
+    for (auto info : info_vec) {
+      fprintf(logfile, "%ld%c", info.avg_bb_info.cutoff_no_sol, SEP);
+      count++;
+    }
 
     // Finally, all
     for (auto info : info_vec) {
@@ -577,6 +613,45 @@ void printFullBBInfo(const std::vector<SummaryBBInfo>& info_vec, FILE* logfile,
   fflush(logfile);
   assert(count == countFullBBInfoEntries);
 } /* printFullBBInfo */
+
+/**
+ * The average and the list (separated by ';', as in the ALL columns) of the work units of the runs of
+ * info[0] (no cuts) and info[1] (with VPCs). A blank average and list when no run has work units
+ * (another solver, an old Gurobi, or no B&B runs); a run without them is blank in the list.
+ */
+void printWorkInfo(const std::vector<SummaryBBInfo>& info_vec, FILE* logfile, const char SEP) {
+  if (!logfile)
+    return;
+  std::vector<std::string> avg_str(2), all_str(2);
+  for (int i = 0; i < 2 && i < (int) info_vec.size(); i++) {
+    double sum = 0.;
+    int num = 0;
+    std::string all;
+    for (unsigned run = 0; run < info_vec[i].vec_bb_info.size(); run++) {
+      const double work = info_vec[i].vec_bb_info[run].work;
+      if (run > 0)
+        all += ";";
+      if (work >= 0.) {
+        all += std::to_string(work);
+        sum += work;
+        num++;
+      }
+    }
+    if (num > 0) {
+      avg_str[i] = std::to_string(sum / num);
+      all_str[i] = all;
+    }
+  }
+  int count = 0;
+  for (int i = 0; i < 2; i++) {
+    fprintf(logfile, "%s%c", avg_str[i].c_str(), SEP); count++;
+  }
+  for (int i = 0; i < 2; i++) {
+    fprintf(logfile, "%s%c", all_str[i].c_str(), SEP); count++;
+  }
+  fflush(logfile);
+  assert(count == countWorkInfoEntries);
+} /* printWorkInfo */
 
 void printOrigProbInfo(const OsiSolverInterface* const solver, FILE* logfile,
     const char SEP) {
@@ -1344,6 +1419,151 @@ void updateCutInfo(
     cutInfo.avg_support = (cutInfo.avg_support * old_num_cuts + 1. * total_support) / (old_num_cuts + cuts->sizeCuts());
   }
 } /* updateCutInfo (within one round) */
+
+/**
+ * @details Same bookkeeping as #updateCutInfo, for cuts read from a file instead of produced by a generator.
+ * Counts of objectives tried and failures are not stored in cut files, so they are left at zero.
+ * A cut type or objective name that is not recognized is counted as CutType::VPC or ObjectiveType::USER.
+ */
+void updateCutInfoFromLoadedCuts(
+    /// [in,out] The SummaryCutInfo object to update
+    SummaryCutInfo& cutInfo,
+    /// [in] Cuts loaded for this round
+    const OsiCuts* cuts,
+    /// [in] One cut type name per cut (CglVPC::CutTypeName)
+    const std::vector<std::string>& cutTypeNames,
+    /// [in] One objective type name per cut (CglVPC::ObjectiveTypeName)
+    const std::vector<std::string>& objTypeNames,
+    /// [in] Value of epsilon to use for checking cut density
+    const double EPS) {
+  const int numCutTypes = static_cast<int>(CglVPC::CutType::NUM_CUT_TYPES);
+  const int numObjTypes = static_cast<int>(CglVPC::ObjectiveType::NUM_OBJECTIVE_TYPES);
+  const int numFailTypes = static_cast<int>(CglVPC::FailureType::NUM_FAILURE_TYPES);
+  if (cutInfo.numCutsOfType.size() == 0) cutInfo.numCutsOfType.resize(numCutTypes, 0);
+  if (cutInfo.numCutsFromHeur.size() == 0) cutInfo.numCutsFromHeur.resize(numObjTypes, 0);
+  if (cutInfo.numObjFromHeur.size() == 0) cutInfo.numObjFromHeur.resize(numObjTypes, 0);
+  if (cutInfo.numFailsFromHeur.size() == 0) cutInfo.numFailsFromHeur.resize(numObjTypes, 0);
+  if (cutInfo.numFails.size() == 0) cutInfo.numFails.resize(numFailTypes, 0);
+  if (!cuts) return;
+
+  const int old_num_cuts = cutInfo.num_cuts;
+  const int num_cuts = cuts->sizeRowCuts();
+  cutInfo.num_cuts += num_cuts;
+
+  int total_support = 0;
+  for (int cut_ind = 0; cut_ind < num_cuts; cut_ind++) {
+    CglVPC::CutType type = CglVPC::CutType::VPC;
+    if (cut_ind < (int) cutTypeNames.size()) {
+      for (int i = 0; i < numCutTypes; i++) {
+        if (CglVPC::CutTypeName[i] == cutTypeNames[cut_ind]) {
+          type = static_cast<CglVPC::CutType>(i);
+          break;
+        }
+      }
+    }
+    CglVPC::ObjectiveType obj = CglVPC::ObjectiveType::USER;
+    if (cut_ind < (int) objTypeNames.size()) {
+      for (int i = 0; i < numObjTypes; i++) {
+        if (CglVPC::ObjectiveTypeName[i] == objTypeNames[cut_ind]) {
+          obj = static_cast<CglVPC::ObjectiveType>(i);
+          break;
+        }
+      }
+    }
+    cutInfo.cutType.push_back(type);
+    cutInfo.objType.push_back(obj);
+    cutInfo.numCutsOfType[static_cast<int>(type)]++;
+    cutInfo.numCutsFromHeur[static_cast<int>(obj)]++;
+    total_support += checkCutDensity(cutInfo, cuts->rowCutPtr(cut_ind), EPS);
+  }
+  if (cutInfo.num_cuts > 0) {
+    cutInfo.avg_support = (cutInfo.avg_support * old_num_cuts + 1. * total_support) / cutInfo.num_cuts;
+  }
+} /* updateCutInfoFromLoadedCuts (within one round) */
+
+namespace {
+/// Fields of SummaryDisjunctionInfo, by name, for saving/restoring with cut files
+struct DisjStatField { const char* name; double SummaryDisjunctionInfo::* dbl; int SummaryDisjunctionInfo::* integer; };
+const std::vector<DisjStatField> DISJ_STAT_FIELDS = {
+  {"DISJ_NUM_DISJ",               nullptr, &SummaryDisjunctionInfo::num_disj},
+  {"DISJ_NUM_INTEGER_SOL",        nullptr, &SummaryDisjunctionInfo::num_integer_sol},
+  {"DISJ_AVG_NUM_TERMS",          &SummaryDisjunctionInfo::avg_num_terms, nullptr},
+  {"DISJ_AVG_DENSITY_PRLP",       &SummaryDisjunctionInfo::avg_density_prlp, nullptr},
+  {"DISJ_AVG_NUM_ROWS_PRLP",      &SummaryDisjunctionInfo::avg_num_rows_prlp, nullptr},
+  {"DISJ_AVG_NUM_COLS_PRLP",      &SummaryDisjunctionInfo::avg_num_cols_prlp, nullptr},
+  {"DISJ_AVG_NUM_POINTS_PRLP",    &SummaryDisjunctionInfo::avg_num_points_prlp, nullptr},
+  {"DISJ_AVG_NUM_RAYS_PRLP",      &SummaryDisjunctionInfo::avg_num_rays_prlp, nullptr},
+  {"DISJ_AVG_EXPLORED_NODES",     &SummaryDisjunctionInfo::avg_explored_nodes, nullptr},
+  {"DISJ_AVG_PRUNED_NODES",       &SummaryDisjunctionInfo::avg_pruned_nodes, nullptr},
+  {"DISJ_AVG_MIN_DEPTH",          &SummaryDisjunctionInfo::avg_min_depth, nullptr},
+  {"DISJ_AVG_MAX_DEPTH",          &SummaryDisjunctionInfo::avg_max_depth, nullptr},
+};
+} // namespace
+
+/**
+ * @details Statistics saved: the state of \p disjInfo after this round (it accumulates across rounds),
+ * and from \p gen the number of objectives tried and failures, by objective type and by failure type.
+ */
+std::vector<std::pair<std::string, double>> collectRoundStats(
+    const SummaryDisjunctionInfo& disjInfo, const CglVPC& gen) {
+  std::vector<std::pair<std::string, double>> stats;
+  for (const DisjStatField& field : DISJ_STAT_FIELDS) {
+    stats.emplace_back(field.name, field.dbl ? disjInfo.*(field.dbl) : 1. * (disjInfo.*(field.integer)));
+  }
+  stats.emplace_back("NUM_OBJ_TRIED", gen.num_obj_tried);
+  stats.emplace_back("NUM_FAILURES", gen.num_failures);
+  for (int i = 0; i < (int) gen.numObjFromHeur.size(); i++) {
+    stats.emplace_back("NUM_OBJ_" + CglVPC::ObjectiveTypeName[i], gen.numObjFromHeur[i]);
+  }
+  for (int i = 0; i < (int) gen.numFailsFromHeur.size(); i++) {
+    stats.emplace_back("NUM_FAILS_FROM_" + CglVPC::ObjectiveTypeName[i], gen.numFailsFromHeur[i]);
+  }
+  for (int i = 0; i < (int) gen.numFails.size(); i++) {
+    stats.emplace_back("NUM_FAILS_" + CglVPC::FailureTypeName[i], gen.numFails[i]);
+  }
+  return stats;
+} /* collectRoundStats */
+
+/**
+ * @details Inverse of #collectRoundStats: sets \p disjInfo to the saved state and adds the objective/failure counts to \p cutInfo.
+ * Call after #updateCutInfoFromLoadedCuts (which sizes the vectors in \p cutInfo). Unknown names are ignored.
+ */
+void restoreRoundStats(const std::vector<std::pair<std::string, double>>& stats,
+    SummaryDisjunctionInfo& disjInfo, SummaryCutInfo& cutInfo) {
+  const int numObjTypes = static_cast<int>(CglVPC::ObjectiveType::NUM_OBJECTIVE_TYPES);
+  const int numFailTypes = static_cast<int>(CglVPC::FailureType::NUM_FAILURE_TYPES);
+  for (const auto& stat : stats) {
+    const std::string& name = stat.first;
+    const double value = stat.second;
+    bool found = false;
+    for (const DisjStatField& field : DISJ_STAT_FIELDS) {
+      if (name == field.name) {
+        if (field.dbl) disjInfo.*(field.dbl) = value;
+        else disjInfo.*(field.integer) = static_cast<int>(value);
+        found = true;
+        break;
+      }
+    }
+    if (found) continue;
+    if (name == "NUM_OBJ_TRIED") { cutInfo.num_obj_tried += static_cast<int>(value); continue; }
+    if (name == "NUM_FAILURES") { cutInfo.num_failures += static_cast<int>(value); continue; }
+    for (int i = 0; i < numObjTypes && !found; i++) {
+      if (name == "NUM_OBJ_" + CglVPC::ObjectiveTypeName[i] && i < (int) cutInfo.numObjFromHeur.size()) {
+        cutInfo.numObjFromHeur[i] += static_cast<int>(value);
+        found = true;
+      } else if (name == "NUM_FAILS_FROM_" + CglVPC::ObjectiveTypeName[i] && i < (int) cutInfo.numFailsFromHeur.size()) {
+        cutInfo.numFailsFromHeur[i] += static_cast<int>(value);
+        found = true;
+      }
+    }
+    for (int i = 0; i < numFailTypes && !found; i++) {
+      if (name == "NUM_FAILS_" + CglVPC::FailureTypeName[i] && i < (int) cutInfo.numFails.size()) {
+        cutInfo.numFails[i] += static_cast<int>(value);
+        found = true;
+      }
+    }
+  }
+} /* restoreRoundStats */
 
 /**
  * @details Compute total number of cuts / objectives / failures of various types, as well as total activity

@@ -98,7 +98,7 @@ ifeq ($(USER),akazachkov)
 		endif
 
 		ifdef not_hpg
-			GUROBI_LINK = gurobi100
+			GUROBI_LINK = ${GRB_LINK}
 			GUROBI_DIR = ${GUROBI_HOME}
 			CPLEX_DIR = ${CPLEX_HOME}
 		else
@@ -167,6 +167,7 @@ SOURCES = \
 		branch/VPCEventHandler.cpp \
 		cut/CglVPC.cpp \
 		cut/CutHelper.cpp \
+		cut/CutIO.cpp \
     cut/PRLP.cpp \
     disjunction/Disjunction.cpp \
     disjunction/PartialBBDisjunction.cpp \
@@ -309,6 +310,30 @@ ifeq ($(USE_COIN),1)
 		CBCinc = $(CBC)/include/coin
 	endif
 	APPLINCLS += -isystem $(CBCinc)
+	# all_cuts_on and heuristics_on in Cbc (src/test/CbcHelper.cpp) add the cut generators and heuristics of the cbc executable.
+	# Cbc trunk exports the executable's setup code from commit 6ea8f548 (2026-11-12) on (the newest piece is the parameter STOPCUTSDEPTH);
+	# with it, CBC_TRUNK_6EA8F548PLUS is defined and the trunk executable's defaults are used.
+	# With any other Cbc (2.10.x, or an older trunk), the Cbc 2.10.12 executable's defaults, written out in CbcHelper.cpp, are used.
+	# CBC_DEFAULTS=2.10.12 forces the latter with any Cbc (rebuild CbcHelper.cpp after changing it, e.g., make clean first).
+	CBC_DEFAULTS ?= auto
+	ifeq ($(filter auto 2.10.12,$(CBC_DEFAULTS)),)
+$(error CBC_DEFAULTS must be auto or 2.10.12, not $(CBC_DEFAULTS))
+	endif
+	ifeq ($(COIN_VERSION)$(CBC_DEFAULTS),trunkauto)
+		ifeq ($(shell grep -qs STOPCUTSDEPTH $(CBCinc)/CbcParam.hpp && grep -qs resolveRootCutSettings $(CBCinc)/CbcSolverCutSetup.hpp && echo yes),yes)
+			DEFS += -DCBC_TRUNK_6EA8F548PLUS
+		endif
+	endif
+	# Say which set is used, once (not when only passing on to make debug or make release, nor for a Cbc that is not installed)
+	#ifneq ($(wildcard $(CBCinc)),)
+	#	ifeq ($(filter debug release,$(MAKECMDGOALS)),)
+	#		ifneq ($(filter -DCBC_TRUNK_6EA8F548PLUS,$(DEFS)),)
+#$(info Cbc in $(CBCinc): bb_strategy all_cuts_on and heuristics_on use the Cbc trunk executable defaults (>= 6ea8f548))
+#			else
+#$(info Cbc in $(CBCinc): bb_strategy all_cuts_on and heuristics_on use the Cbc 2.10.12 executable defaults)
+#			endif
+#		endif
+#	endif
 	APPLLIB += -L$(CBClib)
   CXXLINKFLAGS += -Wl,-rpath $(CBClib)
 	ifeq ($(USE_CBC),1)
@@ -447,7 +472,31 @@ $(LIB_DIR):
 test_%: FORCE
 	@$(MAKE) test "BUILD_CONFIG=$*"
 test: FORCE
-	@$(EXECUTABLE) -f test/bm23.mps -d 2
+	@$(EXECUTABLE) -f test/bm23.mps.gz -d 2
+
+# Unit test for saving/loading cuts (needs only Osi, CoinUtils, and zlib)
+unit_test_cutio: FORCE
+	$(CC) $(CXXFLAGS) $(DEFS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_cut_io.cpp $(SRC_DIR)/cut/CutIO.cpp -o $(PROJ_DIR)/test/test_cut_io $(CXXLINKFLAGS) -L$(CBClib) -lOsi -lCoinUtils -lz
+	$(PROJ_DIR)/test/test_cut_io
+	@rm -f $(PROJ_DIR)/test/test_cut_io
+
+# Unit test for the finiteness check of cuts (isCutFinite in CutHelper.hpp, used by the Gurobi user cut callback);
+# header-only. Always built with -O3 -ffast-math, as the release build is, whatever BUILD_CONFIG is,
+# because -ffast-math is the case the check must survive (std::isfinite can be folded to true there)
+unit_test_cut_finite: FORCE
+	$(CC) -Wall -O3 -ffast-math -std=c++17 -I$(PROJ_DIR)/include/common $(PROJ_DIR)/test/test_cut_finite.cpp -o $(PROJ_DIR)/test/test_cut_finite
+	$(PROJ_DIR)/test/test_cut_finite; status=$$?; rm -f $(PROJ_DIR)/test/test_cut_finite; exit $$status
+
+# Unit test for Disjunction::getSolverForTerm: the term solver includes the common inequalities (issue #98)
+unit_test_disj_term: FORCE
+	$(CC) $(CXXFLAGS) $(DEFS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_disjunction_term.cpp $(SRC_DIR)/disjunction/Disjunction.cpp $(SRC_DIR)/utility/SolverHelper.cpp $(SRC_DIR)/utility/utility.cpp -o $(PROJ_DIR)/test/test_disjunction_term $(CXXLINKFLAGS) -L$(CBClib) -lCbc -lCgl -lOsiClp -lClp -lOsi -lCoinUtils -lz
+	$(PROJ_DIR)/test/test_disjunction_term; status=$$?; rm -f $(PROJ_DIR)/test/test_disjunction_term; exit $$status
+
+# Check that VPCs on instances with ranged rows (miplib2/cracpb1, test/bm23_negL) are valid (issue #104)
+# Needs the vpc executable of this BUILD_CONFIG to be built first, e.g., make release, then make unit_test_cut_validity BUILD_CONFIG=release
+unit_test_cut_validity: FORCE
+	$(CC) $(CXXFLAGS) $(DEFS) $(APPLINCLS) -I$(PROJ_DIR)/include $(PROJ_DIR)/test/test_cut_validity.cpp $(SRC_DIR)/cut/CutIO.cpp -o $(PROJ_DIR)/test/test_cut_validity $(CXXLINKFLAGS) -L$(CBClib) -lCbc -lCgl -lOsiClp -lClp -lOsi -lCoinUtils -lz
+	cd $(PROJ_DIR) && test/run_cut_validity_test.sh $(EXECUTABLE) $(PROJ_DIR)/test/test_cut_validity; status=$$?; rm -f $(PROJ_DIR)/test/test_cut_validity; exit $$status
 
 print: FORCE
 	$(info UNAME: ${UNAME})

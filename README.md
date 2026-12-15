@@ -19,7 +19,7 @@ If [`doxygen`](https://www.doxygen.nl/index.html) is installed, type `make doxyg
 5. [Optional] Install Gurobi or CPLEX.
 6. Choose the appropriate options in the [`Makefile`](Makefile) under `Variables user should set`: `PROJ_DIR`, for the location of the repository, and `COIN_OR`, for where Cbc is installed. If you wish to use Gurobi, set `USE_GUROBI=1` under `Options for solvers`, and set `GUROBI_DIR` appropriately. Similarly, set `USE_CPLEX=1` and `CPLEX_DIR` if you wish to use CPLEX. If you are not using Gurobi or CPLEX, make sure to set `USE_GUROBI=0` and `USE_CPLEX=0`, as appropriate.
 7. There are two compilation modes: `debug` and `release`. These can be compiled with `make [debug or release]`, which creates the executable `vpc` in a new subdirectory `Debug` or `Release` of the main folder.
-8. You can test the code with `make test_debug` or `make test_release`, depending on which version you compiled. Alternatively, run [`test/run_test.sh`](test/run_test.sh), which assumes the `Debug` version has been compiled.
+8. You can test the code with `make test_debug` or `make test_release`, depending on which version you compiled. Alternatively, run [`test/run_test.sh`](test/run_test.sh), which uses the `Debug` version (`-r` for `Release`) and passes any further options to `vpc`; `test/run_test.sh -e` is an end-to-end test of the experiment scripts below (add `-B 530` to use Cbc instead of Gurobi).
 
 ## Dependencies
 
@@ -55,34 +55,47 @@ The flag `-f` is used to specify the filename. Then `-d` takes an integer (the n
 
 ## Advanced Execution
 
-To run experiments with a set of instances, you can either use (1) [`scripts/run_experiments.sh`](scripts/run_experiments.sh), which will by default put output in the `results` folder, or (2) set up a batch of runs using [`scripts/prepare_batch.sh`](scripts/prepare_batch.sh), which will save a list of commands to a file `job_list_$MODE.txt`, where `$MODE` is the last argument into the `prepare_batch.sh` script.
-You will either need to export the shell variable `VPC_DIR`, pointing to the root directory of the repository, or enter it when prompted by the script.
-
-The `run_experiments.sh` script takes four arguments:
-1. the full path to an instance (in .mps or .lp format, possibly compressed with `gzip` or `bz2`) or a set of instances given in a file with extension `.instances` or `.batch`, with a specific format detailed below
-2. the path to a directory where you wish to save results
-3. the type of experiments to run; options are: "preprocess" (presolve instances), "bb0" (run each instance 7 times without cuts to gather baseline statistics), or "bb" (run each instance with VPCs from 2, 4, 8, 16, 32, and 64 term disjunctions)
-4. [optional] extra arguments you wish to pass, in quotation marks, which will overwrite any defaults, and specifically it will not loop over various b&b tree depths, so the `-d` option needs to be set manually in this case
-
-For example, you can call 
+To run experiments on a set of instances, first write a job list with [`scripts/prepare_run.sh`](scripts/prepare_run.sh), then run it with [`scripts/run_experiments.sh`](scripts/run_experiments.sh).
+`prepare_run.sh` needs the shell variable `VPC_DIR`, pointing to the root directory of the repository; both scripts print their options with `-h`.
 ```
-scripts/run_experiments.sh data/instances/original/miplib2/bm23.mps.gz results bb "-d 32 -t 120"
+export VPC_DIR=/path/to/vpc
+scripts/prepare_run.sh [options] instance_list results_dir mode   # writes job_list_<mode>.txt
+scripts/run_experiments.sh -n -c 0,2,4,6,8,10 job_list_<mode>.txt  # dry run
+nohup scripts/run_experiments.sh -c 0,2,4,6,8,10 job_list_<mode>.txt > run.out 2>&1 &
 ```
-to run instance `bm23.mps`, send output to `results`, use up to a 32-term disjunction, and enforce a timelimit of 120 seconds (as opposed to the default of an hour).
 
-If the first argument to [`run_experiments.sh`](scripts/run_experiments.sh) is not an instance, it needs to be a file with extension `.instances` or `.batch`.
-The former is for a set of instances that should be run one-by-one, and the latter is for sets of instances that should be run in parallel.
-For `.instances` files, the lines must either be full paths and end with .mps/.lp, such as `${VPC_DIR}/data/instances/original/miplib2/bm23.mps`, or be _relative_ paths to instances *without* the extension, relative to the directory `data/instances`, such as `original/miplib2/bm23` (the extension *must* be left out from each line in this case).
-For `.batch` files, a new batch is indicated by a line that ends with a forward slash, e.g., `batchname/`.
-Under each batch, instances should be indicated with relative paths just as in `.instances` files.
-For examples, see [`scripts/test.instances`](scripts/test.instances) and [`scripts/test.batch`](scripts/test.batch).
+The instance list has one instance per line, as a path relative to the instance directory (`-i`, default `~/instances`) without the extension, such as `presolved_gurobi/miplib2017/prod1_presolved`; see [`data/experiments`](data/experiments) for examples.
+After a comma, a line may add `vpc` options for that instance only (for example `,--bb_timelimit=7200`); if these include `-d`, the instance gets one job with that number of disjunctive terms.
+The mode sets the experiment: `preprocess` (presolve the instances and solve them), `bb0` (B&B without cuts), `bb` (B&B with VPCs from 2, 4, 8, 16, 32 and 64-term disjunctions), `bb0bb` (both, on the same seeds), and `disjset`, `gmic`, `rounds`, `sparse` and `test`.
+Each job writes `vpc-<mode>.csv` and `log.out` to `results_dir/<date>/<mode>/NN_<instance>_d<d>/`.
 
-If you run experiments in batch mode, or generally save results in `/path/to/results/*/vpc-{type}.csv`, where `*` is a set of folders, then you can call
+By default, the B&B runs get the solution: `prepare_run.sh` adds `use_best_bound` (8192) to the B&B strategy (536, Gurobi, becomes 8728) and passes each instance's solution file `~/solutions/<collection>/<name>_gurobi.mst.gz` for the instance `<set>/<collection>/<name>` in the list, or the same name without `.gz` (`-s` changes the directory; this is where [`scripts/move_preprocessed.sh`](scripts/move_preprocessed.sh) puts them), so the solver gets it as a MIP start, with a cutoff and a bound stop at the stored optimum in [`data/ip_obj.csv`](data/ip_obj.csv). Use `-N` to run without solutions, and `-B 530` (or `532`) to use Cbc (or CPLEX) instead of Gurobi.
+Other options: `-x "..."` adds `vpc` options to every job (for example `-x "--random_seed=7919 --bb_runs=20"`), `-C` saves each job's cuts in its folder, and `-p <earlier results_dir/date/mode>` makes each job load the cuts that the earlier run saved for the same instance and `d`.
+
+`run_experiments.sh` runs the jobs with [GNU parallel](https://www.gnu.org/software/parallel/), one job per CPU given with `-c`, each pinned to its CPU with `taskset` (through [`scripts/pin_run.sh`](scripts/pin_run.sh)); `-c none -j N` turns the pinning off.
+If the machine stops partway, run the same command again with `-r`: it skips the jobs that finished and reruns the others.
+Without GNU parallel, it runs the jobs one at a time.
+For timing comparisons, put every job on the same kind of core, alone on it: on a CPU with P-cores and E-cores, such as the i9-13900K (P-core threads usually CPUs 0-15, in sibling pairs; E-cores 16-31; check with `lscpu -e=CPU,CORE,MAXMHZ`), use one thread per P-core, such as `-c 0,2,4,6,8,10`, and avoid other heavy work on the machine while the jobs run.
+
+[`scripts/check_files.sh`](scripts/check_files.sh) checks that the instances of a list exist, and [`scripts/move_preprocessed.sh`](scripts/move_preprocessed.sh) moves presolved instances and their solutions into place after a `preprocess` run.
+If results are saved in `/path/to/results/*/vpc-{type}.csv`, where `*` is a set of folders, then you can call
 ```
 scripts/merge.sh /path/to/results type
 ```
 to merge (and sort) the results to `/path/to/results/vpc-{type}.csv`.
 The [`merge.sh`](scripts/merge.sh) script also takes a third optional argument for where to save the output.
+
+### Saving and reusing cuts
+
+To generate cuts once and reuse them across experiments (for example, to compare different ways of passing the same cuts to the branch-and-bound solver), use
+```
+${VPC_DIR}/Release/vpc -f filename -d 8 --save_cuts=cuts_d8.txt.gz --bb_runs=0
+${VPC_DIR}/Release/vpc -f filename --load_cuts=cuts_d8.txt.gz --bb_runs=7
+```
+The first call writes the VPCs from every round to the file after cut generation and before any branch-and-bound runs (the file is gzip-compressed if its name ends in `.gz`).
+The second call reads the cuts instead of generating them; the number of disjunctive terms is taken from the file, and `VPC_GEN_TIME` is then only the time to load the cuts (the original generation time is stored in the file).
+The file also stores the disjunction and PRLP statistics and the number of objectives tried and failures, so the output of a run with loaded cuts matches the run that generated them, except for the timing columns.
+The file format is described in [`include/CutIO.hpp`](include/CutIO.hpp), and `make unit_test_cutio` runs a unit test of reading and writing.
 
 ## Details
 

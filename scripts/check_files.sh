@@ -49,11 +49,13 @@ FOUND=0
 TOTAL=0
 MISSING="Missing:"
 while read line; do
-  TOTAL=$((TOTAL+1))
-  # Skip empty lines
-  if [ -z "$line" ]; then
+  # Skip empty lines and comments, and drop the options after a comma (as in prepare_run.sh)
+  line=${line%%,*}
+  line=${line%%[[:space:]]*}
+  if [ -z "$line" ] || [[ $line == \#* ]]; then
     continue
   fi
+  TOTAL=$((TOTAL+1))
 
   FILE=${INSTANCE_DIR}/$line.mps
   if [ ! -f "$FILE" ] && [ ! -f "$FILE.gz" ] && [ ! -f "$FILE.bz2" ]; then

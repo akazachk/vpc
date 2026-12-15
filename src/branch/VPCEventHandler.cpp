@@ -30,6 +30,21 @@
 
 using namespace VPCParametersNamespace;
 
+namespace {
+/// @brief Value of CbcEventHandler::progress if this Cbc has it, and -1 otherwise
+/// @details Cbc master added CbcEventHandler::progress on 2026-10-16 (coin-or/Cbc@b20498e);
+/// older Cbc versions (e.g., 2.10) do not have it, so detect it at compile time instead of naming it directly
+template <typename T>
+constexpr auto progressEventValue(int) -> decltype(static_cast<int>(T::progress)) {
+  return static_cast<int>(T::progress);
+}
+template <typename T>
+constexpr int progressEventValue(long) {
+  return -1;
+}
+constexpr int kCbcProgressEvent = progressEventValue<CbcEventHandler>(0);
+} // namespace
+
 /**
  * @details Set statistics when a child will be counted.
  * The ids and node numbers matching correctly with Cbc's statistics strongly depends on where we call this from.
@@ -421,12 +436,24 @@ CbcEventHandler* VPCEventHandler::clone() const {
       *! Having generated cuts, allows user to think. // amk: added in Cbc 2.10
       generatedCuts,
       *! End of search.
-      endSearch
+      endSearch,
+      *! amk: Cbc master also has startUp, afterRootCuts, and (since 2026-10-16) progress.
+      *! amk: progress is fired on incumbents, dual bound changes, and a 1 s heartbeat; if the handler returns stop,
+      *! amk: Cbc ends the search (sayEventHappened) with status 1 (secondary status 5) instead of 5,
+      *! amk: so we always return noAction for it (issue #103). After our own stop at treeStatus, Cbc still processes one more node,
+      *! amk: and an incumbent found there (e.g., in strong branching) fires progress.
     } ;
  */
 CbcEventHandler::CbcAction
 VPCEventHandler::event(CbcEvent whichEvent) {
 //  printf("\n####################### WHERE FROM: %d #######\n", (int) whichEvent);
+  // Cbc's progress event is informational for us: ignore it, and never answer it with stop.
+  // A stop returned for it makes Cbc report status 1 instead of 5 (user event),
+  // and then PartialBBDisjunction::prepareDisjunction discards the partial tree we saved (issue #103).
+  if (static_cast<int>(whichEvent) == kCbcProgressEvent) {
+    return CbcEventHandler::CbcAction::noAction;
+  }
+
   if (reachedEnd_ || numLeafNodes_ >= maxNumLeafNodes_) {
     return CbcEventHandler::CbcAction::stop;
   }
@@ -482,6 +509,11 @@ VPCEventHandler::event(CbcEvent whichEvent) {
         (this->owner->params.get(intParam::PARTIAL_BB_KEEP_PRUNED_NODES) == 0) ?
         saveInformation() :
         saveInformationFromStats();
+      if (unsolvedChildLP_) {
+        // The saved terms are incomplete; stop, and PartialBBDisjunction::prepareDisjunction discards them
+        reachedEnd_ = true;
+        return CbcEventHandler::CbcAction::stop;
+      }
       if (status == 0) {
 #ifdef TRACE
       printf(
@@ -781,14 +813,14 @@ VPCEventHandler::event(CbcEvent whichEvent) {
               error = row_ind + model_->getNumCols();
               break;
             }
-          } else { // ranged; not 'N'
+          } else if (sense == 'R') { // ranged ('N' rows have no bounds to check)
             // Need to check upper and lower bounds
             // rhs returns rowupper() in this case
             if (greaterThanVal(activity, rhs, owner->params.get(doubleParam::EPS))) {
               error = row_ind + model_->getNumCols();
               break;
             }
-            rhs = model_->solver()->getColLower()[row_ind];
+            rhs = model_->solver()->getRowLower()[row_ind];
             if (lessThanVal(activity, rhs, owner->params.get(doubleParam::EPS))) {
               error = row_ind + model_->getNumCols();
               break;
@@ -1097,6 +1129,7 @@ void VPCEventHandler::initialize(const VPCEventHandler* const source) {
     this->pruneNode_ = source->pruneNode_;
     this->reachedEnd_ = source->reachedEnd_;
     this->foundSolution_ = source->foundSolution_;
+    this->unsolvedChildLP_ = source->unsolvedChildLP_;
   } else {
     this->owner = NULL;
     this->maxNumLeafNodes_ = 0;
@@ -1122,6 +1155,7 @@ void VPCEventHandler::initialize(const VPCEventHandler* const source) {
     this->pruneNode_ = PruneNodeOption::NO;
     this->reachedEnd_ = false;
     this->foundSolution_ = false;
+    this->unsolvedChildLP_ = false;
   }
 } /* initialize */
 
@@ -1202,6 +1236,18 @@ bool VPCEventHandler::setupDisjunctiveTerm(
     tmpSolver->resolve();
   }
   const bool isFeasible = tmpSolver != NULL && checkSolverOptimality(tmpSolver, true);
+  if (tmpSolver != NULL && !isFeasible && !tmpSolver->isProvenPrimalInfeasible()) {
+    // Treating this child as infeasible would drop it from the disjunction, and the cuts might not be valid for it.
+    // Flag it instead: the caller stops saving terms, and PartialBBDisjunction::prepareDisjunction
+    // discards the disjunction, so no cuts are generated from it.
+    warning_msg(warnstring,
+        "LP of the child of node %d with branching variable %d, branching way %d, and branching value %f is neither optimal nor primal infeasible. "
+        "No cuts will be generated from this partial branch-and-bound tree.\n",
+        orig_node_id, branching_variable, branching_way, branching_value);
+    this->unsolvedChildLP_ = true;
+    delete tmpSolver;
+    return false;
+  }
 
   if (isFeasible || this->keepPrunedNodes_) {
     const int term_ind = setupDisjunctiveTermFromStats(orig_node_id, branching_variable,
@@ -1293,6 +1339,40 @@ void VPCEventHandler::updateIncumbent() {
 void VPCEventHandler::clearInformation() {
   owner->setupAsNew();
 } /* clearInformation */
+
+/**
+ * @details Called when the re-solve of a parent node's LP in #saveInformation is not proven optimal.
+ * The re-solve runs on a clone of #originalSolver_ with the run's Clp time limit (TIMELIMIT),
+ * so with a tight time limit it can stop on time (Clp status 3, secondary status 9) or on an iteration limit.
+ * The parent LP is feasible (it is a node of the tree), so such a stop is not an error:
+ * as for a child LP that stops without a proof (see #setupDisjunctiveTerm), set #unsolvedChildLP_,
+ * so that the tree stops and PartialBBDisjunction::prepareDisjunction discards its terms
+ * (CglVPC then reports TIME_LIMIT_EXIT if the time is up).
+ * A dual objective limit stop (status 1, secondary status 1) or any other status is not treated as a limit stop.
+ *
+ * @return true if the solve stopped on a time or iteration limit (and #unsolvedChildLP_ is now set), false otherwise
+ */
+bool VPCEventHandler::stopOnParentLPLimit(const SolverInterface* const solver, const int tmp_ind, const int node_id) {
+  bool stoppedOnLimit = solver->isIterationLimitReached();
+  bool stoppedOnTime = false;
+#ifdef USE_CLP
+  // For Clp, isIterationLimitReached() is false for a stop on time (status 3, secondary status 9), so check the status itself
+  const OsiClpSolverInterface* const clpsolver = dynamic_cast<const OsiClpSolverInterface*>(solver);
+  if (clpsolver && clpsolver->getModelPtr()->status() == 3) {
+    stoppedOnLimit = true;
+    stoppedOnTime = (clpsolver->getModelPtr()->secondaryStatus() == 9);
+  }
+#endif
+  if (!stoppedOnLimit) {
+    return false;
+  }
+  warning_msg(warnstring,
+      "LP of parent node %d/%d (node id %d) stopped on %s limit when re-solved. "
+      "No cuts will be generated from this partial branch-and-bound tree.\n",
+      tmp_ind + 1, this->numNodesOnTree_, node_id, stoppedOnTime ? "the time" : "an iteration");
+  this->unsolvedChildLP_ = true;
+  return true;
+} /* stopOnParentLPLimit */
 
 /**
  * Save all relevant information before it gets deleted by BB finishing
@@ -1405,8 +1485,23 @@ int VPCEventHandler::saveInformation() {
 #ifdef TRACE
     printf("\n## Solving for parent node %d/%d. ##\n", tmp_ind + 1, numNodesOnTree_);
 #endif
-    tmpSolverBase->initialSolve();
+    // Warm-started resolve (dual simplex) first, as before 8d55559: initialSolve (primal simplex)
+    // from the same basis can land on a different optimal basis among alternative optima, which
+    // changes every term's point-ray collection
+    // (e.g., gmu-35-40_presolved -d32 and neos-1330346_presolved -d8 lost all their VPCs; issue #162).
+    // Fall back to initialSolve from the parent basis only if the resolve does not give an optimal solution;
+    // resolve overwrites the stored basis, so set the parent basis again first.
+    tmpSolverBase->resolve();
     if (!checkSolverOptimality(tmpSolverBase, false)) {
+      tmpSolverBase->setWarmStart(parent_basis);
+      tmpSolverBase->initialSolve();
+    }
+    if (!checkSolverOptimality(tmpSolverBase, false)) {
+      if (stopOnParentLPLimit(tmpSolverBase, tmp_ind, node_id)) {
+        delete tmpSolverBase;
+        delete parent_basis;
+        break;
+      }
       error_msg(errorstring, "Solver tmpSolverBase not proven optimal for node %d.\n",
           node_id);
       writeErrorToLog(errorstring, owner->params.logfile);
@@ -1414,34 +1509,39 @@ int VPCEventHandler::saveInformation() {
     }
 #ifdef USE_CLP
     { // Try to check if secondary solver status is != 0
+      bool stopped = false;
       try {
         OsiClpSolverInterface* clpsolver = dynamic_cast<OsiClpSolverInterface*>(tmpSolverBase);
         const int secondaryStatus = clpsolver->getModelPtr()->secondaryStatus();
         if (secondaryStatus != 0) {
           tmpSolverBase->initialSolve();
           if (!checkSolverOptimality(tmpSolverBase, false)) {
-            error_msg(errorstring, "After initialSolve, solver tmpSolverBase not proven optimal for node %d.\n",
-                node_id);
-            writeErrorToLog(errorstring, owner->params.logfile);
-            exit(1);
+            if (stopOnParentLPLimit(tmpSolverBase, tmp_ind, node_id)) {
+              stopped = true;
+            } else {
+              error_msg(errorstring, "After initialSolve, solver tmpSolverBase not proven optimal for node %d.\n",
+                  node_id);
+              writeErrorToLog(errorstring, owner->params.logfile);
+              exit(1);
+            }
           }
         }
       } catch (std::exception& e) {
        // Disregard
       }
+      if (stopped) {
+        delete tmpSolverBase;
+        delete parent_basis;
+        break;
+      }
     }
 #endif
     // Sometimes we run into a few issues getting the "right" value
-    double ratio = tmpSolverBase->getObjValue() / stats_[node_id].obj;
-    if (ratio < 1.) {
-      ratio = 1. / ratio;
-    }
+    const double diffeps = owner->params.get(doubleConst::DIFFEPS);
+    double ratio = objectiveMismatchRatio(tmpSolverBase->getObjValue(), stats_[node_id].obj, diffeps);
     if (greaterThanVal(ratio, 1.03)) {
       tmpSolverBase->resolve();
-      ratio = tmpSolverBase->getObjValue() / stats_[node_id].obj;
-      if (ratio < 1.) {
-        ratio = 1. / ratio;
-      }
+      ratio = objectiveMismatchRatio(tmpSolverBase->getObjValue(), stats_[node_id].obj, diffeps);
     }
 
 #ifdef TRACE
@@ -1493,6 +1593,11 @@ int VPCEventHandler::saveInformation() {
     hasFeasibleChild = setupDisjunctiveTerm(orig_node_id,
         branching_variable, branching_way, branching_value, parent_num_changed_bounds,
         parentTermIndices, parentTermCoeff, parentTermRHS, tmpSolverBase);
+    if (this->unsolvedChildLP_) {
+      delete tmpSolverBase;
+      delete parent_basis;
+      break;
+    }
 
     // Check if we exit early
     if (!hitTimeLimit && !hitHardNodeLimit 
@@ -1513,6 +1618,11 @@ int VPCEventHandler::saveInformation() {
               parentTermIndices, parentTermCoeff, parentTermRHS, tmpSolverBase);
       hasFeasibleChild = hasFeasibleChild || childIsFeasible;
     } // end second branch computation
+    if (this->unsolvedChildLP_) {
+      delete tmpSolverBase;
+      delete parent_basis;
+      break;
+    }
 
     if (hasFeasibleChild) {
       if (stats_[node_id].depth + 1 < owner->data.min_node_depth) {
@@ -1540,6 +1650,11 @@ int VPCEventHandler::saveInformation() {
   //  // Then, set up the disjunctive term
   //  const int node_id = pruned_stats_[i].id;
   //}
+
+  if (this->unsolvedChildLP_) {
+    // The terms saved so far are incomplete; event() stops the tree and PartialBBDisjunction::prepareDisjunction discards them
+    return 1;
+  }
 
   // If number of real (feasible) terms is too few, we should keep going, unless we have been branching for too long
   if (status == 0 && !hitTimeLimit && !hitHardNodeLimit && this->owner->num_terms <= 0.5 * maxNumLeafNodes_) {
@@ -1661,13 +1776,30 @@ int VPCEventHandler::saveInformationFromStats() {
       setupDisjunctiveTerm(orig_node_id,
           branching_variable, branching_way, branching_value, parent_num_changed_bounds,
           parentTermIndices, parentTermCoeff, parentTermRHS, tmpSolverBase);
+      if (this->unsolvedChildLP_) {
+        break;
+      }
     } // loop over branching ways
 
+    // setupDisjunctiveTerm works on its own copy of tmpSolverBase
+    delete tmpSolverBase;
     if (parent_basis != NULL) {
       delete parent_basis;
       parent_basis = NULL;
     }
+    if (this->unsolvedChildLP_) {
+      break;
+    }
   } // loop over active nodes
+
+  if (this->unsolvedChildLP_) {
+    // The terms saved so far are incomplete; event() stops the tree and PartialBBDisjunction::prepareDisjunction discards them
+    if (original_basis != NULL) {
+      delete original_basis;
+      original_basis = NULL;
+    }
+    return 1;
+  }
 
   // Add the pruned nodes
   // For each pruned node, to get the changes to arrive at the node, 

@@ -21,6 +21,7 @@ enum class DisjExitReason {
   TOO_FEW_TERMS_EXIT, ///< disjunction has only one term
   NO_DISJUNCTION_EXIT, ///< no disjunction was able to be created
   UNKNOWN, ///< unknown exit reason
+  NUMERICAL_ISSUES_EXIT, ///< an LP needed for the disjunction ended neither optimal nor proven infeasible; the disjunction has no terms and must not be used for cuts
   NUM_DISJ_EXIT_REASONS ///< number of exit reasons
 }; /* DisjExitReason */
 
