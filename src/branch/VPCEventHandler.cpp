@@ -1485,7 +1485,17 @@ int VPCEventHandler::saveInformation() {
 #ifdef TRACE
     printf("\n## Solving for parent node %d/%d. ##\n", tmp_ind + 1, numNodesOnTree_);
 #endif
-    tmpSolverBase->initialSolve();
+    // Warm-started resolve (dual simplex) first, as before 8d55559: initialSolve (primal simplex)
+    // from the same basis can land on a different optimal basis among alternative optima, which
+    // changes every term's point-ray collection
+    // (e.g., gmu-35-40_presolved -d32 and neos-1330346_presolved -d8 lost all their VPCs; issue #162).
+    // Fall back to initialSolve from the parent basis only if the resolve does not give an optimal solution;
+    // resolve overwrites the stored basis, so set the parent basis again first.
+    tmpSolverBase->resolve();
+    if (!checkSolverOptimality(tmpSolverBase, false)) {
+      tmpSolverBase->setWarmStart(parent_basis);
+      tmpSolverBase->initialSolve();
+    }
     if (!checkSolverOptimality(tmpSolverBase, false)) {
       if (stopOnParentLPLimit(tmpSolverBase, tmp_ind, node_id)) {
         delete tmpSolverBase;
