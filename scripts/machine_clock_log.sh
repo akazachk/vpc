@@ -13,6 +13,9 @@
 #                       same value on every CPU's line of a sample. Many kernels let only root read it,
 #                       so it is empty otherwise. Watts = energy difference / time difference (it wraps
 #                       around at max_energy_range_uj).
+# Also writes, once at the start, <out_csv without .csv>_settings.txt: the frequency driver, governor,
+# energy_performance_preference and no_turbo of each listed CPU, and the RAPL power limits (long and short
+# term, with time windows) of intel-rapl:0 (MSR) and intel-rapl-mmio:0 (MMIO), as name=value lines.
 # A value that the machine does not expose is left empty. Reads sysfs only; changes nothing.
 # Run it pinned to a CPU that no job uses (gurobi_presolve_solve.sh runs it with taskset on the clock CPU).
 # SYSFS (default /sys) can point at another tree, for tests.
@@ -62,6 +65,28 @@ done
 
 # Reads file $1 into V (empty if missing)
 rd() { V=""; [ -n "$1" ] && read -r V 2> /dev/null < "$1"; }
+
+# Frequency and power settings at the start (name=value lines)
+{
+  echo "epoch=$(date +%s.%N)"
+  echo "host=$(hostname)"
+  rd "$SYS/devices/system/cpu/intel_pstate/no_turbo"; echo "intel_pstate.no_turbo=$V"
+  rd "$SYS/devices/system/cpu/intel_pstate/status"; echo "intel_pstate.status=$V"
+  for c in "${C[@]}"; do
+    for k in scaling_driver scaling_governor energy_performance_preference scaling_min_freq scaling_max_freq cpuinfo_max_freq; do
+      rd "$SYS/devices/system/cpu/cpu$c/cpufreq/$k"; echo "cpu${c}.${k}=$V"
+    done
+  done
+  for z in intel-rapl:0 intel-rapl-mmio:0; do
+    d="$SYS/class/powercap/$z"
+    [ -d "$d" ] || { echo "${z}=absent"; continue; }
+    for f in name enabled max_energy_range_uj "$d"/constraint_*_name "$d"/constraint_*_power_limit_uw "$d"/constraint_*_time_window_us "$d"/constraint_*_max_power_uw; do
+      f=${f##*/}
+      [ -e "$d/$f" ] || continue
+      rd "$d/$f"; echo "${z}.${f}=$V"
+    done
+  done
+} > "${OUT%.csv}_settings.txt"
 
 [ -s "$OUT" ] || echo "epoch,cpu,khz,core_temp_mC,pkg_temp_mC,core_throttle_count,pkg_throttle_count,pkg_energy_uj" > "$OUT"
 SLEEP_PID=""

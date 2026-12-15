@@ -31,8 +31,9 @@
 #   -n N     seeds per model (default 7)
 #   -b N     base seed (default 628, vpc's RANDOM_SEED default; seeds 628, 1256, ..., 4396)
 #   -t SEC   time limit per presolve and per solve (default 3600)
-#   -c LIST  CPUs to run jobs on, one job per CPU (default 0,2,4,6,8,10,12,14: one logical CPU per
-#            physical P-core of rupert5, an i9-13900K; check with lscpu -e=CPU,CORE,MAXMHZ elsewhere)
+#   -c LIST  CPUs to run jobs on, one job per CPU (default 0,2,4,6,8,10,12: one logical CPU per
+#            physical P-core of rupert5, an i9-13900K, leaving out core 7 (CPUs 14-15), which runs slower;
+#            check with lscpu -e=CPU,CORE,MAXMHZ elsewhere)
 #   -k CPU   CPU for the clock samplers (default: highest online CPU that is not a job CPU or its sibling)
 #   -I SEC   clock sampling interval (default 1; 0 turns clock logging off)
 #   -m MHZ   clock_frac_slow in gurobi.csv = fraction of a solve's time below MHZ (default 5000)
@@ -46,7 +47,7 @@
 #   mkdir -p ${VPC_DIR}/results/2026-12-15
 #   nohup ${VPC_DIR}/scripts/gurobi_presolve_solve.sh > ${VPC_DIR}/results/2026-12-15/run.out 2>&1 &
 
-set -u
+set -u -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VPC_DIR="${VPC_DIR:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 
@@ -59,7 +60,7 @@ LIST=""
 NUM_SEEDS=7
 BASE_SEED=628
 TIMELIMIT=3600
-CPUS="0,2,4,6,8,10,12,14"
+CPUS="0,2,4,6,8,10,12"
 CLOCK_CPU_ARG=""
 INTERVAL=1
 SLOW_MHZ=5000
@@ -137,11 +138,16 @@ JOBARGS=(--inst_dir "$INST_DIR" --presolved_dir "$PRES_DIR" --out_dir "$OUT_DIR"
 if [ $DRY -eq 1 ]; then
   for ph in presolve solve; do
     echo "## ${ph} jobs (solve counts assume the presolve rows already written):"
-    "$PY" "$PYSCRIPT" jobs --phase $ph "${JOBARGS[@]}" --dry_run | head -3
+    "$PY" "$PYSCRIPT" jobs --phase $ph "${JOBARGS[@]}" --dry_run | sed -n '1,3p' \
+      || { echo "Listing the ${ph} jobs failed" >&2; exit 1; }
   done
   echo "## dry run: nothing was run"
   exit 0
 fi
+
+# One driver per results folder: a second one would move the files of running jobs to superseded/
+exec 9> "${OUT_DIR}/.lock"
+flock -n 9 || { echo "Another gurobi_presolve_solve.sh is already running on ${OUT_DIR}" >&2; exit 1; }
 
 mkdir -p "$OUT_DIR/clock"
 STAMP=$(date +%Y%m%d-%H%M%S)
@@ -159,7 +165,23 @@ lscpu > "${OUT_DIR}/machine_${HOST}_${STAMP}.lscpu.txt" 2>&1
 run_jobs() {
   local name=$1
   PIN="$CPUS" CLOCK_CPU="$CLOCK_CPU" CLOCK_INTERVAL="$INTERVAL" parallel --will-cite -j "$NJOBS" --line-buffer \
-    --joblog "${OUT_DIR}/joblog_${name}_${STAMP}.txt" "${SCRIPT_DIR}/pin_run.sh" {%} {}
+    --joblog "${OUT_DIR}/joblog_${name}_${STAMP}.txt" "$(printf '%q' "${SCRIPT_DIR}/pin_run.sh")" {%} {}
+}
+
+# Lists the jobs of phase $1 and runs them; stops the driver if the listing fails. parallel's exit status is
+# the number of failed jobs (their rows say why); those are reported, and the run goes on.
+run_phase() {
+  local ph=$1 joblist st
+  joblist=$("$PY" "$PYSCRIPT" jobs --phase "$ph" "${JOBARGS[@]}") || { echo "Listing the ${ph} jobs failed; stopping" >&2; exit 1; }
+  [ -z "$joblist" ] && return 0
+  printf '%s\n' "$joblist" | run_jobs "$ph"
+  st=$?
+  if [ $st -ge 255 ]; then
+    echo "## parallel failed (status ${st}) in the ${ph} phase; stopping" >&2; exit 1
+  elif [ $st -gt 0 ]; then
+    echo "## $([ $st -eq 101 ] && echo 'more than 100' || echo $st) ${ph} jobs ended with an error (see their rows and ${OUT_DIR}/joblog_${ph}_${STAMP}.txt)" >&2
+  fi
+  return 0
 }
 
 # Sampler of every job CPU (clock, temperatures, throttle counters) for the whole solve phase
@@ -176,16 +198,17 @@ trap 'stop_machine_sampler; exit 130' INT TERM
 
 if [ "$PHASE" = all ] || [ "$PHASE" = presolve ]; then
   echo "## $(date '+%F %T') presolve"
-  "$PY" "$PYSCRIPT" jobs --phase presolve "${JOBARGS[@]}" | run_jobs presolve
+  run_phase presolve
 fi
 if [ "$PHASE" = all ] || [ "$PHASE" = solve ]; then
   echo "## $(date '+%F %T') solve"
   start_machine_sampler
-  "$PY" "$PYSCRIPT" jobs --phase solve "${JOBARGS[@]}" | run_jobs solve
+  run_phase solve
   stop_machine_sampler
 fi
 if [ "$PHASE" = all ] || [ "$PHASE" = finalize ]; then
   echo "## $(date '+%F %T') finalize"
-  "$PY" "$PYSCRIPT" finalize --out_dir "$OUT_DIR" --sol_dir "$SOL_DIR" --slow_mhz "$SLOW_MHZ"
+  "$PY" "$PYSCRIPT" finalize --out_dir "$OUT_DIR" --sol_dir "$SOL_DIR" --slow_mhz "$SLOW_MHZ" \
+    || { echo "finalize failed" >&2; exit 1; }
 fi
 echo "## $(date '+%F %T') done; log ${OUT_DIR}/gurobi.csv"

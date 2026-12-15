@@ -16,13 +16,14 @@ Layout (all relative to --out_dir unless noted):
   logs/presolve/<set>/<name>.log, logs/solve/<set>/<name>__<version>__s<k>.log    Gurobi logs
   mst/<set>/<name>__<version>__s<k>.mst.gz             best solution of each solve
   clock/<set>/<name>__<version>__s<k>.csv (+ _summary.csv)   clock samples of the job's CPU (clock_log.sh)
-  gurobi.csv, presolve.csv, solutions.csv, timelimit_jobs.csv   written by finalize
+  gurobi.csv, presolve.csv, solutions.csv, not_optimal.csv   written by finalize
 
 Seeds: seed index k = 1..num_seeds gets Gurobi Seed = base_seed * k, as vpc does for its B&B runs
 (BBHelper.cpp: random_seed = initial_random_seed * (run_ind + 1), with RANDOM_SEED default 628).
 
-Resuming: a job whose row exists is skipped, except a job that ended in an error (Python or Gurobi
-exception) and a solve that hit a time limit smaller than the current one (so calling again with a larger
+Resuming: a job whose row exists is skipped, except a presolve or solve that ended in an error (Python or
+Gurobi exception), a solve that was interrupted or ran out of memory, and a solve that hit a time limit
+smaller than the current one (so calling again with a larger
 --timelimit reruns only those); a solve's old row, log, solution and clock files are moved to superseded/
 first. --force redoes everything.
 """
@@ -54,7 +55,8 @@ PRESOLVE_COLUMNS = [
     'orig_file', 'orig_md5', 'pres_file', 'pres_md5',
     'params', 'seed',
     'gurobi_version', 'gurobipy_version', 'python_version', 'host', 'cpu_model', 'cpu', 'core_id',
-    'cpu_max_mhz', 'governor', 'affinity', 'kernel', 'vpc_commit', 'start_epoch', 'end_epoch',
+    'cpu_max_mhz', 'governor', 'epp', 'scaling_driver', 'no_turbo', 'affinity', 'kernel', 'vpc_commit',
+    'start_epoch', 'end_epoch',
 ]
 
 SOLVE_COLUMNS = [
@@ -67,72 +69,132 @@ SOLVE_COLUMNS = [
     'sol_count', 'num_incumbents', 'mst_file',
     'params',
     'gurobi_version', 'gurobipy_version', 'python_version', 'host', 'cpu_model', 'cpu', 'cpu_end', 'core_id',
-    'cpu_max_mhz', 'governor', 'affinity', 'kernel', 'vpc_commit', 'start_epoch', 'end_epoch',
+    'cpu_max_mhz', 'governor', 'epp', 'scaling_driver', 'no_turbo', 'affinity', 'kernel', 'vpc_commit',
+    'start_epoch', 'end_epoch',
     'instance_file', 'instance_bytes', 'log_file',
 ]
+
+# Solves with these statuses did not finish properly and are rerun on resume
+RERUN_STATUSES = {'ERROR', 'INTERRUPTED', 'MEM_LIMIT'}
 
 CLOCK_COLUMNS = ['clock_samples', 'clock_min_mhz', 'clock_mean_mhz', 'clock_max_mhz', 'clock_twmean_mhz',
                  'clock_slow_mhz', 'clock_frac_slow', 'clock_file',
                  'max_core_temp_c', 'max_pkg_temp_c', 'core_throttle_delta', 'pkg_throttle_delta', 'mean_pkg_watts']
 
 
-def load_machine_log(path):
-    """{cpu: sorted list of (epoch, row)} from machine_clock_log.sh's CSV (empty if missing)."""
+MACHINE_FIELDS = ['core_temp_mC', 'pkg_temp_mC', 'core_throttle_count', 'pkg_throttle_count', 'pkg_energy_uj']
+
+
+class _MachineWindow:
+    """Machine-log statistics of one solve on one CPU, fed the samples from the last one before the solve
+    started to the first one after it ended: max core/package temperature (C) over the samples taken while
+    it ran, growth of the throttle counters, and mean package power (W) from the energy counter."""
+
+    def __init__(self, start, end):
+        self.start, self.end = start, end
+        self.inside = 0
+        self.max_temp = [None, None]
+        self.first_thr = [None, None]
+        self.last_thr = [None, None]
+        self.joules = self.secs = 0.0
+        self.prev_energy = None  # (time, energy) of the previous sample with an energy value
+
+    def add(self, t, vals):
+        if self.start <= t <= self.end:
+            self.inside += 1
+            for k in (0, 1):
+                v = vals[k]
+                if v is not None and (self.max_temp[k] is None or v > self.max_temp[k]):
+                    self.max_temp[k] = v
+        for k in (0, 1):
+            v = vals[2 + k]
+            if v is not None:
+                if self.first_thr[k] is None:
+                    self.first_thr[k] = v
+                self.last_thr[k] = v
+        e = vals[4]
+        if e is not None and self.prev_energy is not None and e >= self.prev_energy[1] and t > self.prev_energy[0]:
+            self.joules += (e - self.prev_energy[1]) / 1e6  # a negative step is a wrap-around: skipped
+            self.secs += t - self.prev_energy[0]
+        self.prev_energy = (t, e) if e is not None else None
+
+    def result(self):
+        if self.inside == 0:
+            return {}  # no sample while the solve ran (e.g., the machine log was not running then)
+        out = {}
+        for k, col in ((0, 'max_core_temp_c'), (1, 'max_pkg_temp_c')):
+            if self.max_temp[k] is not None:
+                out[col] = self.max_temp[k] / 1000
+        for k, col in ((0, 'core_throttle_delta'), (1, 'pkg_throttle_delta')):
+            if self.first_thr[k] is not None:
+                out[col] = int(self.last_thr[k] - self.first_thr[k])
+        if self.secs > 0:
+            out['mean_pkg_watts'] = round(self.joules / self.secs, 1)
+        return out
+
+
+def machine_stats(paths, queries):
+    """Statistics of each solve from machine_clock_log.sh's CSVs of one host, read once as a stream.
+
+    paths: the host's machine logs, oldest first (each in time order); queries: {key: (cpu, start, end)}.
+    Returns {key: stats dict} (see _MachineWindow). Memory does not grow with the length of the logs."""
     by_cpu = {}
-    try:
-        with open(path, newline='') as f:
-            for r in csv.DictReader(f):
-                try:
-                    by_cpu.setdefault(r['cpu'], []).append((float(r['epoch']), r))
-                except (KeyError, ValueError):
-                    continue
-    except OSError:
-        return {}
-    for v in by_cpu.values():
-        v.sort(key=lambda x: x[0])
-    return by_cpu
+    for key, (cpu, start, end) in queries.items():
+        by_cpu.setdefault(str(cpu), []).append((start, end, key))
+    for q in by_cpu.values():
+        q.sort(key=lambda x: x[0])
+    nxt = {c: 0 for c in by_cpu}  # next query (by start) of each CPU not yet opened
+    active = {c: [] for c in by_cpu}  # open windows: (key, _MachineWindow)
+    prev = {}  # last sample of each CPU: (t, vals)
+    results = {}
 
-
-def machine_stats(by_cpu, cpu, start, end):
-    """Max core/package temperature (C) while a solve ran on cpu, the growth of the throttle counters, and the
-    mean package power (W), from the last sample before start to the first sample after end."""
-    import bisect
-    pts = by_cpu.get(str(cpu))
-    if not pts:
-        return {}
-    times = [p[0] for p in pts]
-    if bisect.bisect_right(times, end) == bisect.bisect_left(times, start):
-        return {}  # no sample while the solve ran (e.g., the machine log was not running then)
-    i = max(bisect.bisect_left(times, start) - 1, 0)
-    j = min(bisect.bisect_right(times, end), len(pts) - 1)
-    window = [p[1] for p in pts[i:j + 1]]
-    out = {}
-
-    def num(r, k):
+    def num(x):
         try:
-            return float(r[k])
-        except (KeyError, TypeError, ValueError):
+            return float(x)
+        except (TypeError, ValueError):
             return None
-    for k, col in (('core_temp_mC', 'max_core_temp_c'), ('pkg_temp_mC', 'max_pkg_temp_c')):
-        vals = [v for v in (num(r, k) for r in window) if v is not None]
-        if vals:
-            out[col] = max(vals) / 1000
-    for k, col in (('core_throttle_count', 'core_throttle_delta'), ('pkg_throttle_count', 'pkg_throttle_delta')):
-        vals = [v for v in (num(r, k) for r in window) if v is not None]
-        if len(vals) >= 2:
-            out[col] = int(vals[-1] - vals[0])
-    # Mean package power: energy counter differences over time, skipping a wrap-around (negative step)
-    joules = secs = 0.0
-    prev = None
-    for t, r in pts[i:j + 1]:
-        e = num(r, 'pkg_energy_uj')
-        if e is not None and prev is not None and e >= prev[1] and t > prev[0]:
-            joules += (e - prev[1]) / 1e6
-            secs += t - prev[0]
-        prev = (t, e) if e is not None else None
-    if secs > 0:
-        out['mean_pkg_watts'] = round(joules / secs, 1)
-    return out
+    for path in paths:
+        try:
+            f = open(path, newline='')
+        except OSError:
+            continue
+        with f:
+            rd = csv.reader(f)
+            head = next(rd, None)
+            if not head or 'epoch' not in head or 'cpu' not in head:
+                continue
+            ie, ic = head.index('epoch'), head.index('cpu')
+            idx = [head.index(k) if k in head else None for k in MACHINE_FIELDS]
+            for r in rd:
+                try:
+                    c = r[ic]
+                    t = float(r[ie])
+                except (IndexError, ValueError):
+                    continue
+                if c not in by_cpu:
+                    continue
+                vals = tuple(num(r[i]) if i is not None and i < len(r) else None for i in idx)
+                qs, i = by_cpu[c], nxt[c]
+                while i < len(qs) and qs[i][0] <= t:  # solves that started by now: open their windows
+                    w = _MachineWindow(qs[i][0], qs[i][1])
+                    if c in prev:
+                        w.add(*prev[c])  # the last sample before the start
+                    active[c].append((qs[i][2], w))
+                    i += 1
+                nxt[c] = i
+                still = []
+                for key, w in active[c]:
+                    w.add(t, vals)
+                    if t > w.end:  # first sample after the end closes the window
+                        results[key] = w.result()
+                    else:
+                        still.append((key, w))
+                active[c] = still
+                prev[c] = (t, vals)
+    for c in active:
+        for key, w in active[c]:
+            results[key] = w.result()
+    return results
 
 
 def clock_stats(path, slow_mhz):
@@ -287,6 +349,9 @@ def hardware(cpu):
         'core_id': read_text(f'{sysd}/topology/core_id'),
         'cpu_max_mhz': int(max_khz) // 1000 if max_khz.isdigit() else '',
         'governor': read_text(f'{sysd}/cpufreq/scaling_governor'),
+        'epp': read_text(f'{sysd}/cpufreq/energy_performance_preference'),
+        'scaling_driver': read_text(f'{sysd}/cpufreq/scaling_driver'),
+        'no_turbo': read_text('/sys/devices/system/cpu/intel_pstate/no_turbo'),
         'affinity': affinity,
         'kernel': platform.release(),
         'python_version': platform.python_version(),
@@ -366,9 +431,10 @@ def cmd_presolve(args):
         row['pres_md5'] = md5(dest)
         row['status'] = 'empty' if p.NumVars == 0 else 'ok'
     except Exception as e:  # noqa: BLE001 (any Gurobi or file error goes in the row)
-        row['status'] = 'error'
         row['error'] = f'{type(e).__name__}: {e}'.replace('\n', ' ')
-        # Gurobi cannot build a presolved model when presolve finds the instance infeasible or unbounded
+        # Gurobi cannot build a presolved model when presolve finds the instance infeasible or unbounded;
+        # that is an answer, not a failure, so it is not redone on resume
+        row['status'] = 'no_model' if 'Unable to create presolved model' in str(e) else 'error'
     row['end_epoch'] = time.time()
     write_row(args.row, PRESOLVE_COLUMNS, row)
     print(f'presolve {args.set}/{args.name}: {row["status"]} {row.get("error", "")}')
@@ -602,7 +668,7 @@ def cmd_jobs(args):
                         old_tl = float(old.get('timelimit') or 'nan')
                     except ValueError:
                         old_tl = float('nan')
-                    if old.get('status') != 'ERROR' and not (old.get('status') == 'TIME_LIMIT' and old_tl < args.timelimit):
+                    if old.get('status') not in RERUN_STATUSES and not (old.get('status') == 'TIME_LIMIT' and old_tl < args.timelimit):
                         n_skip += 1
                         continue
                 if not args.dry_run:
@@ -643,6 +709,8 @@ def mst_objective(model_file, mst_file, timelimit=600):
     with gp.Env(params={'OutputFlag': 0}) as env:
         m = gp.read(model_file, env)
         for v in m.getVars():
+            if v.VType in (gp.GRB.SEMICONT, gp.GRB.SEMIINT):
+                return None  # cannot be fixed from the .mst values alone
             if v.VType != gp.GRB.CONTINUOUS:
                 if v.VarName not in vals:
                     return None
@@ -680,6 +748,17 @@ def write_table(path, columns, rows):
     os.replace(tmp, path)
 
 
+def unique_path(path):
+    """path, or path with .1, .2, ... added before .mst.gz if that name is taken (never overwrite a backup)."""
+    if not os.path.exists(path):
+        return path
+    base, ext = (path[:-len('.mst.gz')], '.mst.gz') if path.endswith('.mst.gz') else os.path.splitext(path)
+    k = 1
+    while os.path.exists(f'{base}.{k}{ext}'):
+        k += 1
+    return f'{base}.{k}{ext}'
+
+
 def cmd_finalize(args):
     out = args.out_dir
     pres = collect(os.path.join(out, 'rows', 'presolve'), PRESOLVE_COLUMNS)
@@ -688,21 +767,20 @@ def cmd_finalize(args):
 
     rows = collect(os.path.join(out, 'rows', 'solve'), SOLVE_COLUMNS)
     rows.sort(key=lambda r: (r['set'], r['instance'], r['version'], int(r['seed_index'])))
-    machine = {}
+    logs = {}  # host -> machine logs, oldest first
     clock_dir = os.path.join(out, 'clock')
     if os.path.isdir(clock_dir):
-        for f in os.listdir(clock_dir):
-            if f.startswith('machine_') and f.endswith('.csv'):  # machine_<host>_<time>.csv, one per call
-                host = f[len('machine_'):-len('.csv')].rsplit('_', 1)[0]
-                for cpu, pts in load_machine_log(os.path.join(clock_dir, f)).items():
-                    machine.setdefault(host, {}).setdefault(cpu, []).extend(pts)
-    for by_cpu in machine.values():
-        for pts in by_cpu.values():
-            pts.sort(key=lambda x: x[0])
+        for f in sorted(os.listdir(clock_dir)):
+            if f.startswith('machine_') and f.endswith('.csv'):  # machine_<host>_<YYYYmmdd-HHMMSS>.csv, one per call
+                logs.setdefault(f[len('machine_'):-len('.csv')].rsplit('_', 1)[0], []).append(os.path.join(clock_dir, f))
+    for host, paths in logs.items():
+        queries = {}
+        for n, r in enumerate(rows):
+            if r.get('host', '').split('.')[0] == host and r.get('start_epoch') and r.get('end_epoch') and r.get('cpu') != '':
+                queries[n] = (r['cpu'], float(r['start_epoch']), float(r['end_epoch']))
+        for n, st in machine_stats(paths, queries).items():
+            rows[n].update(st)
     for r in rows:
-        host = r.get('host', '').split('.')[0]
-        if host in machine and r.get('start_epoch') and r.get('end_epoch') and r.get('cpu') != '':
-            r.update(machine_stats(machine[host], r['cpu'], float(r['start_epoch']), float(r['end_epoch'])))
         clk = os.path.join(out, 'clock', r['set'], job_stub(r['instance'], r['version'], r['seed_index']) + '_summary.csv')
         c = read_row(clk)
         if c:
@@ -750,16 +828,16 @@ def cmd_finalize(args):
                     old_val, sense = old
                     info['old_objective'] = old_val
                     new_val = float(best['best_sol'])
-                    if old_val != 'infeasible' and ((old_val <= new_val) if sense > 0 else (old_val >= new_val)):
+                    tol = 1e-9 * max(1.0, abs(new_val))
+                    if old_val != 'infeasible' and ((old_val <= new_val + tol) if sense > 0 else (old_val >= new_val - tol)):
                         info['action'] = 'kept_old'
                         sol_rows.append(info)
                         continue
-            backup = os.path.join(args.sol_dir, f'backup_{stamp}', s, os.path.basename(dest))
+            backup = unique_path(os.path.join(args.sol_dir, f'backup_{stamp}', s, os.path.basename(dest)))
             info['backup'] = backup
             if not args.dry_run:
                 os.makedirs(os.path.dirname(backup), exist_ok=True)
-                if not os.path.exists(backup):
-                    shutil.move(dest, backup)
+                shutil.move(dest, backup)  # raises (and stops finalize) rather than lose the old file
             info['action'] = 'replaced'
         else:
             info['action'] = 'new'
