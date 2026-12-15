@@ -25,7 +25,8 @@
 #   -i DIR   original instances, in <set>/ subfolders (default ~/instances/original)
 #   -p DIR   presolved instances to write (default ~/instances/presolved_gurobi)
 #   -s DIR   solutions (default ~/solutions)
-#   -o DIR   results folder (default $VPC_DIR/results/2026-12-15; VPC_DIR defaults to this repo)
+#   -o DIR   results folder (default $VPC_DIR/results/<today, YYYY-MM-DD>; VPC_DIR defaults to this repo;
+#            to resume a run on a later day, pass its folder with -o)
 #   -S LIST  sets, comma-separated (default coral,miplib2,miplib3,miplib2003,miplib2010,miplib2017,neos)
 #   -L FILE  only the instances listed in FILE, one <set>/<name> per line
 #   -n N     seeds per model (default 7)
@@ -44,8 +45,8 @@
 #
 # Example (rupert5, in tmux or under nohup):
 #   ${VPC_DIR}/scripts/gurobi_presolve_solve.sh -d
-#   mkdir -p ${VPC_DIR}/results/2026-12-15
-#   nohup ${VPC_DIR}/scripts/gurobi_presolve_solve.sh > ${VPC_DIR}/results/2026-12-15/run.out 2>&1 &
+#   OUT=${VPC_DIR}/results/$(date +%Y-%m-%d); mkdir -p ${OUT}
+#   nohup ${VPC_DIR}/scripts/gurobi_presolve_solve.sh -o ${OUT} > ${OUT}/run.out 2>&1 &
 
 set -u -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -54,7 +55,7 @@ VPC_DIR="${VPC_DIR:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 INST_DIR="${HOME}/instances/original"
 PRES_DIR="${HOME}/instances/presolved_gurobi"
 SOL_DIR="${HOME}/solutions"
-OUT_DIR="${VPC_DIR}/results/2026-12-15"
+OUT_DIR="${VPC_DIR}/results/$(date +%Y-%m-%d)"
 SETS="coral,miplib2,miplib3,miplib2003,miplib2010,miplib2017,neos"
 LIST=""
 NUM_SEEDS=7
