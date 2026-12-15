@@ -22,8 +22,8 @@ Seeds: seed index k = 1..num_seeds gets Gurobi Seed = base_seed * k, as vpc does
 (BBHelper.cpp: random_seed = initial_random_seed * (run_ind + 1), with RANDOM_SEED default 628).
 
 Resuming: a job whose row exists is skipped, except a presolve or solve that ended in an error (Python or
-Gurobi exception), a solve that was interrupted or ran out of memory, and a solve that hit a time limit
-smaller than the current one (so calling again with a larger
+Gurobi exception), a solve that was interrupted or ran out of memory, and a presolve or solve that hit a
+time limit smaller than the current one (so calling again with a larger
 --timelimit reruns only those); a solve's old row, log, solution and clock files are moved to superseded/
 first. --force redoes everything.
 """
@@ -49,7 +49,7 @@ COMPRESS_EXTS = ['.gz', '.bz2', '.7z', '.zip', '.xz']
 VERSIONS = ['original', 'presolved']
 
 PRESOLVE_COLUMNS = [
-    'instance', 'set', 'status', 'error', 'presolve_time', 'work',
+    'instance', 'set', 'status', 'error', 'timelimit', 'presolve_time', 'work',
     'orig_rows', 'orig_cols', 'orig_nonzeros', 'orig_int_vars', 'orig_sense',
     'pres_rows', 'pres_cols', 'pres_nonzeros', 'pres_int_vars', 'pres_bin_vars', 'pres_sense', 'pres_objcon',
     'orig_file', 'orig_md5', 'pres_file', 'pres_md5',
@@ -96,6 +96,7 @@ class _MachineWindow:
         self.max_temp = [None, None]
         self.first_thr = [None, None]
         self.last_thr = [None, None]
+        self.n_thr = [0, 0]
         self.joules = self.secs = 0.0
         self.prev_energy = None  # (time, energy) of the previous sample with an energy value
 
@@ -112,6 +113,7 @@ class _MachineWindow:
                 if self.first_thr[k] is None:
                     self.first_thr[k] = v
                 self.last_thr[k] = v
+                self.n_thr[k] += 1
         e = vals[4]
         if e is not None and self.prev_energy is not None and e >= self.prev_energy[1] and t > self.prev_energy[0]:
             self.joules += (e - self.prev_energy[1]) / 1e6  # a negative step is a wrap-around: skipped
@@ -126,7 +128,7 @@ class _MachineWindow:
             if self.max_temp[k] is not None:
                 out[col] = self.max_temp[k] / 1000
         for k, col in ((0, 'core_throttle_delta'), (1, 'pkg_throttle_delta')):
-            if self.first_thr[k] is not None:
+            if self.n_thr[k] >= 2:  # one reading gives no growth (unknown, not 0)
                 out[col] = int(self.last_thr[k] - self.first_thr[k])
         if self.secs > 0:
             out['mean_pkg_watts'] = round(self.joules / self.secs, 1)
@@ -392,6 +394,10 @@ def sense_name(model):
 
 # ---------------------------------------------------------------- presolve
 
+class PresolveTimeLimit(Exception):
+    pass
+
+
 def cmd_presolve(args):
     import gurobipy as gp
     row = {'instance': args.name, 'set': args.set, 'orig_file': args.instance, 'seed': args.seed,
@@ -415,6 +421,10 @@ def cmd_presolve(args):
         t0 = time.perf_counter()
         p = m.presolve()
         row['presolve_time'] = time.perf_counter() - t0
+        row['timelimit'] = args.timelimit
+        if row['presolve_time'] >= 0.99 * args.timelimit:
+            # Gurobi 14 returns an empty model when presolve stops at the time limit: not a presolved model
+            raise PresolveTimeLimit(f'presolve stopped at the time limit ({row["presolve_time"]:.1f} s)')
         try:
             row['work'] = m.Work
         except (gp.GurobiError, AttributeError):
@@ -434,11 +444,14 @@ def cmd_presolve(args):
         row['error'] = f'{type(e).__name__}: {e}'.replace('\n', ' ')
         # Gurobi cannot build a presolved model when presolve finds the instance infeasible or unbounded;
         # that is an answer, not a failure, so it is not redone on resume
-        row['status'] = 'no_model' if 'Unable to create presolved model' in str(e) else 'error'
+        if isinstance(e, PresolveTimeLimit):
+            row['status'] = 'time_limit'
+        else:
+            row['status'] = 'no_model' if 'Unable to create presolved model' in str(e) else 'error'
     row['end_epoch'] = time.time()
     write_row(args.row, PRESOLVE_COLUMNS, row)
     print(f'presolve {args.set}/{args.name}: {row["status"]} {row.get("error", "")}')
-    return 0 if row['status'] != 'error' else 1
+    return 0 if row['status'] not in ('error', 'time_limit') else 1
 
 
 # ---------------------------------------------------------------- solve
@@ -638,8 +651,14 @@ def cmd_jobs(args):
             row_path = os.path.join(out, 'rows', 'presolve', s, name + '.csv')
             old = None if args.force else read_row(row_path)
             if old is not None and old.get('status') != 'error':
-                n_skip += 1
-                continue
+                try:
+                    old_tl = float(old.get('timelimit') or 'nan')
+                except ValueError:
+                    old_tl = float('nan')
+                # a presolve that hit the time limit runs again with a larger one (old rows have no timelimit)
+                if not (old.get('status') == 'time_limit' and not old_tl >= args.timelimit):
+                    n_skip += 1
+                    continue
             cmd = me + ['presolve', '--instance', path, '--set', s, '--name', name,
                         '--presolved_dir', args.presolved_dir, '--seed', '0',
                         '--row', row_path,
@@ -837,7 +856,7 @@ def cmd_finalize(args):
             info['backup'] = backup
             if not args.dry_run:
                 os.makedirs(os.path.dirname(backup), exist_ok=True)
-                shutil.move(dest, backup)  # raises (and stops finalize) rather than lose the old file
+                shutil.move(dest, backup)  # backup is a name not yet taken (unique_path)
             info['action'] = 'replaced'
         else:
             info['action'] = 'new'

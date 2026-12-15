@@ -18,7 +18,7 @@
 # Seeds: seed index k = 1..num_seeds gets Gurobi Seed = base_seed * k, as vpc does for its B&B runs.
 # Resuming: run the same command again; finished jobs are skipped, jobs that ended in an error run again.
 # With a larger -t, the solves that hit the old time limit run again too (old files go to <out_dir>/superseded/).
-# Keep the hyperthread siblings of the job CPUs (1,3,...,15 on rupert5) idle during the run: a busy
+# Keep the hyperthread siblings of the job CPUs (1,3,...,13 on rupert5 with the default -c) idle during the run: a busy
 # sibling slows the job on that core. The clock samplers run on an E-core (-k), never on a job core.
 #
 # Usage: gurobi_presolve_solve.sh [options]
@@ -105,6 +105,7 @@ export VPC_COMMIT=$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2> /dev/null)$([
 # ---- checks
 command -v parallel > /dev/null || { echo "GNU parallel not found" >&2; exit 1; }
 command -v taskset > /dev/null || { echo "taskset not found" >&2; exit 1; }
+command -v flock > /dev/null || { echo "flock not found" >&2; exit 1; }
 GRB_INFO=$("$PY" -c 'import gurobipy as gp, sys
 env = gp.Env(params={"OutputFlag": 0})
 print("gurobipy", gp.__version__, "Gurobi", ".".join(map(str, gp.gurobi.version())), "python", sys.version.split()[0])' 2>&1) \
@@ -147,7 +148,9 @@ fi
 
 # One driver per results folder: a second one would move the files of running jobs to superseded/
 exec 9> "${OUT_DIR}/.lock"
-flock -n 9 || { echo "Another gurobi_presolve_solve.sh is already running on ${OUT_DIR}" >&2; exit 1; }
+# (parallel and its jobs keep the lock if the driver is killed while they run). To refresh the solutions
+# during a run, call gurobi_presolve_solve.py finalize directly, with the same --out_dir and --sol_dir.
+flock -n 9 || { echo "Another gurobi_presolve_solve.sh, or jobs it started, still use ${OUT_DIR} (see: fuser -v ${OUT_DIR}/.lock)" >&2; exit 1; }
 
 mkdir -p "$OUT_DIR/clock"
 STAMP=$(date +%Y%m%d-%H%M%S)
@@ -176,7 +179,7 @@ run_phase() {
   [ -z "$joblist" ] && return 0
   printf '%s\n' "$joblist" | run_jobs "$ph"
   st=$?
-  if [ $st -ge 255 ]; then
+  if [ $st -gt 101 ]; then  # 255: parallel's own error; 128+n: killed by signal n
     echo "## parallel failed (status ${st}) in the ${ph} phase; stopping" >&2; exit 1
   elif [ $st -gt 0 ]; then
     echo "## $([ $st -eq 101 ] && echo 'more than 100' || echo $st) ${ph} jobs ended with an error (see their rows and ${OUT_DIR}/joblog_${ph}_${STAMP}.txt)" >&2
@@ -189,7 +192,8 @@ MACHINE_PID=""
 start_machine_sampler() {
   [ -z "$CLOCK_CPU" ] && return
   awk -v x="$INTERVAL" 'BEGIN { exit !(x + 0 > 0) }' || return
-  taskset -c "$CLOCK_CPU" "${SCRIPT_DIR}/machine_clock_log.sh" "${OUT_DIR}/clock/machine_${HOST}_${STAMP}.csv" "$CPUS" "$INTERVAL" &
+  # 9>&-: the sampler must not hold the results-folder lock (it would outlive a killed driver)
+  taskset -c "$CLOCK_CPU" "${SCRIPT_DIR}/machine_clock_log.sh" "${OUT_DIR}/clock/machine_${HOST}_${STAMP}.csv" "$CPUS" "$INTERVAL" 9>&- &
   MACHINE_PID=$!
 }
 stop_machine_sampler() { [ -n "$MACHINE_PID" ] && kill "$MACHINE_PID" 2> /dev/null; MACHINE_PID=""; }

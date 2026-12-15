@@ -91,7 +91,9 @@ rd() { V=""; [ -n "$1" ] && read -r V 2> /dev/null < "$1"; }
 [ -s "$OUT" ] || echo "epoch,cpu,khz,core_temp_mC,pkg_temp_mC,core_throttle_count,pkg_throttle_count,pkg_energy_uj" > "$OUT"
 SLEEP_PID=""
 trap 'kill $SLEEP_PID 2> /dev/null; exit 0' TERM INT
+PARENT=$PPID  # the driver (taskset execs this script); stop when it is gone, e.g. killed with -9
 while :; do
+  [ "$PARENT" -gt 1 ] && ! kill -0 "$PARENT" 2> /dev/null && exit 0
   t=${EPOCHREALTIME:-$(date +%s)}
   rd "$RAPL"; e=$V
   lines=""
