@@ -683,9 +683,22 @@ def cmd_jobs(args):
             for line in f:
                 line = line.strip()
                 if line and not line.startswith('#'):
-                    s, n = line.split('/', 1)
-                    wanted.add((s, instance_name(n) or n))
+                    # <set>/<name>; vpc's lists (e.g., original/<set>/<name>, presolved_gurobi/<set>/<name>_presolved)
+                    # also work: the last two parts are taken and _presolved is dropped
+                    parts = line.split(',')[0].strip().split('/')
+                    if len(parts) < 2:
+                        sys.exit(f'{args.list}: line {line!r} is not <set>/<name>')
+                    s, n = parts[-2], instance_name(parts[-1]) or parts[-1]
+                    if n.endswith('_presolved'):
+                        n = n[:-len('_presolved')]
+                    wanted.add((s, n))
         instances = {k: v for k, v in instances.items() if k in wanted}
+        unmatched = sorted(wanted - set(instances))
+        if unmatched:
+            shown = ' '.join(f'{s}/{n}' for s, n in unmatched[:30]) + (' ...' if len(unmatched) > 30 else '')
+            print(f'gurobi_presolve_solve.py jobs ({args.phase}): WARNING: {len(unmatched)} of {len(wanted)} '
+                  f'lines of {args.list} match no instance in {args.inst_dir} (sets {",".join(args.sets)}): '
+                  f'{shown}', file=sys.stderr)
     out = args.out_dir
     n_todo = n_skip = n_missing = 0
     lines = []
@@ -965,7 +978,7 @@ def main():
     p.add_argument('--presolved_dir', required=True)
     p.add_argument('--out_dir', required=True)
     p.add_argument('--sets', type=lambda x: x.split(','), default=DEFAULT_SETS)
-    p.add_argument('--list', help='only these instances: lines <set>/<name>')
+    p.add_argument('--list', help='only these instances: lines <set>/<name> (or vpc lists such as data/experiments/original.test)')
     p.add_argument('--num_seeds', type=int, default=7)
     p.add_argument('--base_seed', type=int, default=628)
     p.add_argument('--force', action='store_true')

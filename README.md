@@ -96,6 +96,7 @@ Keep the hyperthread siblings of the job CPUs (1, 3, ..., 13 with the default `-
 scripts/gurobi_presolve_solve.sh -d                                         # dry run
 OUT=results/$(date +%Y-%m-%d); mkdir -p $OUT && nohup scripts/gurobi_presolve_solve.sh -o $OUT > $OUT/run.out 2>&1 &
 scripts/gurobi_presolve_solve.sh -o results/<date> -t 14400                 # later: rerun only the time-limit hits
+scripts/gurobi_presolve_solve.sh -L data/experiments/strengthening.test       # only the strengthening paper's 435 instances
 ```
 Running the same command again skips finished jobs; `-h` lists the options.
 

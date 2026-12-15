@@ -29,6 +29,7 @@
 #            to resume a run on a later day, pass its folder with -o)
 #   -S LIST  sets, comma-separated (default coral,miplib2,miplib3,miplib2003,miplib2010,miplib2017,neos)
 #   -L FILE  only the instances listed in FILE, one <set>/<name> per line
+#            (vpc lists such as data/experiments/original.test also work)
 #   -n N     seeds per model (default 7)
 #   -b N     base seed (default 628, vpc's RANDOM_SEED default; seeds 628, 1256, ..., 4396)
 #   -t SEC   time limit per presolve and per solve (default 3600)
