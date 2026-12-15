@@ -126,7 +126,7 @@ tail -f ~/ip_obj_solves.out
   room to spare; set it to about (RAM − 16 GB) / jobs for rupert's actual RAM (`free -g`).
 - **CPUs.** One worker per job; with `--cpus`, worker k is pinned with `os.sched_setaffinity` to its
   own `--threads` CPUs, and Gurobi runs inside it. On the i9-13900K the even CPUs 0-14 are one
-  hardware thread on each P-core (`lscpu -e=CPU,CORE,MAXMHZ`), as in `scripts/rerun28/run_rerun.sh`.
+  hardware thread on each P-core (`lscpu -e=CPU,CORE,MAXMHZ`), as in `scripts/run_experiments.sh`.
   Timing does not matter here, only the values, so you may add E-cores for throughput (e.g.,
   `--jobs 24 --cpus 0,2,4,6,8,10,12,14,16,17,...,31`) if memory allows.
 - **Slices.** The list is sorted easiest first, so a slice gets the most instances per hour. In the
@@ -449,11 +449,11 @@ is at most 5e-8. Full-precision best known values such as n3700's `1218974.99999
 listed. Integers, `?`, `Infeasible`, `Unbounded`, and empty values are not listed. Rows marked `*`
 (best known, not proven optimal) that meet a rule are listed (26 lines), in the last tier.
 
-**Paths.** `path` is relative to the instance root, as in `scripts/rerun28/prepare_rerun.sh`
+**Paths.** `path` is relative to the instance root, as in `scripts/prepare_run.sh`
 (`<instance_dir>/<path>.mps[.gz|.bz2]`). `verified` (257 of the 356 lines) means the path appears in
 `data/batches/*.instances`, `data/batches/{original,presolved}/*.batch`, `data/experiments/*.test`,
-`data/instances/`, `scripts/rerun28/pairs.csv`, or the `filename` column of `results/saved/*.csv`
-(run on rupert); where several set directories appear, the one matching the SET column is used.
+`data/instances/`, `scripts/rerun28/pairs.csv` (since removed, issue #166), or the `filename` column of
+`results/saved/*.csv` (run on rupert); where several set directories appear, the one matching the SET column is used.
 `derived` (99 lines) means `original/<SET>/<name>`, not seen in the repository.
 
 **Why the presolved rows are separate.** The stored values of X and X_presolved are equal for all

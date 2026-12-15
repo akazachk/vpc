@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Helper for run_rerun.sh: pin_run.sh <slot> <command>
+# Helper for run_experiments.sh: pin_run.sh <slot> <command>
 # Runs <command> with bash, pinned with taskset to the <slot>-th CPU of $PIN (comma-separated),
 # or unpinned if $PIN is empty. Children (vpc, Gurobi) inherit the CPU affinity.
 slot=$1
