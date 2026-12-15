@@ -458,6 +458,9 @@ def cmd_presolve(args):
             if removed is not None and removed != 'all' and removed != (m.NumConstrs, m.NumVars):
                 raise PresolveTimeLimit(f'empty presolved model, but the log says presolve removed only '
                                         f'{removed[0]} of {m.NumConstrs} rows and {removed[1]} of {m.NumVars} columns')
+            if removed is None and m.NumVars > 0:
+                raise PresolveTimeLimit('empty presolved model, but the log does not say that presolve removed '
+                                        'every row and column')
         p.ModelName = args.name + '_presolved'
         row.update(pres_rows=p.NumConstrs, pres_cols=p.NumVars, pres_nonzeros=p.NumNZs,
                    pres_int_vars=int_vars(p), pres_bin_vars=p.NumBinVars, pres_sense=sense_name(p),
@@ -610,9 +613,10 @@ def cmd_solve(args):
                 row['first_sol'], row['first_sol_time'] = tr.first
                 row['best_sol_time'] = tr.best[1]
             else:
-                # Found before any callback (e.g., presolve solved the model): the only solution, at time 0
-                row['first_sol'], row['first_sol_time'] = m.ObjVal, 0.0
-                row['best_sol_time'] = 0.0
+                # No MIPSOL callback ran: the model has no integer variables (an LP, e.g., an emptied presolved
+                # model), so the one solution is the final one, found at the end of the solve
+                row['first_sol'], row['first_sol_time'] = m.ObjVal, m.Runtime
+                row['best_sol_time'] = m.Runtime
                 row['num_incumbents'] = 1
         # End of root: from the callbacks if B&B went past the root; otherwise the solve ended at the root
         if tr.root_done:
@@ -630,13 +634,17 @@ def cmd_solve(args):
             if m.SolCount > 0:
                 row['root_end_incumbent'] = m.ObjVal
                 row['root_end_incumbent_time'] = row['best_sol_time']
-        # Gurobi's .mst lists only integer variables: with none (empty or pure LP model) it would be a bare header
-        if m.SolCount > 0 and m.NumIntVars > 0:
+        # Gurobi's .mst lists only integer and SOS variables: with none (empty or pure LP model) it would be a
+        # bare header, so it is not kept
+        if m.SolCount > 0 and m.IsMIP:
             os.makedirs(os.path.dirname(args.mst), exist_ok=True)
             tmp = os.path.join(os.path.dirname(args.mst), '.tmp_' + os.path.basename(args.mst))
             m.write(tmp)
-            os.replace(tmp, args.mst)
-            row['mst_file'] = args.mst
+            if mst_has_values(tmp):
+                os.replace(tmp, args.mst)
+                row['mst_file'] = args.mst
+            else:
+                os.remove(tmp)
     except Exception as e:  # noqa: BLE001 (any Gurobi or file error goes in the row)
         row['status'] = 'ERROR'
         row['error'] = f'{type(e).__name__}: {e}'.replace('\n', ' ')
@@ -808,6 +816,18 @@ def mst_has_values(path):
         return any(line.split('#', 1)[0].strip() for line in f)
 
 
+def no_values(info, dest, sol_dir, sol_set, stamp, dry_run):
+    """No solution values to save; a header-only file left at dest by an earlier version moves to the backup."""
+    info['action'] = 'no_values'
+    if os.path.isfile(dest) and not mst_has_values(dest):
+        backup = unique_path(os.path.join(sol_dir, f'backup_{stamp}', sol_set, os.path.basename(dest)))
+        info['backup'] = backup
+        info['action'] = 'no_values_moved_empty_old' if not dry_run else 'would_no_values_moved_empty_old'
+        if not dry_run:
+            os.makedirs(os.path.dirname(backup), exist_ok=True)
+            shutil.move(dest, backup)
+
+
 def unique_path(path):
     """path, or path with .1, .2, ... added before .mst.gz if that name is taken (never overwrite a backup)."""
     if not os.path.exists(path):
@@ -857,7 +877,7 @@ def cmd_finalize(args):
     stamp = datetime.date.today().isoformat()
     groups = {}
     for r in rows:
-        if r.get('best_sol') not in (None, ''):
+        if r.get('best_sol') not in (None, '') and r['status'] != 'ERROR':  # an ERROR row may have no .mst
             groups.setdefault((r['set'], r['instance'], r['version']), []).append(r)
     sol_rows = []
     for (s, name, version), rs in sorted(groups.items()):
@@ -869,7 +889,7 @@ def cmd_finalize(args):
                 'objective': best['best_sol'], 'any_optimal': any(r['status'] == 'OPTIMAL' for r in rs),
                 'dest': dest, 'action': '', 'old_objective': '', 'backup': ''}
         if not best.get('mst_file'):  # no integer variables (e.g., empty presolved model): no .mst written
-            info['action'] = 'no_values'
+            no_values(info, dest, args.sol_dir, s, stamp, args.dry_run)
             sol_rows.append(info)
             continue
         if not os.path.isfile(best['mst_file']):
@@ -877,7 +897,7 @@ def cmd_finalize(args):
             sol_rows.append(info)
             continue
         if not mst_has_values(best['mst_file']):  # e.g., from an empty presolved model: nothing to keep
-            info['action'] = 'no_values'
+            no_values(info, dest, args.sol_dir, s, stamp, args.dry_run)
             sol_rows.append(info)
             continue
         if os.path.exists(dest):
