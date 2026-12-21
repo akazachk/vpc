@@ -184,7 +184,10 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
         continue;
       }
       int howDissimilar = 2;
-      const CoinShallowPackedVector vec1 = this->prlpData->constraints[r1];
+      // Test for duplicate indices off: a moved CoinPackedVector (CoinUtils 71f66f31) has the test on again,
+      // and testing here builds a std::set for every pair in this quadratic loop
+      const CoinPackedVector& con1 = this->prlpData->constraints[r1];
+      const CoinShallowPackedVector vec1(con1.getNumElements(), con1.getIndices(), con1.getElements(), false);
       const double rhs1 = this->prlpData->rhs[r1];
       // Iterate through previous points until bottom or the orthogonality is different
       for (int p2 = p1 - 1; p2 >= 0; p2--) {
@@ -197,7 +200,8 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
           break;
         }
         const int r2 = rowOfPoint[ind2];
-        const CoinShallowPackedVector vec2 = this->prlpData->constraints[r2];
+        const CoinPackedVector& con2 = this->prlpData->constraints[r2];
+        const CoinShallowPackedVector vec2(con2.getNumElements(), con2.getIndices(), con2.getElements(), false);
         const double rhs2 = this->prlpData->rhs[r2];
         // Ensure constants line up
         if (!((greaterThanVal(rhs1, 0.) && greaterThanVal(rhs2, 0.))
@@ -228,7 +232,10 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
       }
       const int ind1 = sortIndexRays[p1];
       const int r1 = rowOfRay[ind1];
-      const CoinShallowPackedVector vec1 = this->prlpData->constraints[r1];
+      // Test for duplicate indices off: a moved CoinPackedVector (CoinUtils 71f66f31) has the test on again,
+      // and testing here builds a std::set for every pair in this quadratic loop
+      const CoinPackedVector& con1 = this->prlpData->constraints[r1];
+      const CoinShallowPackedVector vec1(con1.getNumElements(), con1.getIndices(), con1.getElements(), false);
       const double rhs1 = this->prlpData->rhs[r1];
       const double ortho1 = objDepthRays[ind1];
       int howDissimilar = 2;
@@ -243,7 +250,8 @@ CglVPC::ExitReason PRLP::setup(const double scale) {
           break;
         }
         const int r2 = rowOfRay[ind2];
-        const CoinShallowPackedVector vec2 = this->prlpData->constraints[r2];
+        const CoinPackedVector& con2 = this->prlpData->constraints[r2];
+        const CoinShallowPackedVector vec2(con2.getNumElements(), con2.getIndices(), con2.getElements(), false);
         const double rhs2 = this->prlpData->rhs[r2];
         howDissimilar = isRowDifferent(&vec1, rhs1, &vec2, rhs2, owner->params.get(doubleConst::DIFFEPS));
         if (howDissimilar == -1) {

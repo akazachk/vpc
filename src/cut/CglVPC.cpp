@@ -488,19 +488,23 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
       std::vector<double> vals;
       indices.reserve(solver->getNumCols());
       vals.reserve(solver->getNumCols());
+      // Keep only the nonzero objective coefficients (#111). Exact zeros only: dropping a small nonzero
+      // coefficient could make the cut invalid when its variable has a wide range
       for (int i = 0; i < solver->getNumCols(); i++) {
-        if (!isVal(solver->getObjCoefficients()[i], probData.EPS)) {
+        if (solver->getObjCoefficients()[i] != 0.) {
           indices.push_back(i);
           vals.push_back(solver->getObjCoefficients()[i]);
         }
       }
-      objCut.setRow(indices.size(), indices.data(), vals.data(), false);
-      double offset = 0.;
-      solver->getDblParam(OsiDblParam::OsiObjOffset, offset);
-      objCut.setLb(integer_obj + offset);
-      this->curr_disj_id = (this->disjunctionSet != NULL) ? this->disjunctionSet->integer_obj_disj : 0;
-      addCut(objCut, cuts, CutType::OPTIMALITY_CUT,
-          ObjectiveType::OBJ_CUT, curr_disj_id); // amk: if disj_id is -1 here, it may cause issues
+      if (!indices.empty()) { // with no objective, there is no objective cut
+        objCut.setRow(indices.size(), indices.data(), vals.data(), false);
+        double offset = 0.;
+        solver->getDblParam(OsiDblParam::OsiObjOffset, offset);
+        objCut.setLb(integer_obj + offset);
+        this->curr_disj_id = (this->disjunctionSet != NULL) ? this->disjunctionSet->integer_obj_disj : 0;
+        addCut(objCut, cuts, CutType::OPTIMALITY_CUT,
+            ObjectiveType::OBJ_CUT, curr_disj_id); // amk: if disj_id is -1 here, it may cause issues
+      }
     } // exit out early if integer-optimal solution found
     if (status != CglVPC::ExitReason::SUCCESS_EXIT) {
       finish(status);
@@ -786,6 +790,8 @@ void CglVPC::getProblemData(
     probData.rowOfOrigNBVar.resize(numCols, -1);
   }
 
+  int num_ranged_slacks_between_bounds = 0; // nonbasic slacks of ranged rows that are at neither bound
+
   // Get the basic and nonbasic original variable info
   // Note that fixed nonbasic variables might not need to be added to the nonbasic index vector
   // since they do not correspond to any rays...
@@ -839,6 +845,14 @@ void CglVPC::getProblemData(
       // The -1 is to prevent the conflict of the 0th nb var and var basic in row 0
       probData.rowOfVar[var] -= probData.NBVarIndex.size();
       probData.NBVarIndex.push_back(var);
+
+      // The complemented nonbasic space (see nbspace.hpp) assumes that the slack of a nonbasic ranged row
+      // is at one of the row's bounds; one that is free or superbasic is treated as at the row upper bound
+      const int row = var - numCols;
+      if (!origProbData && row >= 0 && solver->getRowSense()[row] == 'R'
+          && !isNonBasicUBSlack(solver, row) && !isNonBasicLBSlack(solver, row)) {
+        num_ranged_slacks_between_bounds++;
+      }
     } else {
       // Quick check that basic slack vars are basic in their row
       const int row = var - numCols;
@@ -857,6 +871,13 @@ void CglVPC::getProblemData(
       }
     }
   } // loop over variables
+
+  if (num_ranged_slacks_between_bounds > 0) {
+    warning_msg(warnstring,
+        "CglVPC::getProblemData: %d ranged row(s) have a nonbasic slack that is at neither of the row's bounds (free or superbasic status); "
+        "these are treated as at the row upper bound, so cuts may be invalid.\n",
+        num_ranged_slacks_between_bounds);
+  }
 
   // May also need to save rays of C1, where the coefficients of inv(B) * A
   // are sometimes negated because we have

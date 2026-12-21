@@ -19,6 +19,7 @@ TmpDebug/
 TmpRelease/
 .DS_Store
 *.csv*
+!scripts/ip_obj/rounded_instances.csv
 nohup.out
 data/instances/*
 *.mps*

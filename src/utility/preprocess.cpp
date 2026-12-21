@@ -49,7 +49,7 @@ void performCleaning(
     /// cleaned instance will be saved to filename_stub + "_presolved"/"_cleaned"
     /// (depending on if \p CLEANING_MODE = 1 or 2)
     const std::string& filename_stub,
-    /// IP optimal value
+    /// IP optimal value, in the sense of the instance file (#141)
     const double ip_obj,
     /// 0: no cleaning, 1: clean using preprocessing of CPLEX/Gurobi, 2: also clean with cleanProblem()
     const int CLEANING_MODE,
@@ -196,7 +196,9 @@ void performCleaning(
   const int cleanedNumCols = cleanedSolver->getNumCols();
   const int cleanedNumRows = cleanedSolver->getNumRows();
   const int cleanedNumNonZero = cleanedSolver->getMatrixByRow()->getNumElements();
-  const double cleanedLPOpt = (cleanedNumNonZero > 0) ? cleanedSolver->getObjValue() : ip_obj;
+  // The LP values are in the minimization sense, ip_obj in the file's sense (#141)
+  const double min_sense_ip_obj = isInfinity(std::abs(ip_obj)) ? ip_obj : params.file_obj_sense * ip_obj;
+  const double cleanedLPOpt = (cleanedNumNonZero > 0) ? cleanedSolver->getObjValue() : min_sense_ip_obj;
 
   // Set up new BBInfos
   SummaryBBInfo cleaned_info;
@@ -223,7 +225,7 @@ void performCleaning(
   } // check if any cleaning was performed
   else if (cleanedNumNonZero == 0) {
     warning_msg(warnstring, "Presolve left an empty problem.\n");
-    presolvedLPOpt = ip_obj;
+    presolvedLPOpt = min_sense_ip_obj;
 //    initializeBBInfo(cleanedBBInfo, ip_obj);
   } // check if cleaning yielded an empty problem
   else {
