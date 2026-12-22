@@ -42,6 +42,10 @@ public:
 #ifdef USE_COIN
   CoinWarmStart* basis = NULL; ///< optional: saved basis for this term (to enable quick warm start)
   std::vector<OsiRowCut> ineqs; ///< optional: inequalities to add aside from changed bounds
+  /// optional: for each inequality in #ineqs (assumed to be in >= form), a lower bound on its activity
+  /// that is valid for all feasible solutions (not only those in this term); used when strengthening cuts;
+  /// either empty (not available) or of the same size as #ineqs
+  std::vector<double> ineqs_lb;
 #endif
 
   /// @brief Default constructor

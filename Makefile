@@ -170,6 +170,7 @@ SOURCES = \
     cut/PRLP.cpp \
     disjunction/Disjunction.cpp \
     disjunction/PartialBBDisjunction.cpp \
+    disjunction/GomoryBBDisjunction.cpp \
     disjunction/SplitDisjunction.cpp \
     disjunction/VPCDisjunction.cpp
 

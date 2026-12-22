@@ -15,6 +15,7 @@ using namespace VPCParametersNamespace;
 
 // Disjunctions
 #include "PartialBBDisjunction.hpp"
+#include "GomoryBBDisjunction.hpp"
 #include "SplitDisjunction.hpp"
 
 CglVPC::ExitReason setDisjunctions(
@@ -26,7 +27,7 @@ CglVPC::ExitReason setDisjunctions(
     if (params.get(intParam::DISJ_TERMS) < 2) {
       return CglVPC::ExitReason::NO_DISJUNCTION_EXIT;
     }
-    PartialBBDisjunction* disj = new PartialBBDisjunction(params);
+    PartialBBDisjunction* disj = newPartialBBDisjunction(params);
     DisjExitReason status = disj->prepareDisjunction(si);
     disjSet->addDisjunction(disj);
     if (disj) { delete disj; }

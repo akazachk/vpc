@@ -1345,6 +1345,7 @@ int processArgs(int argc, char** argv) {
       {"partial_bb_strategy",   required_argument, 0, 's'},
       {"partial_bb_num_strong", required_argument, 0, 'S'},
       {"partial_bb_keep_pruned",required_argument, 0, 'S'*'1'},
+      {"partial_bb_gomory_splits",required_argument, 0, 'S'*'2'},
       {"partial_bb_timelimit",  required_argument, 0, 'T'},
       {"preprocess",            required_argument, 0, 'p'*'1'},
       {"random_seed",           required_argument, 0, 'r'*'1'},
@@ -1745,6 +1746,16 @@ int processArgs(int argc, char** argv) {
                   params.set(param, val);
                   break;
                 }
+      case 'S'*'2': {
+                  int val;
+                  intParam param = intParam::PARTIAL_BB_GOMORY_SPLITS;
+                  if (!parseInt(optarg, val)) {
+                    error_msg(errorstring, "Error reading %s. Given value: %s.\n", params.name(param).c_str(), optarg);
+                    exit(1);
+                  }
+                  params.set(param, val);
+                  break;
+                }
       case 'T': {
                   double val;
                   doubleParam param = doubleParam::PARTIAL_BB_TIMELIMIT;
@@ -1981,6 +1992,7 @@ int processArgs(int argc, char** argv) {
                 helpstring += "\n# Partial branch-and-bound options #\n";
                 helpstring += "-s strategy, --partial_bb_strategy=strategy\n\tPartial branch-and-bound strategy; this is a complicated parameter, and the user should check params.hpp for the description.\n";
                 helpstring += "-S num strong, --partial_bb_num_strong=num strong\n\tNumber of candidates for strong branching to consider during the creation of the partial branch-and-bound tree.\n";
+                helpstring += "--partial_bb_gomory_splits=rule\n\tWhich splits the partial branch-and-bound tree may branch on. 0: variable splits (tree from Cbc); 1: variable splits (own tree); 2: variable splits and Gomory splits; 3: Gomory splits only.\n";
                 helpstring += "-T num seconds, --partial_bb_timelimit=num seconds\n\tTotal number of seconds allotted for generating the partial branch-and-bound tree.\n";
                 helpstring += "--tikz=[GEN_TIKZ_STRING | GEN_TIKZ_STRING_WITH_VPCS | ... ]\n\tWhether to generate code that prints tree used in partial b&b tree.\n";
                 helpstring += "\n# Objective options #\n";

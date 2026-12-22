@@ -26,6 +26,7 @@ using namespace VPCParametersNamespace;
 
 // Various pre-built disjunction options
 #include "PartialBBDisjunction.hpp"
+#include "GomoryBBDisjunction.hpp"
 #include "SplitDisjunction.hpp"
 
 #ifdef TRACE
@@ -307,7 +308,7 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
       printf(
           "\n## Starting VPC generation from partial branch-and-bound tree with up to %d disjunctive terms. ##\n",
           params.get(intParam::DISJ_TERMS));
-      this->disjunction = new PartialBBDisjunction(this->params);
+      this->disjunction = newPartialBBDisjunction(this->params);
       this->disjunction->id = 0;
       dynamic_cast<PartialBBDisjunction*>(this->disjunction)->num_rounds = this->num_rounds;
       dynamic_cast<PartialBBDisjunction*>(this->disjunction)->timer = &timer;
@@ -330,7 +331,7 @@ void CglVPC::generateCuts(const OsiSolverInterface& si, OsiCuts& cuts, const Cgl
 
       this->disjunctionSet = new DisjunctionSet;
       for (const int curr_num_terms : disjOptions) {
-        Disjunction* disj = new PartialBBDisjunction(this->params);
+        Disjunction* disj = newPartialBBDisjunction(this->params);
         dynamic_cast<PartialBBDisjunction*>(disj)->params.set(intParam::DISJ_TERMS, curr_num_terms);
         dynamic_cast<PartialBBDisjunction*>(disj)->num_rounds = this->num_rounds;
         dynamic_cast<PartialBBDisjunction*>(disj)->timer = &timer;
