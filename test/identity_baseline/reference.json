@@ -1,10 +1,10 @@
 {
- "created": "2026-12-21 20:44:08",
+ "created": "2026-12-22 02:49:53",
  "options": "--optfile=data/ip_obj.csv --rounds=1 -t 600 --bb_runs=2 --bb_mode=11 --bb_strategy=530",
  "pairs": {
   "bm23_d32": {
    "cut_digests": {
-    "03c38f11de9d92264ce9e309d847f92028ebeda7506f7362226e51cdbfeedea6": 10
+    "03c38f11de9d92264ce9e309d847f92028ebeda7506f7362226e51cdbfeedea6": 30
    },
    "depth": 32,
    "errors": [],
@@ -118,7 +118,7 @@
   },
   "bm23_d8": {
    "cut_digests": {
-    "6f8b8e3c1df66b8c83f47f28d0aeb0e0421b86038b71f6c9f2e8f8f1bbd34c01": 10
+    "6f8b8e3c1df66b8c83f47f28d0aeb0e0421b86038b71f6c9f2e8f8f1bbd34c01": 30
    },
    "depth": 8,
    "errors": [],
@@ -232,8 +232,8 @@
   },
   "dcmulti_d2": {
    "cut_digests": {
-    "07eea4892f9e6ea19dc6ffe2cc4da47d0842bcd1c74f1280f7878152b90988a9": 2,
-    "09042d79e1f660b033ef2548020d0aeea687dac1e5b4726768478a2e9b7572e3": 8
+    "07eea4892f9e6ea19dc6ffe2cc4da47d0842bcd1c74f1280f7878152b90988a9": 5,
+    "09042d79e1f660b033ef2548020d0aeea687dac1e5b4726768478a2e9b7572e3": 25
    },
    "depth": 2,
    "errors": [],
@@ -348,17 +348,16 @@
   },
   "dcmulti_d32": {
    "cut_digests": {
-    "d7deb0adebb14fb3587368466e8601ad4d9a84c9e10d58cdfb7d09c74aa92686": 10
+    "8b094f9305db410ca88902095ac2ad6f497a838e61ba2aade11409a77e6fb207": 8,
+    "d7deb0adebb14fb3587368466e8601ad4d9a84c9e10d58cdfb7d09c74aa92686": 22
    },
    "depth": 32,
    "errors": [],
    "instance": "dcmulti",
-   "status": "stable",
+   "status": "unstable",
    "values": {
     "BB INFO/BEST REF NODES": "8879",
-    "BB INFO/BEST REF+V NODES": "4784",
     "BB INFO/FIRST REF NODES": "9368",
-    "BB INFO/FIRST REF+V NODES": "6508",
     "BOUND INFO/BEST DISJ OBJ": "187118.46133603245834819973",
     "BOUND INFO/GMIC OBJ": "",
     "BOUND INFO/IP OBJ": "188182.00000000000000000000",
@@ -367,11 +366,8 @@
     "BOUND INFO/NUM CHANGED ROOT BOUNDS": "0",
     "BOUND INFO/NUM GMIC": "0",
     "BOUND INFO/NUM L&PC": "0",
-    "BOUND INFO/NUM VPC": "2",
     "BOUND INFO/ROOT OBJ": "183975.53969317526207305491",
     "BOUND INFO/UNSTR GMIC OBJ": "",
-    "BOUND INFO/VPC OBJ": "184778.47672888953820802271",
-    "BOUND INFO/VPC+GMIC OBJ": "184778.47672888953820802271",
     "BOUND INFO/WORST DISJ OBJ": "209925.27475066648912616074",
     "FULL BB INFO/ALL REF BOUND": "188182.00000000000000000000;188181.99999999997089616954",
     "FULL BB INFO/ALL REF ITERS": "77778;57423",
@@ -380,10 +376,7 @@
     "FULL BB INFO/ALL REF ROOT_ITERS": "199;176",
     "FULL BB INFO/ALL REF ROOT_PASSES": "1;1",
     "FULL BB INFO/ALL REF+V BOUND": "188182.00000000000000000000;188181.99999999997089616954",
-    "FULL BB INFO/ALL REF+V ITERS": "62713;32886",
-    "FULL BB INFO/ALL REF+V NODES": "6508;4784",
     "FULL BB INFO/ALL REF+V OBJ": "188182.00000000000000000000;188181.99999999997089616954",
-    "FULL BB INFO/ALL REF+V ROOT_ITERS": "77;84",
     "FULL BB INFO/ALL REF+V ROOT_PASSES": "2;2",
     "FULL BB INFO/AVG REF BOUND": "188182.00000000000000000000",
     "FULL BB INFO/AVG REF ITERS": "67600",
@@ -392,10 +385,7 @@
     "FULL BB INFO/AVG REF ROOT_ITERS": "187",
     "FULL BB INFO/AVG REF ROOT_PASSES": "1",
     "FULL BB INFO/AVG REF+V BOUND": "188182.00000000000000000000",
-    "FULL BB INFO/AVG REF+V ITERS": "47799",
-    "FULL BB INFO/AVG REF+V NODES": "5646",
     "FULL BB INFO/AVG REF+V OBJ": "188182.00000000000000000000",
-    "FULL BB INFO/AVG REF+V ROOT_ITERS": "80",
     "FULL BB INFO/AVG REF+V ROOT_PASSES": "2",
     "FULL BB INFO/BEST REF BOUND": "188182.00000000000000000000",
     "FULL BB INFO/BEST REF ITERS": "57423",
@@ -404,10 +394,7 @@
     "FULL BB INFO/BEST REF ROOT_ITERS": "176",
     "FULL BB INFO/BEST REF ROOT_PASSES": "1",
     "FULL BB INFO/BEST REF+V BOUND": "188182.00000000000000000000",
-    "FULL BB INFO/BEST REF+V ITERS": "32886",
-    "FULL BB INFO/BEST REF+V NODES": "4784",
     "FULL BB INFO/BEST REF+V OBJ": "188181.99999999997089616954",
-    "FULL BB INFO/BEST REF+V ROOT_ITERS": "77",
     "FULL BB INFO/BEST REF+V ROOT_PASSES": "2",
     "FULL BB INFO/FIRST REF BOUND": "188182.00000000000000000000",
     "FULL BB INFO/FIRST REF ITERS": "77778",
@@ -416,10 +403,7 @@
     "FULL BB INFO/FIRST REF ROOT_ITERS": "199",
     "FULL BB INFO/FIRST REF ROOT_PASSES": "1",
     "FULL BB INFO/FIRST REF+V BOUND": "188182.00000000000000000000",
-    "FULL BB INFO/FIRST REF+V ITERS": "62713",
-    "FULL BB INFO/FIRST REF+V NODES": "6508",
     "FULL BB INFO/FIRST REF+V OBJ": "188182.00000000000000000000",
-    "FULL BB INFO/FIRST REF+V ROOT_ITERS": "77",
     "FULL BB INFO/FIRST REF+V ROOT_PASSES": "2",
     "PARAM INFO/away": "1.000e-03",
     "PARAM INFO/bb_mode": "11",
@@ -458,12 +442,30 @@
     "PARAM INFO/verbosity": "0",
     "WRAP UP INFO/ExitReason": "SUCCESS"
    },
-   "varying_columns": []
+   "varying_columns": [
+    "BB INFO/BEST REF+V NODES",
+    "BB INFO/FIRST REF+V NODES",
+    "BOUND INFO/NUM VPC",
+    "BOUND INFO/VPC OBJ",
+    "BOUND INFO/VPC+GMIC OBJ",
+    "FULL BB INFO/ALL REF+V ITERS",
+    "FULL BB INFO/ALL REF+V NODES",
+    "FULL BB INFO/ALL REF+V ROOT_ITERS",
+    "FULL BB INFO/AVG REF+V ITERS",
+    "FULL BB INFO/AVG REF+V NODES",
+    "FULL BB INFO/AVG REF+V ROOT_ITERS",
+    "FULL BB INFO/BEST REF+V ITERS",
+    "FULL BB INFO/BEST REF+V NODES",
+    "FULL BB INFO/BEST REF+V ROOT_ITERS",
+    "FULL BB INFO/FIRST REF+V ITERS",
+    "FULL BB INFO/FIRST REF+V NODES",
+    "FULL BB INFO/FIRST REF+V ROOT_ITERS"
+   ]
   },
   "dcmulti_d8": {
    "cut_digests": {
-    "229edfa9a8e8b476e820d17d9f8b3c98d3620f16c31a9d3f8d1dd8f472b6061a": 9,
-    "6642d2ef6f6d03bd4cdc3aef6b8a676fa44a6624abac7468d7946923fb2de071": 1
+    "229edfa9a8e8b476e820d17d9f8b3c98d3620f16c31a9d3f8d1dd8f472b6061a": 24,
+    "6642d2ef6f6d03bd4cdc3aef6b8a676fa44a6624abac7468d7946923fb2de071": 6
    },
    "depth": 8,
    "errors": [],
@@ -578,7 +580,7 @@
   },
   "egout_d32": {
    "cut_digests": {
-    "6b1a796b731b5528f3ae1b1e2a4945dc9c3fd91ed9172559112a21b5438835c5": 10
+    "6b1a796b731b5528f3ae1b1e2a4945dc9c3fd91ed9172559112a21b5438835c5": 30
    },
    "depth": 32,
    "errors": [],
@@ -692,7 +694,7 @@
   },
   "egout_d8": {
    "cut_digests": {
-    "789754216bb918a55de9587d1f576eb0bbd4e5170e9ea7b6e18361b37df15217": 10
+    "789754216bb918a55de9587d1f576eb0bbd4e5170e9ea7b6e18361b37df15217": 30
    },
    "depth": 8,
    "errors": [],
@@ -806,7 +808,7 @@
   },
   "lseu_d32": {
    "cut_digests": {
-    "eef665a55a0cef3d0038762ecc7bf5d63cd85168fcbe9cdbbf6904ebdc041095": 10
+    "eef665a55a0cef3d0038762ecc7bf5d63cd85168fcbe9cdbbf6904ebdc041095": 30
    },
    "depth": 32,
    "errors": [],
@@ -920,7 +922,7 @@
   },
   "lseu_d8": {
    "cut_digests": {
-    "ff6d5c98af3aaf2cd2fb19ff11fcaaf31a6135ee83d513b3caac251b50312ab1": 10
+    "ff6d5c98af3aaf2cd2fb19ff11fcaaf31a6135ee83d513b3caac251b50312ab1": 30
    },
    "depth": 8,
    "errors": [],
@@ -1034,7 +1036,7 @@
   },
   "misc03_d32": {
    "cut_digests": {
-    "b3c5ce9d29507250748621ba64cfbf04dc36f099011bd07c81bccf3689e03627": 10
+    "b3c5ce9d29507250748621ba64cfbf04dc36f099011bd07c81bccf3689e03627": 30
    },
    "depth": 32,
    "errors": [],
@@ -1148,7 +1150,7 @@
   },
   "misc03_d8": {
    "cut_digests": {
-    "3d8b180821a6d83802c209f21f5a73e3559618b0f8fdafe89455bb6b1d5d65ba": 10
+    "3d8b180821a6d83802c209f21f5a73e3559618b0f8fdafe89455bb6b1d5d65ba": 30
    },
    "depth": 8,
    "errors": [],
@@ -1262,7 +1264,7 @@
   },
   "mod008_d32": {
    "cut_digests": {
-    "855b0f9d6e31688cc76fe87bd3f62d70219220f181f0c5da133d91c8816f30be": 10
+    "855b0f9d6e31688cc76fe87bd3f62d70219220f181f0c5da133d91c8816f30be": 30
    },
    "depth": 32,
    "errors": [],
@@ -1376,7 +1378,7 @@
   },
   "mod008_d8": {
    "cut_digests": {
-    "65de98ef8b390844b80038b6ff7beab7f5870e014c54923f45d8cddbea00014f": 10
+    "65de98ef8b390844b80038b6ff7beab7f5870e014c54923f45d8cddbea00014f": 30
    },
    "depth": 8,
    "errors": [],
@@ -1490,7 +1492,7 @@
   },
   "p0033_d2": {
    "cut_digests": {
-    "dc8f140ae5b5818de39a67fb3f2ba47b57c95eadfbcbcf18691069a92dd87ecb": 10
+    "dc8f140ae5b5818de39a67fb3f2ba47b57c95eadfbcbcf18691069a92dd87ecb": 30
    },
    "depth": 2,
    "errors": [],
@@ -1604,7 +1606,7 @@
   },
   "p0033_d32": {
    "cut_digests": {
-    "c0a0e3bb282ec7b96e0ca91e1c51e0ad405e308d84037b08cdb588d8c2b53634": 10
+    "c0a0e3bb282ec7b96e0ca91e1c51e0ad405e308d84037b08cdb588d8c2b53634": 30
    },
    "depth": 32,
    "errors": [],
@@ -1718,7 +1720,7 @@
   },
   "p0033_d8": {
    "cut_digests": {
-    "3015782786913fc6b586ff84b53e70a828da664fd171461db0ac191e53b2a63f": 10
+    "3015782786913fc6b586ff84b53e70a828da664fd171461db0ac191e53b2a63f": 30
    },
    "depth": 8,
    "errors": [],
@@ -1832,8 +1834,8 @@
   },
   "p0201_d32": {
    "cut_digests": {
-    "1911748589c3fda18c638c41ef011cd35a39ff33e30e8b8ac530fb5af6769db8": 8,
-    "8e1ad254ee9c088d6384b6cd9c69b5b6663077849ec84b3589330abc272ee04d": 2
+    "1911748589c3fda18c638c41ef011cd35a39ff33e30e8b8ac530fb5af6769db8": 24,
+    "8e1ad254ee9c088d6384b6cd9c69b5b6663077849ec84b3589330abc272ee04d": 6
    },
    "depth": 32,
    "errors": [],
@@ -1949,7 +1951,7 @@
   "p0201_d8": {
    "cut_digests": {
     "1d31432acf8e42357c5cb2167c73549cf7207f57980e56fef7e829ac509fbeab": 1,
-    "9ec011164dd8b19529b52b5027ba77626032a00e2438f12cfe3b7c3a162223cf": 9
+    "9ec011164dd8b19529b52b5027ba77626032a00e2438f12cfe3b7c3a162223cf": 29
    },
    "depth": 8,
    "errors": [],
@@ -2064,7 +2066,7 @@
   },
   "p0282_d32": {
    "cut_digests": {
-    "e0ef3f1b591c8f88fca442490dd9d4d34799f0a182d37113ad5498c70bbf541f": 10
+    "e0ef3f1b591c8f88fca442490dd9d4d34799f0a182d37113ad5498c70bbf541f": 30
    },
    "depth": 32,
    "errors": [],
@@ -2178,7 +2180,7 @@
   },
   "p0282_d8": {
    "cut_digests": {
-    "102dece38f67a853db276f6e23ff1eac67dd3d22393890375449118f50ff1d2d": 10
+    "102dece38f67a853db276f6e23ff1eac67dd3d22393890375449118f50ff1d2d": 30
    },
    "depth": 8,
    "errors": [],
@@ -2292,7 +2294,7 @@
   },
   "stein27_d32": {
    "cut_digests": {
-    "34e9ec741e488fe68f2751c982dfb1033ea14e4fba4b4a66eb2dad0700b6c277": 10
+    "34e9ec741e488fe68f2751c982dfb1033ea14e4fba4b4a66eb2dad0700b6c277": 30
    },
    "depth": 32,
    "errors": [],
@@ -2406,7 +2408,7 @@
   },
   "stein27_d8": {
    "cut_digests": {
-    "ee12930caf5dc528cee026b27fc839a08edfe7edad54ce89f52dca0f13e4ab1e": 10
+    "ee12930caf5dc528cee026b27fc839a08edfe7edad54ce89f52dca0f13e4ab1e": 30
    },
    "depth": 8,
    "errors": [],
@@ -2519,7 +2521,7 @@
    "varying_columns": []
   }
  },
- "repeats": 10,
+ "repeats": 30,
  "versions": {
   "cbc_version": "#4ef9eb6",
   "clp_version": "#aab2465",
