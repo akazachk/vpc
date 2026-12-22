@@ -23,7 +23,9 @@ void initializeSolver(OsiSolverInterface* &solver,
         0,
 #endif
     const double TIMELIMIT = std::numeric_limits<double>::max(),
-    FILE* logfile = NULL);
+    FILE* logfile = NULL,
+    /// [out] if not NULL, the objective sense of the file (1: minimize, -1: maximize) before it is made a minimization
+    double* const file_obj_sense = NULL);
 
 /// @brief Get objective offset (with COIN-OR, \link OsiSolverInterface::getObjValue() \endlink + #getObjOffset() = dot product between \link OsiSolverInterface::getColSolution() \endlink and \link OsiSolverInterface::getObjCoefficients \endlink)
 double getObjOffset(const OsiSolverInterface* const solver);

@@ -32,6 +32,21 @@
 
 using namespace VPCParametersNamespace;
 
+namespace {
+/// @brief Value of CbcEventHandler::progress if this Cbc has it, and -1 otherwise
+/// @details Cbc master added CbcEventHandler::progress on 2026-10-16 (coin-or/Cbc@b20498e);
+/// older Cbc versions (e.g., 2.10) do not have it, so detect it at compile time instead of naming it directly
+template <typename T>
+constexpr auto progressEventValue(int) -> decltype(static_cast<int>(T::progress)) {
+  return static_cast<int>(T::progress);
+}
+template <typename T>
+constexpr int progressEventValue(long) {
+  return -1;
+}
+constexpr int kCbcProgressEvent = progressEventValue<CbcEventHandler>(0);
+} // namespace
+
 /**
  * @details Set statistics when a child will be counted.
  * The ids and node numbers matching correctly with Cbc's statistics strongly depends on where we call this from.
@@ -423,12 +438,24 @@ CbcEventHandler* VPCEventHandler::clone() const {
       *! Having generated cuts, allows user to think. // amk: added in Cbc 2.10
       generatedCuts,
       *! End of search.
-      endSearch
+      endSearch,
+      *! amk: Cbc master also has startUp, afterRootCuts, and (since 2026-10-16) progress.
+      *! amk: progress is fired on incumbents, dual bound changes, and a 1 s heartbeat; if the handler returns stop,
+      *! amk: Cbc ends the search (sayEventHappened) with status 1 (secondary status 5) instead of 5,
+      *! amk: so we always return noAction for it (issue #103). After our own stop at treeStatus, Cbc still processes one more node,
+      *! amk: and an incumbent found there (e.g., in strong branching) fires progress.
     } ;
  */
 CbcEventHandler::CbcAction
 VPCEventHandler::event(CbcEvent whichEvent) {
 //  printf("\n####################### WHERE FROM: %d #######\n", (int) whichEvent);
+  // Cbc's progress event is informational for us: ignore it, and never answer it with stop.
+  // A stop returned for it makes Cbc report status 1 instead of 5 (user event),
+  // and then PartialBBDisjunction::prepareDisjunction discards the partial tree we saved (issue #103).
+  if (static_cast<int>(whichEvent) == kCbcProgressEvent) {
+    return CbcEventHandler::CbcAction::noAction;
+  }
+
   if (reachedEnd_ || numLeafNodes_ >= maxNumLeafNodes_) {
     return CbcEventHandler::CbcAction::stop;
   }
@@ -831,14 +858,14 @@ VPCEventHandler::event(CbcEvent whichEvent) {
               error = row_ind + model_->getNumCols();
               break;
             }
-          } else { // ranged; not 'N'
+          } else if (sense == 'R') { // ranged ('N' rows have no bounds to check)
             // Need to check upper and lower bounds
             // rhs returns rowupper() in this case
             if (greaterThanVal(activity, rhs, owner->params.get(doubleParam::EPS))) {
               error = row_ind + model_->getNumCols();
               break;
             }
-            rhs = model_->solver()->getColLower()[row_ind];
+            rhs = model_->solver()->getRowLower()[row_ind];
             if (lessThanVal(activity, rhs, owner->params.get(doubleParam::EPS))) {
               error = row_ind + model_->getNumCols();
               break;
@@ -1543,7 +1570,17 @@ int VPCEventHandler::saveInformation() {
 #ifdef TRACE
     printf("\n## Solving for parent node %d/%d. ##\n", tmp_ind + 1, numNodesOnTree_);
 #endif
-    tmpSolverBase->initialSolve();
+    // Warm-started resolve (dual simplex) first, as before 8d55559: initialSolve (primal simplex)
+    // from the same basis can land on a different optimal basis among alternative optima, which
+    // changes every term's point-ray collection
+    // (e.g., gmu-35-40_presolved -d32 and neos-1330346_presolved -d8 lost all their VPCs; issue #162).
+    // Fall back to initialSolve from the parent basis only if the resolve does not give an optimal solution;
+    // resolve overwrites the stored basis, so set the parent basis again first.
+    tmpSolverBase->resolve();
+    if (!checkSolverOptimality(tmpSolverBase, false)) {
+      tmpSolverBase->setWarmStart(parent_basis);
+      tmpSolverBase->initialSolve();
+    }
     if (!checkSolverOptimality(tmpSolverBase, false)) {
       if (stopOnParentLPLimit(tmpSolverBase, tmp_ind, node_id)) {
         delete tmpSolverBase;

@@ -291,7 +291,7 @@ void checkDominates(const OsiRowCut& str, const OsiRowCut& orig, const OsiSolver
 
 /// Certificates, then monoidal strengthening, of VPCs on \p instance with \p num_terms terms
 void checkCertificatesAndStrengthening(const std::string& instance, const std::string& name, const int num_terms,
-    const double lb_shift = 0.) {
+    const double lb_shift = 0., const std::string& ip_obj_name = "") {
   GeneratedVPCs gen;
   generateVPCs(gen, instance, num_terms, lb_shift);
   const std::string label = name + " -d " + std::to_string(num_terms)
@@ -356,7 +356,7 @@ void checkCertificatesAndStrengthening(const std::string& instance, const std::s
 
   checkStrengthenedCutsOnTermMIPs(solver, disj, gen.cuts, str_cuts, label);
 
-  const double ip_obj = readIPObj(name);
+  const double ip_obj = readIPObj(ip_obj_name.empty() ? name : ip_obj_name);
   const double lp_orig = lpBoundWithCuts(solver, gen.cuts);
   const double lp_str = lpBoundWithCuts(solver, str_cuts);
   WARN(label << ": monoidal strengthening changed " << num_coeffs_changed << " coefficients in " << num_cuts_changed
@@ -393,6 +393,12 @@ TEST_CASE("Certificates and strengthening of VPCs: bm23 -d 8", "[strengthen]") {
 
 TEST_CASE("Certificates and strengthening of VPCs: p0033 -d 8", "[strengthen]") {
   checkCertificatesAndStrengthening("p0033.mps.gz", "p0033", 8);
+}
+
+TEST_CASE("Certificates and strengthening of VPCs on ranged rows: bm23_negL -d 8", "[strengthen]") {
+  // bm23_negL (from claude/vpc-rerun-28, issue 104) has a RANGES section, so each certificate's sign picks rowLower or rowUpper
+  // It has the same integer optimum as bm23 (34; Cbc trunk, gap 0), so the IP checks use bm23's row of data/ip_obj.csv
+  checkCertificatesAndStrengthening("test/bm23_negL.mps.gz", "bm23_negL", 8, 0., "bm23");
 }
 
 TEST_CASE("Certificates with many common bound changes: p0033 -d 8 with fractional bounds", "[strengthen]") {

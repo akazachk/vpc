@@ -1,33 +1,33 @@
 Identity smoke baseline (test/identity_smoke.sh baseline)
-Created: 2026-12-07 07:31:25
+Created: 2026-12-22 02:49:53
 cbc_version: #4ef9eb6
 clp_version: #aab2465
-cpu_model: Intel(R) Xeon(R) Processor @ 2.30GHz
-vpc_version: #95dc193
+cpu_model: Intel(R) Xeon(R) Processor @ 2.10GHz
+vpc_version: #2946a89
 Options: -d <depth> --optfile=data/ip_obj.csv --rounds=1 -t 600 --bb_runs=2 --bb_mode=11 --bb_strategy=530
-Runs per pair: 10
+Runs per pair: 30
 Pairs: 17 stable, 5 unstable, 0 with errors
 
 pair           status    cut files (runs each) / varying log columns / errors
-bm23_d8        stable    9bb23baedbc1 (10)
-bm23_d32       stable    91e138412d35 (10)
-egout_d8       stable    85ba5d48767a (10)
-egout_d32      stable    5503e6a36412 (10)
-misc03_d8      stable    318727bfb431 (10)
-misc03_d32     stable    ca8eba22da09 (10)
-p0201_d8       unstable  8a6bb7d3f2e5 (9), 42c5ed038db2 (1); 16 log columns vary (not compared)
-p0201_d32      unstable  20acbf2087ab (8), 065162bf8e99 (2); 16 log columns vary (not compared)
-stein27_d8     stable    7de1d1ab2968 (10)
-stein27_d32    stable    6aa26d56a917 (10)
-mod008_d8      stable    555506367fed (10)
-mod008_d32     stable    9773107907dd (10)
-lseu_d8        stable    92903228dcc0 (10)
-lseu_d32       stable    ab7cfafc4b81 (10)
-p0282_d8       stable    67e4bcbae158 (10)
-p0282_d32      stable    3ff61ede063f (10)
-p0033_d2       stable    9bcf24caec81 (10)
-p0033_d8       stable    0a256f031a9a (10)
-p0033_d32      stable    53ea1fe4fd3b (10)
-dcmulti_d2     unstable  ca3073af0b21 (9), 746dfad8d629 (1); 15 log columns vary (not compared)
-dcmulti_d8     unstable  03a78f08e8d7 (9), 6aacd2f0f6d2 (1); 17 log columns vary (not compared)
-dcmulti_d32    unstable  22a56dcef8fb (8), bc8789598f51 (2); 22 log columns vary (not compared)
+bm23_d8        stable    6f8b8e3c1df6 (30)
+bm23_d32       stable    03c38f11de9d (30)
+egout_d8       stable    789754216bb9 (30)
+egout_d32      stable    6b1a796b731b (30)
+misc03_d8      stable    3d8b180821a6 (30)
+misc03_d32     stable    b3c5ce9d2950 (30)
+p0201_d8       unstable  9ec011164dd8 (29), 1d31432acf8e (1); 15 log columns vary (not compared)
+p0201_d32      unstable  1911748589c3 (24), 8e1ad254ee9c (6); 16 log columns vary (not compared)
+stein27_d8     stable    ee12930caf5d (30)
+stein27_d32    stable    34e9ec741e48 (30)
+mod008_d8      stable    65de98ef8b39 (30)
+mod008_d32     stable    855b0f9d6e31 (30)
+lseu_d8        stable    ff6d5c98af3a (30)
+lseu_d32       stable    eef665a55a0c (30)
+p0282_d8       stable    102dece38f67 (30)
+p0282_d32      stable    e0ef3f1b591c (30)
+p0033_d2       stable    dc8f140ae5b5 (30)
+p0033_d8       stable    301578278691 (30)
+p0033_d32      stable    c0a0e3bb282e (30)
+dcmulti_d2     unstable  09042d79e1f6 (25), 07eea4892f9e (5); 15 log columns vary (not compared)
+dcmulti_d8     unstable  229edfa9a8e8 (24), 6642d2ef6f6d (6); 17 log columns vary (not compared)
+dcmulti_d32    unstable  d7deb0adebb1 (22), 8b094f9305db (8); 17 log columns vary (not compared)

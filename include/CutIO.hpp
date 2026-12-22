@@ -5,14 +5,14 @@
  * The file is plain text (gzip-compressed if the name ends in ".gz"; reading detects compression automatically).
  * All doubles are written with "%.17g", so they read back bit-for-bit identical.
  *
- * Format (version 1); tokens are separated by whitespace, keywords are mandatory and appear in this order:
+ * Format (version 2); tokens are separated by whitespace, keywords are mandatory and appear in this order:
  * \code
- * VPC_CUT_FILE 1
+ * VPC_CUT_FILE 2
  * INSTANCE <name>
  * NUM_COLS <n>
  * LP_OBJ <value>
  * NUM_ROUNDS <r>
- * ROUND <round_ind> NUM_CUTS <m> DISJ_TERMS <k> NUM_DISJ <d> BEST_DISJ_OBJ <v> WORST_DISJ_OBJ <v>
+ * ROUND <round_ind> NUM_CUTS <m> DISJ_TERMS <k> VPC_ROUND <0|1> NUM_DISJ <d> BEST_DISJ_OBJ <v> WORST_DISJ_OBJ <v>
  *   ROOT_OBJ <v> NUM_ROOT_BOUNDS_CHANGED <c> EXIT_REASON <name> GEN_TIME <seconds>
  *   NUM_STATS <s> <stat_name_1> <stat_value_1> ... <stat_name_s> <stat_value_s>
  * CUT <cut_type> <obj_type> <lb> <ub> <nnz> <index_1> <value_1> ... <index_nnz> <value_nnz>
@@ -23,6 +23,11 @@
  * A cut represents lb <= sum_j value_j x_{index_j} <= ub (VPCs have ub = +infinity).
  * The named statistics hold any other per-round information (e.g., number of objectives tried, partial tree size);
  * this module does not interpret them.
+ * VPC_ROUND is 1 for a round in which VPCs were generated (or tried), 0 for a round with only GMICs (#79).
+ * Version 1 files, which have no VPC_ROUND, are still read: a round counts as a VPC round there
+ * if DISJ_TERMS is not 0 or it has cuts.
+ * Counts are checked on reading (NUM_DISJ and NUM_ROOT_BOUNDS_CHANGED in [0, INT_MAX], DISJ_TERMS within int),
+ * and a cut that repeats a column index is rejected.
  */
 #pragma once
 
@@ -35,6 +40,7 @@ class OsiCuts;
 /// @brief Information about one round of cuts stored in a cut file
 struct CutFileRoundInfo {
   int num_disj_terms = 0;               ///< number of disjunctive terms requested for this round
+  bool vpc_round = false;               ///< whether VPCs were generated (or tried) in this round; false for a GMIC-only round
   int num_disj = 0;                     ///< number of disjunctions used in this round
   double best_disj_obj = 0.;            ///< best disjunctive bound in this round
   double worst_disj_obj = 0.;           ///< worst disjunctive bound in this round
@@ -49,7 +55,8 @@ struct CutFileRoundInfo {
 
 /// @brief Header information stored in a cut file
 struct CutFileInfo {
-  static constexpr int VERSION = 1;     ///< current file format version
+  static constexpr int VERSION = 2;     ///< current file format version (version 1 files can still be read)
+  int version = VERSION;                ///< format version of the file that was read (files are always written in #VERSION)
   std::string instance;                 ///< instance name (whitespace is replaced by '_' on write)
   int num_cols = 0;                     ///< number of columns of the problem the cuts were generated for
   double lp_obj = 0.;                   ///< LP relaxation value of the problem the cuts were generated for
@@ -68,7 +75,8 @@ bool writeCutsToFile(const std::string& filename, const CutFileInfo& info,
 /**
  * @brief Read cuts written by #writeCutsToFile
  * @details Clears and fills \p info and \p cuts_by_round (one OsiCuts per round).
- *   Checks the format version, that every column index is in [0, num_cols), and that counts match.
+ *   Checks the format version, that every column index is in [0, num_cols) and appears once per cut,
+ *   that counts are in range, and that counts match.
  * @return true on success; on failure, \p error_msg describes the problem
  */
 bool readCutsFromFile(const std::string& filename, CutFileInfo& info,

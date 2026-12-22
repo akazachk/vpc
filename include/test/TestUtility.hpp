@@ -30,7 +30,8 @@ inline std::string testInstanceDir() {
  * @details Fails the current test (not skips it) when the file is missing.
  */
 inline std::string requireInstance(const std::string& name) {
-  const std::string path = testInstanceDir() + "/" + name;
+  // A name under test/ (e.g., test/bm23_negL.mps.gz) is in the repository's test directory
+  const std::string path = (name.rfind("test/", 0) == 0) ? testProjDir() + "/" + name : testInstanceDir() + "/" + name;
   if (!fexists(path.c_str())) {
     FAIL("Test instance is missing: " << path
         << " (set VPC_DIR to the root of the vpc repository)");
