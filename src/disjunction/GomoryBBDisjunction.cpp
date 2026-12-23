@@ -259,7 +259,9 @@ double directionLowerBound(const OsiSolverInterface* const origSolver, const Spl
   solver->resolve();
   double bd = -1. * solver->getInfinity();
   if (solver->isProvenOptimal()) {
-    bd = std::ceil(solver->getObjValue() - SPLIT_CHECK_EPS);
+    // Round up with a tolerance relative to the value, so that an LP value slightly above an integer is not rounded past it
+    const double val = solver->getObjValue();
+    bd = std::ceil(val - SPLIT_CHECK_EPS * std::max(1., std::abs(val)));
   }
   delete solver;
   return bd;
@@ -310,7 +312,10 @@ void GomoryBBDisjunction::setupAsNew() {
  * @returns a DisjExitReason for whether we were successful at generating the disjunction
  */
 DisjExitReason GomoryBBDisjunction::prepareDisjunction(const OsiSolverInterface* const si) {
+  // Reset the information from a previous disjunction, but keep the id set by the caller
+  const int old_id = this->id;
   setupAsNew();
+  this->id = old_id;
   const int max_leaves = this->params.get(intParam::DISJ_TERMS);
   if (max_leaves < 2) {
     return DisjExitReason::NO_DISJUNCTION_EXIT;
@@ -323,10 +328,12 @@ DisjExitReason GomoryBBDisjunction::prepareDisjunction(const OsiSolverInterface*
   const double timelimit = this->params.get(doubleParam::PARTIAL_BB_TIMELIMIT);
   const int num_cols = si->getNumCols();
   int num_strong = this->params.get(intParam::PARTIAL_BB_NUM_STRONG);
-  if (num_strong == -1 || num_strong == 0) {
+  if (num_strong == -1) {
     num_strong = num_cols;
   } else if (num_strong < 0) {
     num_strong = static_cast<int>(std::ceil(std::sqrt(num_cols)));
+  } else if (num_strong == 0) {
+    num_strong = 1; // no choice among variables: use the most fractional one
   }
 
   printf("## Generating partial branch-and-bound tree with up to %d terms (%s). ##\n", max_leaves,
@@ -377,6 +384,7 @@ DisjExitReason GomoryBBDisjunction::prepareDisjunction(const OsiSolverInterface*
   };
 
   DisjExitReason exit_reason = DisjExitReason::SUCCESS_EXIT;
+  bool unsolved_child = false; // whether the relaxation of a child could not be solved, in which case no disjunction is returned
   {
     TreeNode root_node;
     if (solveNode(root_node, NULL, NULL) != 0) {
@@ -568,14 +576,19 @@ DisjExitReason GomoryBBDisjunction::prepareDisjunction(const OsiSolverInterface*
         if (child.basis) { delete child.basis; }
         stats.num_infeasible_children++;
         if (status == 2) {
-          warning_msg(warnstring,
-              "GomoryBBDisjunction: relaxation of a child could not be solved; the child is dropped, so the disjunction may not be valid.\n");
+          // Without this child the leaves may not cover all integer-feasible points
+          unsolved_child = true;
         }
       }
     }
     if (parent.basis) { delete parent.basis; }
-    if (leaves.empty()) { break; }
+    if (unsolved_child || leaves.empty()) { break; }
   } // main loop
+  if (unsolved_child) {
+    warning_msg(warnstring,
+        "GomoryBBDisjunction: relaxation of a child could not be solved to optimality or proven infeasible; no disjunction is returned.\n");
+    exit_reason = DisjExitReason::UNKNOWN;
+  }
   stats.num_directions = directions.size();
 
   // Optimal solution found: the node with the smallest objective value is integer-feasible
