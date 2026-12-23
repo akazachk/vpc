@@ -59,6 +59,7 @@ void DisjunctiveTerm::initialize(const DisjunctiveTerm* const source) {
       basis = source->basis->clone();
     }
     ineqs = source->ineqs;
+    ineqs_lb = source->ineqs_lb;
 #endif
   } else {
     clear();
@@ -69,6 +70,7 @@ void DisjunctiveTerm::initialize(const DisjunctiveTerm* const source) {
     is_feasible = false;
 #ifdef USE_COIN
     ineqs.resize(0);
+    ineqs_lb.resize(0);
 #endif
   }
 } /* initialize */
