@@ -438,17 +438,18 @@ TEST_CASE("Certificates for a term flagged infeasible, a warm start, and the bas
     CHECK(termSolverPtr == nullptr);
   }
 
-  SECTION("the warm start is used") {
+  SECTION("solving from basis_extended ends at basis_extended") {
     int num_warm = 0;
     for (const int t : kept) {
       const CoinWarmStartBasis* const ws = dynamic_cast<const CoinWarmStartBasis*>(disj->terms[t].basis_extended);
       if (!ws) continue;
       INFO("term " << t);
-      // From basis_extended (optimal for the term LP), the LP ends at that basis with no iteration
+      // From basis_extended (optimal for the term LP), the LP ends at that basis.
+      // A consistency check only: here the solve also reaches it without the warm start, which the constructed case
+      // "getTermSolverForCertificate uses the warm start it is given" tests instead
       OsiSolverInterface* termSolverPtr = nullptr;
       REQUIRE(getTermSolverForCertificate(termSolverPtr, disj, t, solver, 1e-3, NULL, ws) == CertificateStatus::SUCCESS);
       std::unique_ptr<OsiSolverInterface> termSolver(termSolverPtr);
-      CHECK(termSolver->getIterationCount() == 0);
       std::unique_ptr<CoinWarmStart> end_ws(termSolver->getWarmStart());
       const CoinWarmStartBasis* const end_basis = dynamic_cast<const CoinWarmStartBasis*>(end_ws.get());
       REQUIRE(end_basis != nullptr);
