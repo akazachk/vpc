@@ -19,18 +19,26 @@
  * Certificates of infeasible terms (dual rays) are not computed.
  * Cuts are of the form alpha x >= beta (OsiRowCut with lb = beta and no upper bound), as CglVPC generates them.
  *
- * Ported from akazachk/strengthening@2a93eb6 (include/strengthen.hpp, src/cut/strengthen.cpp).
+ * For reusing a disjunction on a changed instance (plan v4, P10b): a term's LP can be warm-started and solved whatever its stale feasibility flag
+ * (#getTermSolverForCertificate), the basis behind each certificate can be kept (#getCertificate, #getCertificatesForCuts),
+ * a stored certificate gives a term cut on the new instance without an LP (#applyCertificate),
+ * and term cuts are combined into one cut with a certificate per term (#combineTermCuts).
+ *
+ * Ported from akazachk/strengthening@2a93eb6 (include/strengthen.hpp, src/cut/strengthen.cpp); the P10b additions are new.
  */
 #pragma once
 
 #include <cstdio> // FILE
 #include <limits>
+#include <memory> // shared_ptr
 #include <string>
 #include <vector>
 
 // COIN-OR files
 class OsiSolverInterface;
 class OsiCuts;
+class CoinWarmStart;
+class CoinWarmStartBasis;
 
 // Project files
 #include "CutCertificate.hpp" // TermCutCertificate and CutCertificate
@@ -56,13 +64,18 @@ int getNumDisjunctiveRows(const Disjunction* const disj, const int term_ind);
 int getBoundMultiplierIndex(const Disjunction* const disj, const int term_ind, const int num_rows, const int col);
 
 /// @brief Build the LP of term \p term_ind of \p disj on \p solver, with every disjunctive row added explicitly (as described in CutCertificate.hpp), and solve it
+/// @details With \p ws, the LP is warm-started from it (e.g., DisjunctiveTerm::basis_extended, which has the same rows when Disjunction::common_ineqs is empty).
+/// With \p ignore_feasible_flag, the term is solved even if DisjunctiveTerm::is_feasible is false (e.g., on a recycled disjunction, whose flags are stale),
+/// and the status comes from the solve.
 CertificateStatus getTermSolverForCertificate(
     OsiSolverInterface*& termSolver,
     const Disjunction* const disj,
     const int term_ind,
     const OsiSolverInterface* const solver,
     const double DIFFEPS = 1e-3,
-    FILE* logfile = NULL);
+    FILE* logfile = NULL,
+    const CoinWarmStart* const ws = nullptr,
+    const bool ignore_feasible_flag = false);
 
 /// @brief Farkas certificate for a single term, given a valid cut (in sparse form) and the term's LP
 CertificateStatus getCertificate(
@@ -72,7 +85,8 @@ CertificateStatus getCertificate(
     const double* const coeff,
     OsiSolverInterface* const term_solver,
     FILE* logfile = NULL,
-    const double rhs = std::numeric_limits<double>::lowest());
+    const double rhs = std::numeric_limits<double>::lowest(),
+    std::shared_ptr<CoinWarmStartBasis>* const basis = nullptr);
 
 /// @brief Farkas certificate of a cut for term \p term_ind of \p disj, including the changes common to all terms
 CertificateStatus getCertificateForTerm(
@@ -95,7 +109,30 @@ int getCertificatesForCuts(
     const Disjunction* const disj,
     const OsiSolverInterface* const solver,
     const double DIFFEPS = 1e-3,
-    FILE* logfile = NULL);
+    FILE* logfile = NULL,
+    std::vector<std::vector<std::shared_ptr<CoinWarmStartBasis> > >* const bases = nullptr);
+
+/// @brief Cut alpha_t x >= beta_t that certificate \p v of term \p term_ind gives on \p solver and \p disj, without solving the term's LP
+bool applyCertificate(
+    std::vector<double>& alpha_t,
+    double& beta_t,
+    const TermCutCertificate& v,
+    const int term_ind,
+    const Disjunction* const disj,
+    const OsiSolverInterface* const solver);
+
+/// @brief Combine one cut per kept term into a cut valid for every kept term, using each term's own bounds, with a certificate of the combined cut for each kept term
+bool combineTermCuts(
+    std::vector<double>& alpha,
+    double& beta,
+    std::vector<TermCutCertificate>& v_comb,
+    const std::vector<std::vector<double> >& alpha_t,
+    const std::vector<double>& beta_t,
+    const std::vector<TermCutCertificate>& v_t,
+    const std::vector<int>& kept_terms,
+    const Disjunction* const disj,
+    const OsiSolverInterface* const solver,
+    int* const num_mirror_cols = nullptr);
 
 /// @brief Monoidal strengthening of the coefficients on integer variables of a cut, given its certificate
 int strengthenCut(

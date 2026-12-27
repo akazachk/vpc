@@ -23,6 +23,7 @@
 #include <limits>
 
 // COIN-OR files
+#include <CoinWarmStartBasis.hpp>
 #include <OsiCuts.hpp>
 #include <OsiRowCut.hpp>
 #include <OsiSolverInterface.hpp>
@@ -96,6 +97,12 @@ int getBoundMultiplierIndex(const Disjunction* const disj, const int term_ind, c
  * a mismatch of more than 3% (as in Disjunction::getSolverForTerm) is reported as a warning.
  *
  * On #CertificateStatus::SUCCESS, \p termSolver is a new solver that the caller deletes; otherwise it is nullptr.
+ *
+ * With \p ws, the LP is warm-started from that basis; it must have the rows of the term LP (as DisjunctiveTerm::basis_extended does
+ * when Disjunction::common_ineqs is empty; the solver is not asked to check that). If the solver rejects the basis,
+ * a warning is printed and the LP is solved without it (Clp accepts any CoinWarmStartBasis, also one of another size).
+ * With \p ignore_feasible_flag, a term flagged infeasible (DisjunctiveTerm::is_feasible) is solved too, and the status comes from the solve;
+ * the term's recorded objective value is then not compared, since it may be stale (e.g., on a recycled disjunction).
  */
 CertificateStatus getTermSolverForCertificate(
     /// [out] solver for the term (nullptr unless the status is SUCCESS)
@@ -109,10 +116,14 @@ CertificateStatus getTermSolverForCertificate(
     /// [in] tolerance for comparing the term's objective value with the stored one
     const double DIFFEPS,
     /// [in] logfile for error printing
-    FILE* logfile) {
+    FILE* logfile,
+    /// [in] warm start for the term LP (nullptr: none)
+    const CoinWarmStart* const ws,
+    /// [in] solve the term even if it is flagged infeasible
+    const bool ignore_feasible_flag) {
   termSolver = nullptr;
   const DisjunctiveTerm& term = disj->terms[term_ind];
-  if (!term.is_feasible) {
+  if (!term.is_feasible && !ignore_feasible_flag) {
     return CertificateStatus::TERM_INFEASIBLE;
   }
 
@@ -142,6 +153,11 @@ CertificateStatus getTermSolverForCertificate(
     si->addRow(cut.row(), cut.lb(), cut.ub());
   }
 
+  if (ws && !si->setWarmStart(ws)) {
+    warning_msg(warnstring,
+        "getTermSolverForCertificate: warm start not accepted for term %d/%d; solving without it.\n",
+        term_ind + 1, (int) disj->terms.size());
+  }
   si->resolve();
   checkSolverOptimality(si, false);
   if (!si->isProvenOptimal()) {
@@ -156,8 +172,8 @@ CertificateStatus getTermSolverForCertificate(
     return status;
   }
 
-  // Check against objective value, if recorded
-  if (!isInfinity(std::abs(term.obj)) && !isVal(si->getObjValue(), term.obj, DIFFEPS)) {
+  // Check against objective value, if recorded (and not possibly stale)
+  if (!ignore_feasible_flag && !isInfinity(std::abs(term.obj)) && !isVal(si->getObjValue(), term.obj, DIFFEPS)) {
     const double ratio = objectiveMismatchRatio(si->getObjValue(), term.obj, DIFFEPS);
     if (greaterThanVal(ratio, 1.03)) {
       warning_msg(warnstring,
@@ -196,6 +212,7 @@ CertificateStatus getTermSolverForCertificate(
 /// The certificate is checked with #checkCutHelper and must give every cut coefficient within 1e-6 * max(1, max |coeff|);
 /// if \p rhs is given, the right-hand side it implies (#getRhsFromCertificate) must be at least rhs - 1e-6 * max(1, |rhs|).
 /// On failure \p v is cleared.
+/// With \p basis, it gets the optimal basis of the LP minimizing the cut, which determined the certificate, on SUCCESS (and is reset otherwise).
 CertificateStatus getCertificate(
     /// [out] Farkas multipliers (vector of length m + n, where m and n are the numbers of rows and columns of \p term_solver)
     TermCutCertificate& v,
@@ -210,8 +227,13 @@ CertificateStatus getCertificate(
     /// [in] logfile for error printing
     FILE* logfile,
     /// [in] cut right-hand side (cut is alpha x >= rhs); if not minus infinity, the certificate must imply it
-    const double rhs) {
+    const double rhs,
+    /// [out] (optional) the basis that determined the certificate
+    std::shared_ptr<CoinWarmStartBasis>* const basis) {
   v.clear();
+  if (basis) {
+    basis->reset();
+  }
   const int num_rows = term_solver->getNumRows();
   const int num_cols = term_solver->getNumCols();
 
@@ -317,6 +339,15 @@ CertificateStatus getCertificate(
       return CertificateStatus::CUT_NOT_VALID;
     }
   }
+  if (basis) {
+    CoinWarmStart* const ws = term_solver->getWarmStart();
+    CoinWarmStartBasis* const ws_basis = dynamic_cast<CoinWarmStartBasis*>(ws);
+    if (ws_basis) {
+      basis->reset(ws_basis);
+    } else {
+      delete ws;
+    }
+  }
   return CertificateStatus::SUCCESS;
 } /* getCertificate */
 
@@ -356,6 +387,7 @@ CertificateStatus getCertificateForTerm(
 
 /// @details One term LP is built per term (with #getTermSolverForCertificate) and reused for every cut.
 /// \p v is resized to [cut][term]; the certificate of a pair whose status is not SUCCESS is empty.
+/// With \p bases, it is resized the same way and gets the basis that determined each certificate (null where there is none).
 /// @return Number of (cut, term) pairs with a certificate
 int getCertificatesForCuts(
     /// [out] certificates, [cut][term][multiplier]
@@ -371,10 +403,15 @@ int getCertificatesForCuts(
     /// [in] tolerance for comparing each term's objective value with the stored one
     const double DIFFEPS,
     /// [in] logfile for error printing
-    FILE* logfile) {
+    FILE* logfile,
+    /// [out] (optional) basis that determined each certificate, [cut][term]
+    std::vector<std::vector<std::shared_ptr<CoinWarmStartBasis> > >* const bases) {
   const int num_cuts = cuts.sizeRowCuts();
   const int num_terms = disj ? (int) disj->terms.size() : 0;
   v.assign(num_cuts, CutCertificate(num_terms));
+  if (bases) {
+    bases->assign(num_cuts, std::vector<std::shared_ptr<CoinWarmStartBasis> >(num_terms));
+  }
   status.assign(num_cuts, std::vector<CertificateStatus>(num_terms, CertificateStatus::TERM_NOT_SOLVED));
 
   int num_certificates = 0;
@@ -390,7 +427,8 @@ int getCertificatesForCuts(
     for (int cut_ind = 0; cut_ind < num_cuts; cut_ind++) {
       const CoinPackedVector& lhs = cuts.rowCutPtr(cut_ind)->row();
       status[cut_ind][term_ind] = getCertificate(v[cut_ind][term_ind],
-          lhs.getNumElements(), lhs.getIndices(), lhs.getElements(), termSolver, logfile, cuts.rowCutPtr(cut_ind)->lb());
+          lhs.getNumElements(), lhs.getIndices(), lhs.getElements(), termSolver, logfile, cuts.rowCutPtr(cut_ind)->lb(),
+          bases ? &((*bases)[cut_ind][term_ind]) : nullptr);
       if (status[cut_ind][term_ind] == CertificateStatus::SUCCESS) {
         num_certificates++;
       } else {
@@ -401,6 +439,227 @@ int getCertificatesForCuts(
   } // loop over terms
   return num_certificates;
 } /* getCertificatesForCuts */
+
+/// @details The cut is alpha_t = (rows and column bounds)^T \p v and beta_t = the right-hand side that \p v implies,
+/// on the rows and bounds of \p solver and the disjunctive rows of term \p term_ind of \p disj (#getCutFromCertificate and #getRhsFromCertificate in verify.hpp).
+/// This is the cut of Definition 8 / Theorem 1 of the parametric disjunctive inequalities: valid for the term on the current instance,
+/// with no LP solved, as long as \p solver has the rows and columns the certificate was computed for.
+/// @return False, with \p alpha_t cleared and \p beta_t the lowest double, if \p v is empty or does not have the length of a certificate of this term
+///         (#getBoundMultiplierIndex for column n); also false if \p v has a nonzero multiplier on an infinite bound
+///         (then \p alpha_t is set but \p beta_t is the lowest double: the term has no usable cut)
+bool applyCertificate(
+    /// [out] cut coefficients (dense, one per column of \p solver)
+    std::vector<double>& alpha_t,
+    /// [out] cut right-hand side
+    double& beta_t,
+    /// [in] Farkas multipliers of term \p term_ind, laid out as in CutCertificate.hpp
+    const TermCutCertificate& v,
+    /// [in] term index
+    const int term_ind,
+    /// [in] disjunction
+    const Disjunction* const disj,
+    /// [in] solver (the current instance)
+    const OsiSolverInterface* const solver) {
+  alpha_t.clear();
+  beta_t = std::numeric_limits<double>::lowest();
+  const int len = getBoundMultiplierIndex(disj, term_ind, solver->getNumRows(), solver->getNumCols());
+  if (v.empty() || (int) v.size() != len) {
+    return false;
+  }
+  getCutFromCertificate(alpha_t, v, term_ind, disj, solver);
+  beta_t = getRhsFromCertificate(v, term_ind, disj, solver);
+  return beta_t != std::numeric_limits<double>::lowest();
+} /* applyCertificate */
+
+namespace {
+/// Bounds of one column in one term: the tightest of the column's bound in the solver and the disjunction's bound changes (common and the term's),
+/// with the index, in a certificate of the term, of the multiplier that carries each bound
+struct TermColumnBounds {
+  double lb, ub; ///< tightest lower and upper bound (possibly infinite)
+  int lb_ind, ub_ind; ///< index of the multiplier: a disjunctive row (bound change) or the column-bound entry
+  bool lb_is_row, ub_is_row; ///< whether the bound comes from a disjunctive row (a row x_j >= val or -x_j >= -val) rather than the column bound
+}; /* TermColumnBounds */
+
+/// The bounds of every column in term \p term_ind (see #TermColumnBounds); the inequalities of the disjunction (Disjunction::common_ineqs,
+/// DisjunctiveTerm::ineqs) are not used
+std::vector<TermColumnBounds> getTermColumnBounds(const Disjunction* const disj, const int term_ind, const OsiSolverInterface* const solver) {
+  const int num_rows = solver->getNumRows();
+  const int num_cols = solver->getNumCols();
+  std::vector<TermColumnBounds> bds(num_cols);
+  for (int col = 0; col < num_cols; col++) {
+    bds[col].lb = solver->getColLower()[col];
+    bds[col].ub = solver->getColUpper()[col];
+    bds[col].lb_ind = bds[col].ub_ind = getBoundMultiplierIndex(disj, term_ind, num_rows, col);
+    bds[col].lb_is_row = bds[col].ub_is_row = false;
+  }
+  auto apply = [&](const int col, const int bound, const double val, const int row) {
+    if (bound <= 0) {
+      if (val >= bds[col].lb) { bds[col].lb = val; bds[col].lb_ind = row; bds[col].lb_is_row = true; }
+    } else {
+      if (val <= bds[col].ub) { bds[col].ub = val; bds[col].ub_ind = row; bds[col].ub_is_row = true; }
+    }
+  };
+  int row = num_rows;
+  for (int i = 0; i < (int) disj->common_changed_var.size(); i++, row++) {
+    apply(disj->common_changed_var[i], disj->common_changed_bound[i], disj->common_changed_value[i], row);
+  }
+  row += disj->common_ineqs.size();
+  const DisjunctiveTerm& term = disj->terms[term_ind];
+  for (int i = 0; i < (int) term.changed_var.size(); i++, row++) {
+    apply(term.changed_var[i], term.changed_bound[i], term.changed_value[i], row);
+  }
+  return bds;
+} /* getTermColumnBounds */
+} // namespace
+
+/**
+ * @details Each kept term t has a cut alpha^t x >= beta^t valid for it (from #applyCertificate, or from a new certificate),
+ * with certificate v^t; an empty v^t stands for the zero placeholder 0 x >= 0 (whatever \p alpha_t and \p beta_t hold for t).
+ * The combined cut alpha x >= beta is valid for every kept term:
+ * - on a column j where every alpha^t_j is the same, alpha_j is that value;
+ * - otherwise alpha_j = max_t alpha^t_j if every term t with alpha^t_j < alpha_j has a finite lower bound l^t_j on x_j,
+ *   the tightest of the column's lower bound and the disjunction's bound changes on j (common and the term's);
+ * - otherwise (the "mirror") alpha_j = min_t alpha^t_j if every term t with alpha^t_j > alpha_j has a finite upper bound u^t_j;
+ * - otherwise there is no such cut, and the function returns false.
+ *
+ * Then beta = min_t [ beta^t + sum_j (alpha_j - alpha^t_j) b^t_j ], with b^t_j = l^t_j on columns of the first kind and u^t_j on mirror columns:
+ * for x in term t, alpha x = alpha^t x + sum_j (alpha_j - alpha^t_j) x_j >= beta^t + sum_j (alpha_j - alpha^t_j) b^t_j.
+ * This does not need x >= 0, unlike the componentwise max of the coefficients with the min of the right-hand sides (spkelle2/pdc);
+ * on columns with every l^t_j >= 0 its beta is at least that rule's.
+ *
+ * The certificate of the combined cut for term t, v_comb[t], is v^t (all zeros, of the full length, for the placeholder)
+ * plus alpha_j - alpha^t_j on the multiplier of the bound l^t_j (or u^t_j on mirror columns) that the term uses:
+ * the bound-change row of the disjunction that gives it, or the column bound.
+ * It has the length P10 expects (#getBoundMultiplierIndex for column n), and the right-hand side it implies (#getRhsFromCertificate) is at least beta.
+ *
+ * The cut of term t is taken as given: \p alpha_t and \p beta_t should be what \p v_t gives (#applyCertificate),
+ * or the combined certificates may imply a right-hand side slightly below \p beta.
+ * Coefficients are compared exactly. Coefficients that differ only by round-off between terms (e.g., rebuilt from different certificates)
+ * count as different, so on a column with an infinite bound such noise can make the function use the mirror, or return false on a free column;
+ * a caller that wants a tolerance rounds the alpha^t first.
+ *
+ * @return False (with \p alpha and \p v_comb cleared and \p beta the lowest double) if \p kept_terms is empty,
+ *         if a kept term's certificate does not have the length of a certificate of that term,
+ *         if a kept term with a certificate has no right-hand side (\p beta_t is the lowest double) or coefficients of the wrong length,
+ *         or if a column has neither the bounds needed for the max nor those needed for the mirror min
+ */
+bool combineTermCuts(
+    /// [out] coefficients of the combined cut (dense, one per column of \p solver)
+    std::vector<double>& alpha,
+    /// [out] right-hand side of the combined cut
+    double& beta,
+    /// [out] certificate of the combined cut for each term, [term][multiplier]; empty for terms not kept
+    std::vector<TermCutCertificate>& v_comb,
+    /// [in] coefficients of each term's cut, [term][column] (read only for kept terms with a nonempty certificate)
+    const std::vector<std::vector<double> >& alpha_t,
+    /// [in] right-hand side of each term's cut, [term] (read only for kept terms with a nonempty certificate)
+    const std::vector<double>& beta_t,
+    /// [in] certificate of each term's cut, [term][multiplier]; empty for the zero placeholder
+    const std::vector<TermCutCertificate>& v_t,
+    /// [in] indices of the terms to combine (e.g., the terms feasible on the current instance and not pruned by a primal bound)
+    const std::vector<int>& kept_terms,
+    /// [in] disjunction
+    const Disjunction* const disj,
+    /// [in] solver (the current instance)
+    const OsiSolverInterface* const solver,
+    /// [out] (optional) number of columns that use the mirror (upper bounds)
+    int* const num_mirror_cols) {
+  const int num_rows = solver->getNumRows();
+  const int num_cols = solver->getNumCols();
+  const int num_terms = disj->terms.size();
+  const double infinity = solver->getInfinity();
+  alpha.clear();
+  beta = std::numeric_limits<double>::lowest();
+  v_comb.assign(num_terms, TermCutCertificate());
+  if (num_mirror_cols) {
+    *num_mirror_cols = 0;
+  }
+  auto fail = [&]() { alpha.clear(); v_comb.assign(num_terms, TermCutCertificate()); beta = std::numeric_limits<double>::lowest(); return false; };
+  if (kept_terms.empty()) {
+    return fail();
+  }
+
+  // Each kept term's cut (the placeholder is 0 x >= 0) and bounds
+  const int num_kept = kept_terms.size();
+  std::vector<std::vector<double> > a(num_kept);
+  std::vector<double> b(num_kept, 0.);
+  std::vector<std::vector<TermColumnBounds> > bds(num_kept);
+  for (int k = 0; k < num_kept; k++) {
+    const int t = kept_terms[k];
+    if (t < 0 || t >= num_terms || t >= (int) v_t.size()) {
+      return fail();
+    }
+    const int len = getBoundMultiplierIndex(disj, t, num_rows, num_cols);
+    if (v_t[t].empty()) {
+      a[k].assign(num_cols, 0.);
+    } else {
+      if ((int) v_t[t].size() != len || t >= (int) alpha_t.size() || (int) alpha_t[t].size() != num_cols
+          || t >= (int) beta_t.size() || beta_t[t] == std::numeric_limits<double>::lowest()) {
+        return fail();
+      }
+      a[k] = alpha_t[t];
+      b[k] = beta_t[t];
+    }
+    bds[k] = getTermColumnBounds(disj, t, solver);
+  }
+
+  // Coefficients: max with the terms' lower bounds, else the mirror min with their upper bounds
+  alpha.assign(num_cols, 0.);
+  std::vector<int> side(num_cols, 0); // 0: all equal; 1: max (lower bounds); -1: min (upper bounds)
+  for (int col = 0; col < num_cols; col++) {
+    double mx = a[0][col], mn = a[0][col];
+    for (int k = 1; k < num_kept; k++) {
+      mx = std::max(mx, a[k][col]);
+      mn = std::min(mn, a[k][col]);
+    }
+    if (mx == mn) {
+      alpha[col] = mx;
+      continue;
+    }
+    bool lower_ok = true, upper_ok = true;
+    for (int k = 0; k < num_kept; k++) {
+      if (a[k][col] < mx && isInfinity(-bds[k][col].lb, infinity)) { lower_ok = false; }
+      if (a[k][col] > mn && isInfinity(bds[k][col].ub, infinity)) { upper_ok = false; }
+    }
+    if (lower_ok) {
+      alpha[col] = mx;
+      side[col] = 1;
+    } else if (upper_ok) {
+      alpha[col] = mn;
+      side[col] = -1;
+      if (num_mirror_cols) {
+        (*num_mirror_cols)++;
+      }
+    } else {
+      return fail();
+    }
+  } // loop over columns
+
+  // Right-hand side and the certificate of the combined cut for each kept term
+  beta = std::numeric_limits<double>::max();
+  for (int k = 0; k < num_kept; k++) {
+    const int t = kept_terms[k];
+    TermCutCertificate& v = v_comb[t];
+    v = v_t[t].empty() ? TermCutCertificate(getBoundMultiplierIndex(disj, t, num_rows, num_cols), 0.) : v_t[t];
+    double term_rhs = b[k];
+    for (int col = 0; col < num_cols; col++) {
+      const double d = alpha[col] - a[k][col];
+      if (side[col] == 0 || d == 0.) {
+        continue;
+      }
+      const TermColumnBounds& bd = bds[k][col];
+      if (side[col] == 1) { // d > 0, on the lower bound: a row x_j >= l (multiplier d) or the column bound (multiplier d > 0)
+        term_rhs += d * bd.lb;
+        v[bd.lb_ind] += d;
+      } else { // d < 0, on the upper bound: a row -x_j >= -u (multiplier -d > 0) or the column bound (multiplier d < 0)
+        term_rhs += d * bd.ub;
+        v[bd.ub_ind] += bd.ub_is_row ? -d : d;
+      }
+    }
+    beta = std::min(beta, term_rhs);
+  } // loop over kept terms
+  return true;
+} /* combineTermCuts */
 
 /**
  * @details Required:
