@@ -142,7 +142,8 @@ void requireValidOnTerms(const OsiSolverInterface* const solver, const Disjuncti
  * Check what #combineTermCuts returned for kept terms \p kept with term cuts (\p alpha_t, \p beta_t, \p v_t):
  * - alpha_j is the max of the alpha^t_j or, on a mirror column, their min, and alpha_j = alpha^t_j when all are equal;
  * - for each kept term, the combined certificate has the full length, gives alpha, and implies a right-hand side at least beta;
- * - beta is the min over the kept terms of beta^t plus the bound terms (recomputed here from each term's tightest bounds);
+ * - beta is the min over the kept terms of beta^t plus the bound terms, recomputed here from each term's tightest bounds
+ *   (the column bounds and every bound change of the disjunction);
  * - P5: the combined cut is valid on every kept term.
  * Returns the number of columns where the min was chosen.
  */
@@ -167,6 +168,33 @@ int checkCombinedCut(const std::vector<double>& alpha, const double beta, const 
     if (mx != mn && alpha[col] == mn) {
       num_min++;
     }
+  }
+
+  // beta, recomputed from each term's tightest bounds
+  {
+    double expected_beta = std::numeric_limits<double>::max();
+    for (const int t : kept) {
+      std::vector<double> lb(solver->getColLower(), solver->getColLower() + num_cols);
+      std::vector<double> ub(solver->getColUpper(), solver->getColUpper() + num_cols);
+      auto tighten = [&](const std::vector<int>& var, const std::vector<int>& bound, const std::vector<double>& value) {
+        for (int i = 0; i < (int) var.size(); i++) {
+          if (bound[i] <= 0) lb[var[i]] = std::max(lb[var[i]], value[i]);
+          else ub[var[i]] = std::min(ub[var[i]], value[i]);
+        }
+      };
+      tighten(disj->common_changed_var, disj->common_changed_bound, disj->common_changed_value);
+      tighten(disj->terms[t].changed_var, disj->terms[t].changed_bound, disj->terms[t].changed_value);
+      const std::vector<double> at = termAlpha(t);
+      double term_rhs = v_t[t].empty() ? 0. : beta_t[t];
+      for (int col = 0; col < num_cols; col++) {
+        const double d = alpha[col] - at[col];
+        if (d > 0.) term_rhs += d * lb[col];
+        if (d < 0.) term_rhs += d * ub[col];
+      }
+      expected_beta = std::min(expected_beta, term_rhs);
+    }
+    INFO(label << ": beta " << beta << ", recomputed " << expected_beta);
+    CHECK(beta == Approx(expected_beta).epsilon(1e-12).margin(1e-12));
   }
 
   const double tol = coeffTolerance(alpha);
@@ -335,6 +363,10 @@ void checkApplyAndCombine(const std::string& instance, const std::string& label,
       << (nonnegative ? ", " + std::to_string(num_stronger_than_pdc) + " with a larger rhs than the max/min rule" : std::string()));
   CHECK(num_combined == gen.cuts.sizeRowCuts());
   CHECK(num_perturbed > 0);
+  if (nonnegative) {
+    // The perturbations are seeded; some term with a positive lower bound where alpha_j > alpha^t_j gives a larger rhs
+    CHECK(num_stronger_than_pdc > 0);
+  }
 } /* checkApplyAndCombine */
 
 } // namespace
@@ -406,16 +438,28 @@ TEST_CASE("Certificates for a term flagged infeasible, a warm start, and the bas
     CHECK(termSolverPtr == nullptr);
   }
 
-  SECTION("the term LP warm-started from basis_extended is optimal at once") {
+  SECTION("the warm start is used") {
     int num_warm = 0;
     for (const int t : kept) {
-      const CoinWarmStart* const ws = disj->terms[t].basis_extended;
+      const CoinWarmStartBasis* const ws = dynamic_cast<const CoinWarmStartBasis*>(disj->terms[t].basis_extended);
       if (!ws) continue;
+      INFO("term " << t);
+      // From basis_extended (optimal for the term LP), the LP ends at that basis with no iteration
       OsiSolverInterface* termSolverPtr = nullptr;
       REQUIRE(getTermSolverForCertificate(termSolverPtr, disj, t, solver, 1e-3, NULL, ws) == CertificateStatus::SUCCESS);
       std::unique_ptr<OsiSolverInterface> termSolver(termSolverPtr);
-      INFO("term " << t << ": " << termSolver->getIterationCount() << " iterations");
       CHECK(termSolver->getIterationCount() == 0);
+      std::unique_ptr<CoinWarmStart> end_ws(termSolver->getWarmStart());
+      const CoinWarmStartBasis* const end_basis = dynamic_cast<const CoinWarmStartBasis*>(end_ws.get());
+      REQUIRE(end_basis != nullptr);
+      REQUIRE(end_basis->getNumStructural() == ws->getNumStructural());
+      REQUIRE(end_basis->getNumArtificial() == ws->getNumArtificial());
+      for (int col = 0; col < ws->getNumStructural(); col++) {
+        CHECK(end_basis->getStructStatus(col) == ws->getStructStatus(col));
+      }
+      for (int row = 0; row < ws->getNumArtificial(); row++) {
+        CHECK(end_basis->getArtifStatus(row) == ws->getArtifStatus(row));
+      }
       num_warm++;
     }
     CHECK(num_warm > 0);
@@ -582,6 +626,67 @@ TEST_CASE("combineTermCuts on constructed instances: negative, positive and infi
     CHECK(alpha[0] == 0.); // max(-1, 0)
     CHECK(beta == Approx(-4.)); // first term: 1 + (0 - (-1)) * (-5); second term: 0
     checkCombinedCut(alpha, beta, v_comb, alpha_t, beta_t, v_t, kept, &disj, solver.get(), "zero placeholder");
+  }
+
+  SECTION("the mirror with the upper bound from the term's own bound change") {
+    // x_0 in (-inf, 10]; terms x_0 <= 0 and 1 <= x_0 <= 3; term cuts -x_0 >= 0 and x_0 >= 1
+    std::unique_ptr<OsiSolverInterface> solver = smallLP({-inf, 0.}, {10., 5.});
+    TermListDisjunction disj = splitDisjunction(0.);
+    disj.terms[1].changed_var.push_back(0);
+    disj.terms[1].changed_bound.push_back(1);
+    disj.terms[1].changed_value.push_back(3.);
+    termCutsWithCertificates(alpha_t, beta_t, v_t, {{-1., 0.}, {1., 0.}}, {0., 1.}, &disj, solver.get());
+    int num_mirror = 0;
+    REQUIRE(combineTermCuts(alpha, beta, v_comb, alpha_t, beta_t, v_t, kept, &disj, solver.get(), &num_mirror));
+    CHECK(num_mirror == 1);
+    CHECK(alpha[0] == -1.);
+    CHECK(beta == Approx(-5.)); // second term: 1 + (-1 - 1) * 3 (the column bound 10 would give -19)
+    checkCombinedCut(alpha, beta, v_comb, alpha_t, beta_t, v_t, kept, &disj, solver.get(), "upper bound from a bound change");
+  }
+
+  SECTION("a term's own lower bound sets beta, with a common bound change and a common inequality before the term's rows") {
+    // x_0, x_1 in [0, 5]; common: x_1 <= 5 (bound change) and x_0 + x_1 >= -50 (inequality);
+    // terms x_0 <= 1, x_1 >= 2 and x_0 >= 2; term cuts x_0 + x_1 >= 2 and x_1 >= 0
+    std::unique_ptr<OsiSolverInterface> solver = smallLP({0., 0.}, {5., 5.});
+    TermListDisjunction disj = splitDisjunction(1.);
+    disj.common_changed_var.push_back(1);
+    disj.common_changed_bound.push_back(1);
+    disj.common_changed_value.push_back(5.);
+    OsiRowCut common;
+    common.setRow(CoinPackedVector(2, std::vector<int>({0, 1}).data(), std::vector<double>({1., 1.}).data()));
+    common.setLb(-50.);
+    common.setUb(solver->getInfinity());
+    disj.common_ineqs.push_back(common);
+    disj.terms[0].changed_var.push_back(1);
+    disj.terms[0].changed_bound.push_back(0);
+    disj.terms[0].changed_value.push_back(2.);
+    termCutsWithCertificates(alpha_t, beta_t, v_t, {{1., 1.}, {0., 1.}}, {2., 0.}, &disj, solver.get());
+    REQUIRE(combineTermCuts(alpha, beta, v_comb, alpha_t, beta_t, v_t, kept, &disj, solver.get()));
+    CHECK(alpha == std::vector<double>({1., 1.}));
+    CHECK(beta == Approx(2.)); // second term: 0 + (1 - 0) * 2; the column bound 0 would give 0, as would the max/min rule
+    checkCombinedCut(alpha, beta, v_comb, alpha_t, beta_t, v_t, kept, &disj, solver.get(), "term lower bound, common rows");
+  }
+
+  SECTION("getTermSolverForCertificate uses the warm start it is given") {
+    // Objective 0, so every feasible basis of a term LP is optimal and the solve keeps the one it starts from.
+    // x_0 in [-5, 5], x_1 in [0, 5]; term 0 is x_0 <= -1 (row -x_0 >= 1). Start with x_1 at its upper bound, rows basic.
+    std::unique_ptr<OsiSolverInterface> solver = smallLP({-5., 0.}, {5., 5.});
+    TermListDisjunction disj = splitDisjunction(-1.);
+    const int num_rows = solver->getNumRows() + getNumDisjunctiveRows(&disj, 0);
+    CoinWarmStartBasis ws;
+    ws.setSize(2, num_rows);
+    ws.setStructStatus(0, CoinWarmStartBasis::atLowerBound);
+    ws.setStructStatus(1, CoinWarmStartBasis::atUpperBound);
+    for (int row = 0; row < num_rows; row++) ws.setArtifStatus(row, CoinWarmStartBasis::basic);
+    OsiSolverInterface* termSolverPtr = nullptr;
+    REQUIRE(getTermSolverForCertificate(termSolverPtr, &disj, 0, solver.get(), 1e-3, NULL, &ws) == CertificateStatus::SUCCESS);
+    std::unique_ptr<OsiSolverInterface> termSolver(termSolverPtr);
+    CHECK(termSolver->getColSolution()[1] == Approx(5.));
+    // Without it, the LP stays at the basis of the solver it was copied from (x_1 at its lower bound 0)
+    REQUIRE(solver->getColSolution()[1] == Approx(0.));
+    REQUIRE(getTermSolverForCertificate(termSolverPtr, &disj, 0, solver.get()) == CertificateStatus::SUCCESS);
+    termSolver.reset(termSolverPtr);
+    CHECK(termSolver->getColSolution()[1] == Approx(0.));
   }
 
   SECTION("no kept terms, or a kept term whose certificate has the wrong length") {

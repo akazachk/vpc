@@ -99,7 +99,8 @@ int getBoundMultiplierIndex(const Disjunction* const disj, const int term_ind, c
  * On #CertificateStatus::SUCCESS, \p termSolver is a new solver that the caller deletes; otherwise it is nullptr.
  *
  * With \p ws, the LP is warm-started from that basis; it must have the rows of the term LP (as DisjunctiveTerm::basis_extended does
- * when Disjunction::common_ineqs is empty). A basis that the solver does not accept gives a warning, and the LP is solved without it.
+ * when Disjunction::common_ineqs is empty; the solver is not asked to check that). If the solver rejects the basis,
+ * a warning is printed and the LP is solved without it (Clp accepts any CoinWarmStartBasis, also one of another size).
  * With \p ignore_feasible_flag, a term flagged infeasible (DisjunctiveTerm::is_feasible) is solved too, and the status comes from the solve;
  * the term's recorded objective value is then not compared, since it may be stale (e.g., on a recycled disjunction).
  */
@@ -530,6 +531,12 @@ std::vector<TermColumnBounds> getTermColumnBounds(const Disjunction* const disj,
  * plus alpha_j - alpha^t_j on the multiplier of the bound l^t_j (or u^t_j on mirror columns) that the term uses:
  * the bound-change row of the disjunction that gives it, or the column bound.
  * It has the length P10 expects (#getBoundMultiplierIndex for column n), and the right-hand side it implies (#getRhsFromCertificate) is at least beta.
+ *
+ * The cut of term t is taken as given: \p alpha_t and \p beta_t should be what \p v_t gives (#applyCertificate),
+ * or the combined certificates may imply a right-hand side slightly below \p beta.
+ * Coefficients are compared exactly. Coefficients that differ only by round-off between terms (e.g., rebuilt from different certificates)
+ * count as different, so on a column with an infinite bound such noise can make the function use the mirror, or return false on a free column;
+ * a caller that wants a tolerance rounds the alpha^t first.
  *
  * @return False (with \p alpha and \p v_comb cleared and \p beta the lowest double) if \p kept_terms is empty,
  *         if a kept term's certificate does not have the length of a certificate of that term,
